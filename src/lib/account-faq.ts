@@ -52,6 +52,7 @@ import {
 } from './referral-constants.js';
 import { CHAT_MONTHLY_QUOTA_DEFAULTS } from './chat-rate-limit.js';
 import { FREE_FUNDING_LIMIT } from './license.js';
+import { EPHEMERAL_KEY_IDLE_DAYS } from './free-keys-store.js';
 import { getFeature, publicToolNames } from './feature-registry.js';
 import { CONTACT_FALLBACK_EMAIL } from './contact-page.js';
 import { CHANNELS, channelHref } from './channel-registry.js';
@@ -82,6 +83,8 @@ export interface AccountFaqSources {
     readonly keylessMonthly: string;
     readonly telegramAlerts: string;
     readonly fundingArbResults: string;
+    /** Days an unused instant key lives before the reaper deletes it (`EPHEMERAL_KEY_IDLE_DAYS`). */
+    readonly instantKeyIdleDays: string;
   };
   readonly starter: PaidPlanCopy;
   readonly pro: PaidPlanCopy;
@@ -192,6 +195,7 @@ export function defaultAccountFaqSources(tokens: Readonly<Record<string, string>
       keylessMonthly: freeKeylessCallsLabel(),
       telegramAlerts: g(FREE_TELEGRAM_MONTHLY_ALERTS),
       fundingArbResults: g(FREE_FUNDING_LIMIT),
+      instantKeyIdleDays: g(EPHEMERAL_KEY_IDLE_DAYS),
     },
     starter: paidPlanCopy('starter', planPriceLabel('starter')),
     pro: paidPlanCopy('pro', planPriceLabel('pro')),
@@ -287,7 +291,7 @@ export const ACCOUNT_FAQ: readonly AccountFaqEntry[] = [
     question: fixed('I lost my API key — how do I recover it?'),
     answer: (s) =>
       `Sign in again on your ${accountPage(s)} with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. ` +
-      'An instant key from Get started free has no email attached, so it cannot be recovered — sign in with Google, GitHub or email to keep your key recoverable.',
+      `An instant key from Get started free has no email attached, so it cannot be recovered, and it is deleted after ${s.free.instantKeyIdleDays} days without use — sign in with Google, GitHub or email to keep your key recoverable.`,
   },
   {
     q: 'Q6', id: 'add-key-to-client', group: 'keys',
@@ -408,13 +412,13 @@ export const ACCOUNT_FAQ: readonly AccountFaqEntry[] = [
     question: fixed('Where can I see my usage?'),
     answer: (s) =>
       `Open the Usage tab on your ${accountPage(s)} and paste your key to see this month's calls and choose whether we email you before the cap. ` +
-      `Every API response also carries your remaining quota in ${code('_algovault.quota')}.`,
+      `Each response from a tool that uses your quota carries your remaining quota in ${code('_algovault.quota')}.`,
   },
   {
     q: 'Q22', id: 'refused-calls', group: 'quota',
     question: fixed('Do refused or failed calls count?'),
     answer: (s) =>
-      'Refused calls do not count — a call refused at your limit, for an unrecognised key or for invalid parameters is not charged. ' +
+      'Refused calls do not count — a call refused at your limit, for an unrecognised key or for a parameter the schema rejects is not charged. ' +
       'A call that fails after it starts (for example, when an exchange does not respond) can still count. ' +
       `If a charge looks wrong, email ${mail(s.urls.supportEmail)}.`,
   },

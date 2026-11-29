@@ -118,7 +118,7 @@ tailwind.config = {
       "name": "I lost my API key — how do I recover it?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Sign in again on your account page (https://api.algovault.com/account) with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered — sign in with Google, GitHub or email to keep your key recoverable."
+        "text": "Sign in again on your account page (https://api.algovault.com/account) with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered, and it is deleted after 7 days without use — sign in with Google, GitHub or email to keep your key recoverable."
       }
     },
     {
@@ -246,7 +246,7 @@ tailwind.config = {
       "name": "Where can I see my usage?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Open the Usage tab on your account page (https://api.algovault.com/account) and paste your key to see this month's calls and choose whether we email you before the cap. Every API response also carries your remaining quota in _algovault.quota."
+        "text": "Open the Usage tab on your account page (https://api.algovault.com/account) and paste your key to see this month's calls and choose whether we email you before the cap. Each response from a tool that uses your quota carries your remaining quota in _algovault.quota."
       }
     },
     {
@@ -254,7 +254,7 @@ tailwind.config = {
       "name": "Do refused or failed calls count?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Refused calls do not count — a call refused at your limit, for an unrecognised key or for invalid parameters is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email support@algovault.com."
+        "text": "Refused calls do not count — a call refused at your limit, for an unrecognised key or for a parameter the schema rejects is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email support@algovault.com."
       }
     },
     {
@@ -3545,7 +3545,7 @@ cfg = gate_api.Configuration(
           </div>
           <div id="faq-lost-api-key" data-account-faq="Q5" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
             <h3 class="text-white text-sm font-medium mb-2">I lost my API key — how do I recover it?</h3>
-            <p class="text-gray-400 text-sm leading-relaxed">Sign in again on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered — sign in with Google, GitHub or email to keep your key recoverable.</p>
+            <p class="text-gray-400 text-sm leading-relaxed">Sign in again on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered, and it is deleted after 7 days without use — sign in with Google, GitHub or email to keep your key recoverable.</p>
           </div>
           <div id="faq-add-key-to-client" data-account-faq="Q6" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
             <h3 class="text-white text-sm font-medium mb-2">How do I add my key to Claude, Cursor or my agent?</h3>
@@ -3619,11 +3619,11 @@ cfg = gate_api.Configuration(
           </div>
           <div id="faq-see-usage" data-account-faq="Q21" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
             <h3 class="text-white text-sm font-medium mb-2">Where can I see my usage?</h3>
-            <p class="text-gray-400 text-sm leading-relaxed">Open the Usage tab on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> and paste your key to see this month's calls and choose whether we email you before the cap. Every API response also carries your remaining quota in <code class="text-xs bg-navy-800 px-1 rounded">_algovault.quota</code>.</p>
+            <p class="text-gray-400 text-sm leading-relaxed">Open the Usage tab on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> and paste your key to see this month's calls and choose whether we email you before the cap. Each response from a tool that uses your quota carries your remaining quota in <code class="text-xs bg-navy-800 px-1 rounded">_algovault.quota</code>.</p>
           </div>
           <div id="faq-refused-calls" data-account-faq="Q22" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
             <h3 class="text-white text-sm font-medium mb-2">Do refused or failed calls count?</h3>
-            <p class="text-gray-400 text-sm leading-relaxed">Refused calls do not count — a call refused at your limit, for an unrecognised key or for invalid parameters is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a>.</p>
+            <p class="text-gray-400 text-sm leading-relaxed">Refused calls do not count — a call refused at your limit, for an unrecognised key or for a parameter the schema rejects is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a>.</p>
           </div>
         </div>
       </section>

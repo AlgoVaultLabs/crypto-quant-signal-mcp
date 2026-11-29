@@ -356,8 +356,16 @@ export async function mergeEphemeralIntoEmail(ephemeralKey: string, email: strin
   return ephemeralKey;
 }
 
+/**
+ * Days an UNCLAIMED instant key (email NULL) may sit unused before `expireIdleEphemeralKeys` reaps it —
+ * sliding on `last_used_at`. Exported (DOCS-ACCOUNT-FAQ-W1) so the /docs Account & Billing answer that
+ * states the expiry (`account-faq.ts`, Q5) projects this value rather than typing it. Value and
+ * behaviour unchanged.
+ */
+export const EPHEMERAL_KEY_IDLE_DAYS = 7;
+
 /** Reap idle UNCLAIMED ephemeral keys (email NULL, idle > idleDays; sliding on last_used_at). */
-export async function expireIdleEphemeralKeys(idleDays = 7): Promise<number> {
+export async function expireIdleEphemeralKeys(idleDays = EPHEMERAL_KEY_IDLE_DAYS): Promise<number> {
   ensureFreeKeysSchema();
   const cutoff = new Date(Date.now() - idleDays * 24 * 60 * 60 * 1000).toISOString();
   const stale = await dbQuery<{ api_key: string }>(

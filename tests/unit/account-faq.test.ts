@@ -46,6 +46,7 @@ import {
 import { REFERRAL_TERMS } from '../../src/lib/referral-constants.js';
 import { CHAT_MONTHLY_QUOTA_DEFAULTS } from '../../src/lib/chat-rate-limit.js';
 import { FREE_FUNDING_LIMIT } from '../../src/lib/license.js';
+import { EPHEMERAL_KEY_IDLE_DAYS } from '../../src/lib/free-keys-store.js';
 import { FEATURE_REGISTRY } from '../../src/lib/feature-registry.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -92,13 +93,14 @@ describe('account-faq — the 46 approved questions, in order, in 9 groups', () 
 const g = (n: number) => n.toLocaleString('en-US');
 
 describe('account-faq — default sources ARE the SoT values', () => {
-  it('free tier, keyless, Telegram, funding-arb', () => {
+  it('free tier, keyless, Telegram, funding-arb, instant-key expiry', () => {
     expect(S.free).toEqual({
       monthly: g(FREE_MONTHLY_CALLS),
       daily: g(FREE_DAILY_CALLS),
       keylessMonthly: g(FREE_KEYLESS_MONTHLY_CALLS_RULED),
       telegramAlerts: g(FREE_TELEGRAM_MONTHLY_ALERTS),
       fundingArbResults: g(FREE_FUNDING_LIMIT),
+      instantKeyIdleDays: g(EPHEMERAL_KEY_IDLE_DAYS),
     });
   });
 
@@ -169,6 +171,7 @@ const STATED_BY: Readonly<Record<string, readonly string[]>> = {
   'free.keylessMonthly': ['Q1', 'Q2'],
   'free.telegramAlerts': ['Q41'],
   'free.fundingArbResults': ['Q11'],
+  'free.instantKeyIdleDays': ['Q5'],
   'starter.price': ['Q10'],
   'starter.prepay': ['Q10'],
   'starter.savingsPct': ['Q13'],
@@ -268,7 +271,7 @@ describe('account-faq — no number in the source equals a source value', () => 
   const values = numericValues(S);
 
   it('the value set is the real one (not vacuous)', () => {
-    for (const v of [FREE_MONTHLY_CALLS, FREE_DAILY_CALLS, FREE_KEYLESS_MONTHLY_CALLS_RULED, FREE_FUNDING_LIMIT, REFERRAL_TERMS.BONUS_CALLS]) {
+    for (const v of [FREE_MONTHLY_CALLS, FREE_DAILY_CALLS, FREE_KEYLESS_MONTHLY_CALLS_RULED, FREE_FUNDING_LIMIT, EPHEMERAL_KEY_IDLE_DAYS, REFERRAL_TERMS.BONUS_CALLS]) {
       expect(values.has(v), String(v)).toBe(true);
     }
   });
@@ -424,5 +427,26 @@ describe('account-faq — llms-full.txt region (CH2)', () => {
       expect(i, r.q).toBeGreaterThan(at - 1);
       at = i + 1;
     }
+  });
+});
+
+describe('account-faq — llms-full.txt free-tier answer renders Q1 (copy gate (d))', () => {
+  const LLMS_FULL = readFileSync(join(ROOT, 'landing', 'llms-full.txt'), 'utf8');
+
+  it('the FAQ section answers "Do I need keys to use the free tier?" with Q1, builder-filled', async () => {
+    const { renderFreeTierAnswer, fillBlock, FREE_TIER_ANSWER_BLOCK } = await import('../../scripts/build_llms_tools.mjs');
+    const entries = renderAccountFaqEntries(S);
+    const body = renderFreeTierAnswer(entries);
+    expect(body).toBe(`A: ${entries.find((e) => e.q === 'Q1')!.answerText}`);
+    const { text, found } = fillBlock(LLMS_FULL, FREE_TIER_ANSWER_BLOCK, body);
+    expect(found).toBe(true);
+    expect(text).toBe(LLMS_FULL);
+    const at = LLMS_FULL.indexOf('**Q: Do I need keys to use the free tier?**');
+    expect(LLMS_FULL.indexOf(`<!-- BUILD:${FREE_TIER_ANSWER_BLOCK} -->`, at)).toBe(at + '**Q: Do I need keys to use the free tier?**\n'.length);
+  });
+
+  it('refuses rather than rendering an empty answer when Q1 is absent', async () => {
+    const { renderFreeTierAnswer } = await import('../../scripts/build_llms_tools.mjs');
+    expect(() => renderFreeTierAnswer([])).toThrow(/no Q1/);
   });
 });

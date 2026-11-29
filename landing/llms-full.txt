@@ -415,7 +415,9 @@ A: PFE (Peak Favourable Excursion) measures whether the price moved in the predi
 A: Yes — any MCP-compatible client. The Streamable HTTP endpoint is `https://api.algovault.com/mcp`. Or install the Skills plugin for one-line invocations.
 
 **Q: Do I need keys to use the free tier?**
-A: No. The free tier is per-IP rate-limited (200 calls/month, up to 100/day). Paid tiers issue API keys at signup.
+<!-- BUILD:LLMS_FULL_FAQ_FREE_TIER -->
+A: No. Agents can pay per call with x402 without signing up, and the tools answer 20 calls a month with no key at all. For more, sign in with Google, GitHub or email for a free account: 200 a month, up to 100 a day. Start on your account page (https://api.algovault.com/account).
+<!-- /BUILD:LLMS_FULL_FAQ_FREE_TIER -->
 
 **Q: What exchanges are analysed?**
 A: Hyperliquid (primary), Binance, Bybit, OKX, Bitget, and others — see /api/performance-public for the current venue count. Cross-venue funding spreads + regime alignment are derived across all of them. # SNAPSHOT-LINE — live value: GET /api/performance-public .exchange_count
@@ -446,7 +448,7 @@ A: On your account page (https://api.algovault.com/account), choose Continue wit
 A: Sign in on your account page (https://api.algovault.com/account) with the account you used, and we show your key or email it to you. Paid keys (they start with av_live_) are also on the Welcome page after checkout and in your welcome email.
 
 **Q: I lost my API key — how do I recover it?**
-A: Sign in again on your account page (https://api.algovault.com/account) with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered — sign in with Google, GitHub or email to keep your key recoverable.
+A: Sign in again on your account page (https://api.algovault.com/account) with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered, and it is deleted after 7 days without use — sign in with Google, GitHub or email to keep your key recoverable.
 
 **Q: How do I add my key to Claude, Cursor or my agent?**
 A: Send it as a bearer token — Authorization: Bearer <your key> — on requests to https://api.algovault.com/mcp. Connect Your MCP Client (https://algovault.com/docs#connect-mcp) has the exact setup for each client.
@@ -494,10 +496,10 @@ A: The daily allowance resets at 00:00 UTC. The monthly allowance runs on a roll
 A: On Free, calls past your daily or monthly allowance are refused until it resets; the response says when, and agents can carry on by paying per call with x402. There are no overage charges on any plan. Need more? Upgrade on the signup page (https://api.algovault.com/signup).
 
 **Q: Where can I see my usage?**
-A: Open the Usage tab on your account page (https://api.algovault.com/account) and paste your key to see this month's calls and choose whether we email you before the cap. Every API response also carries your remaining quota in _algovault.quota.
+A: Open the Usage tab on your account page (https://api.algovault.com/account) and paste your key to see this month's calls and choose whether we email you before the cap. Each response from a tool that uses your quota carries your remaining quota in _algovault.quota.
 
 **Q: Do refused or failed calls count?**
-A: Refused calls do not count — a call refused at your limit, for an unrecognised key or for invalid parameters is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email support@algovault.com.
+A: Refused calls do not count — a call refused at your limit, for an unrecognised key or for a parameter the schema rejects is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email support@algovault.com.
 
 **Q: How do I subscribe or upgrade from Free?**
 A: Pick a plan on the signup page (https://api.algovault.com/signup) and pay through Stripe Checkout. Your paid key (it starts with av_live_) appears on the Welcome page and arrives by email — use it in place of your free key.

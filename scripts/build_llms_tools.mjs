@@ -9,6 +9,8 @@
  *   landing/llms-full.txt  BUILD:LLMS_FULL_TOOLS — one "### <n>. `<name>`" subsection per tool
  *   landing/llms-full.txt  BUILD:LLMS_FULL_ACCOUNT_FAQ — the /docs Account & Billing answers
  *                          (DOCS-ACCOUNT-FAQ-W1 CH2), from dist/lib/account-faq.js
+ *   landing/llms-full.txt  BUILD:LLMS_FULL_FAQ_FREE_TIER — the FAQ section's free-tier answer line,
+ *                          rendered from the same source's Q1 (DOCS-ACCOUNT-FAQ-W1 copy gate (d))
  *
  * Membership + order = publicToolEntries() (registry order, `publicListing`). Each subsection =
  * the tool's label + its SERVED description (servedDescription(), the tools/list text) + its
@@ -37,6 +39,7 @@ export const LLMS_FULL_TXT = path.join(REPO_ROOT, 'landing', 'llms-full.txt');
 export const LIST_BLOCK = 'LLMS_TOOLS_LIST';
 export const FULL_BLOCK = 'LLMS_FULL_TOOLS';
 export const ACCOUNT_FAQ_BLOCK = 'LLMS_FULL_ACCOUNT_FAQ';
+export const FREE_TIER_ANSWER_BLOCK = 'LLMS_FULL_FAQ_FREE_TIER';
 const DOCS_URL = 'https://algovault.com/docs';
 
 const q = (v) => `\`"${v}"\``;
@@ -145,6 +148,20 @@ export function renderAccountFaqSection(entries) {
   ].join('\n');
 }
 
+/**
+ * DOCS-ACCOUNT-FAQ-W1 copy gate (d) — the FAQ section's "Do I need keys to use the free tier?" answer.
+ *
+ * It was a hand-kept line stating the pre-step-up allowance (no key, the full free tier) beside the
+ * generated Account & Billing Q1, so the file stated two numbers for one question. It now renders
+ * Q1's plain text, so the file can only ever state the one the meter enforces. Refuses rather than
+ * rendering an empty answer if Q1 ever leaves the source.
+ */
+export function renderFreeTierAnswer(entries) {
+  const q1 = entries.find((e) => e.q === 'Q1');
+  if (!q1) throw new Error('build_llms_tools: the Account & Billing source has no Q1 to render the free-tier answer from');
+  return `A: ${q1.answerText}`;
+}
+
 /** The rendered answers, from the compiled single source (`renderAccountFaqSurfaces().entries`). */
 function loadAccountFaqEntries() {
   return require(path.join(REPO_ROOT, 'dist', 'lib', 'account-faq.js')).renderAccountFaqSurfaces().entries;
@@ -169,6 +186,7 @@ export function buildLlmsTools({ check = false, inputs = loadInputs() } = {}) {
     { file: LLMS_TXT, block: LIST_BLOCK, body: renderToolsSentence(entries, betaSuffix) },
     { file: LLMS_FULL_TXT, block: FULL_BLOCK, body: renderToolsSections(entries, describe, schema) },
     { file: LLMS_FULL_TXT, block: ACCOUNT_FAQ_BLOCK, body: renderAccountFaqSection(faqEntries) },
+    { file: LLMS_FULL_TXT, block: FREE_TIER_ANSWER_BLOCK, body: renderFreeTierAnswer(faqEntries) },
   ];
   const drifted = [];
   const missing = [];

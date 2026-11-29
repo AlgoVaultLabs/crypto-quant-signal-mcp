@@ -141,3 +141,22 @@ as worker noise, and the leg counts as green. CH1_GREEN.
 **CH2 pre-land gate:** every leg ok, CH2_PRELAND_GREEN. `prepublishOnly` exit 0. Note for the copy gate: the hand-kept
 llms-full.txt FAQ line "Do I need keys to use the free tier? No … (200 calls/month, up to 100/day)" predates the
 keyless allowance and now sits beside the generated Q1. It is outside this wave's Writes ("hand-kept lines"), so it is untouched.
+
+## Copy gate 2026-11-29 — approved edits (a)–(d)
+
+| Edit | Change | Source of truth |
+|---|---|---|
+| (a) Q5 | adds "…and it is deleted after {N} days without use" | `EPHEMERAL_KEY_IDLE_DAYS` (free-keys-store.ts, newly exported; reaper default, value unchanged), source field `free.instantKeyIdleDays` (parity + mutation + typed-number scan) |
+| (b) Q21 | "Each response from a tool that uses your quota carries your remaining quota in `_algovault.quota`." | review finding 1 (knowledge search is unmetered, so not every response carries it) |
+| (c) Q22 | "…or for a parameter the schema rejects is not charged." | review finding 2 |
+| (d) llms-full.txt | the hand-kept answer to "Do I need keys to use the free tier?" becomes `BUILD:LLMS_FULL_FAQ_FREE_TIER` = `A: <Q1 plain text>` (build_llms_tools.mjs) | Q1 |
+
+Correction: ruling (a) said N comes from "the reaper's constant", but there was no constant, only the default
+parameter `idleDays = 7`. Lead ruling 18:17 added the export.
+Red proof (d): a hand edit inside `BUILD:LLMS_FULL_FAQ_FREE_TIER` made `build_llms_tools --check` and
+`build_landing --check` exit 1; after reverting, both exit 0.
+
+**Gates after (a)–(d):** CH1 gate every leg ok. `npm test`: 807 files passed · 14,630 tests passed · 39 skipped ·
+**0 failed**, exit 1 from 5 `Timeout calling "onTaskUpdate"` worker errors (worker noise per the ruling) → CH1_GREEN.
+CH2 pre-land gate → CH2_PRELAND_GREEN. `prepublishOnly` exit 0. Privacy "Last updated November 29, 2026"
+re-checked against `date -u` (2026-11-29T10:24Z).
