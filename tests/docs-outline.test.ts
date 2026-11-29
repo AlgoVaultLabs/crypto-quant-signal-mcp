@@ -168,8 +168,8 @@ describe('docs-outline — Single-Derivation invariants (sidebar === body === ou
     expect(ids.has('knowledge-tools-api')).toBe(false);
   });
 
-  it('top-level IA matches the dictated tree (Quick Start · Platform · Track Record · Pricing · FAQ)', () => {
-    expect(buildDocsOutline().map((n) => n.anchor)).toEqual(['quick-start', 'platform', 'track-record', 'pricing', 'faq']);
+  it('top-level IA matches the dictated tree (Quick Start · Platform · Track Record · Pricing · Account & Billing · FAQ)', () => {
+    expect(buildDocsOutline().map((n) => n.anchor)).toEqual(['quick-start', 'platform', 'track-record', 'pricing', 'account-billing', 'faq']);
   });
 });
 

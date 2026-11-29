@@ -38,7 +38,39 @@ export type DocsBody =
   /** A build_landing BUILD:<name> marker slot (build_docs emits it EMPTY; build_landing fills it). */
   | { kind: 'marker'; name: string }
   /** A structural group header with an optional intro partial (docs-src/partials/<id>.html). */
-  | { kind: 'group'; intro: boolean };
+  | { kind: 'group'; intro: boolean }
+  /**
+   * DOCS-ACCOUNT-FAQ-W1: a sub-section rendered INSIDE its parent's generated region — build_docs
+   * fills the parent partial's `SCHEMA:<region>` markers with one block per such node, in outline
+   * order. No partial and no section of its own, so `renderBody` skips it; its anchor is still an
+   * outline anchor, which is what puts it under `--check`'s "every anchor is in the body" leg.
+   */
+  | { kind: 'region'; region: 'account-faq' };
+
+/**
+ * DOCS-ACCOUNT-FAQ-W1 — the Account & Billing section's groups, in the approved order (research-0
+ * §2). Declared ONCE, here: the outline derives the hidden group nodes from it, and
+ * `src/lib/account-faq.ts` types every entry's `group` against it — so a group can exist in neither
+ * place alone. Labels are the rendered headings.
+ */
+export const ACCOUNT_BILLING_GROUPS = [
+  { id: 'keys', label: 'API keys & sign-in' },
+  { id: 'plans', label: 'Plans & pricing' },
+  { id: 'quota', label: 'Usage & limits' },
+  { id: 'payment', label: 'Paying' },
+  { id: 'manage', label: 'Managing your subscription' },
+  { id: 'refunds', label: 'Refunds & billing problems' },
+  { id: 'referral', label: 'Refer & Earn' },
+  { id: 'telegram', label: 'Telegram bot' },
+  { id: 'data', label: 'Your data & support' },
+] as const;
+
+export type AccountBillingGroupId = (typeof ACCOUNT_BILLING_GROUPS)[number]['id'];
+
+/** The anchor of one Account & Billing group (`#account-keys`, …) — the one derivation. */
+export function accountBillingGroupAnchor(id: AccountBillingGroupId): string {
+  return `account-${id}`;
+}
 
 export interface DocsNode {
   /** Stable node id. Also the partial filename stem for `body.kind === 'partial'|'group'`. */
@@ -219,8 +251,26 @@ export function buildDocsOutline(registry: readonly FeatureSpec[] = FEATURE_REGI
       ],
     },
 
-    // H1 Pricing (carries the BUILD:signup-flow marker) + H1 FAQ
+    // H1 Pricing (carries the BUILD:signup-flow marker) + H1 Account & Billing + H1 FAQ
     { id: 'pricing', level: 1, label: 'Pricing', anchor: 'pricing', body: { kind: 'partial' } },
+    // DOCS-ACCOUNT-FAQ-W1: ONE sidebar link. The group heads are outline nodes so their anchors are
+    // checked and collision-tested like every other, but `sidebarHidden` keeps them out of the
+    // sidebar and `kind: 'region'` hands their bodies to the generated region in the intro partial.
+    {
+      id: 'account-billing',
+      level: 1,
+      label: 'Account & Billing',
+      anchor: 'account-billing',
+      body: { kind: 'partial' },
+      children: ACCOUNT_BILLING_GROUPS.map((g) => ({
+        id: accountBillingGroupAnchor(g.id),
+        level: 2 as const,
+        label: g.label,
+        anchor: accountBillingGroupAnchor(g.id),
+        body: { kind: 'region' as const, region: 'account-faq' as const },
+        sidebarHidden: true,
+      })),
+    },
     { id: 'faq', level: 1, label: 'FAQ', anchor: 'faq', body: { kind: 'partial' } },
   ];
 }

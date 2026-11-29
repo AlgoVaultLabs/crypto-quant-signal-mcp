@@ -364,6 +364,7 @@ tailwind.config = {
     <a href="#live-dashboard" class="sidebar-link" style="padding-left:22px">Live Dashboard</a>
     <a href="#verify" class="sidebar-link" style="padding-left:22px">Verify</a>
     <a href="#pricing" class="sidebar-link" style="padding-left:12px">Pricing</a>
+    <a href="#account-billing" class="sidebar-link" style="padding-left:12px">Account & Billing</a>
     <a href="#faq" class="sidebar-link" style="padding-left:12px">FAQ</a>
   </aside>
 
@@ -3132,6 +3133,255 @@ cfg = gate_api.Configuration(
 
     <div class="border-t border-white/5 mb-16"></div>
 
+    <section id="account-billing" class="mb-16">
+      <h2 class="text-2xl font-bold text-white mb-5 mt-2 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Account & Billing</h2>
+      <p class="text-gray-400 text-sm mb-6">Answers about API keys, plans, paying, referrals and the Telegram bot. To manage your key, plan or referrals, open your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>; for anything else, email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a>.</p>
+      <!-- SCHEMA:account-faq:start -->
+      <nav aria-label="Account and billing topics" class="flex flex-wrap gap-2">
+        <a href="#account-keys" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">API keys & sign-in</a>
+        <a href="#account-plans" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Plans & pricing</a>
+        <a href="#account-quota" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Usage & limits</a>
+        <a href="#account-payment" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Paying</a>
+        <a href="#account-manage" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Managing your subscription</a>
+        <a href="#account-refunds" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Refunds & billing problems</a>
+        <a href="#account-referral" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Refer & Earn</a>
+        <a href="#account-telegram" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Telegram bot</a>
+        <a href="#account-data" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">Your data & support</a>
+      </nav>
+      <section id="account-keys" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> API keys & sign-in</h2>
+        <div class="space-y-3">
+          <div id="faq-need-account" data-account-faq="Q1" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Do I need an account to use AlgoVault?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">No. Agents can pay per call with x402 without signing up, and the tools answer 20 calls a month with no key at all. For more, sign in with Google, GitHub or email for a free account: 200 a month, up to 100 a day. Start on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>.</p>
+          </div>
+          <div id="faq-free-api-key" data-account-faq="Q2" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I get a free API key?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Open your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> and choose Get started free — no card, no email, and the key appears instantly. That instant key gets 20 calls a month; sign in with Google, GitHub or email instead for the full free plan of 200 a month, up to 100 a day.</p>
+          </div>
+          <div id="faq-sign-in" data-account-faq="Q3" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I sign in?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">On your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>, choose Continue with Google, Continue with GitHub or Continue with email. Already have a key? Paste it there instead to reach billing, referrals and usage.</p>
+          </div>
+          <div id="faq-find-api-key" data-account-faq="Q4" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Where do I find my API key?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Sign in on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> with the account you used, and we show your key or email it to you. Paid keys (they start with <code class="text-xs bg-navy-800 px-1 rounded">av_live_</code>) are also on the Welcome page after checkout and in your welcome email.</p>
+          </div>
+          <div id="faq-lost-api-key" data-account-faq="Q5" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">I lost my API key — how do I recover it?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Sign in again on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered — sign in with Google, GitHub or email to keep your key recoverable.</p>
+          </div>
+          <div id="faq-add-key-to-client" data-account-faq="Q6" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I add my key to Claude, Cursor or my agent?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Send it as a bearer token — <code class="text-xs bg-navy-800 px-1 rounded">Authorization: Bearer &lt;your key&gt;</code> — on requests to <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp</code>. <a href="#connect-mcp" class="text-mint-400 hover:underline">Connect Your MCP Client</a> has the exact setup for each client.</p>
+          </div>
+          <div id="faq-still-on-free" data-account-faq="Q7" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">I subscribed but I'm still on Free limits — why?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Your client is most likely still sending your old free key, or no key. Your paid key starts with <code class="text-xs bg-navy-800 px-1 rounded">av_live_</code>: it is on the Welcome page and in your welcome email, or sign in on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> with your subscription email to see it. Put it in your client and restart the client.</p>
+          </div>
+          <div id="faq-rotate-key" data-account-faq="Q8" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">My key leaked — can I rotate it?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">There is no self-serve key rotation yet. Email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a> from the address on your account and we will help you replace it.</p>
+          </div>
+          <div id="faq-share-key" data-account-faq="Q9" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Can I use one key for several agents or teammates? More than one key?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">One key works from any number of agents, and they all share its quota — you are responsible for all usage on your key. Each email gets one free key and each subscription has its own key, so a teammate who needs separate limits should get their own. See the <a href="https://algovault.com/terms" class="text-mint-400 hover:underline">Terms</a>.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-plans" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Plans & pricing</h2>
+        <div class="space-y-3">
+          <div id="faq-plans-and-prices" data-account-faq="Q10" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What plans are there and what do they cost?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Free costs nothing and gives 200 calls a month, up to 100 a day. Starter is $9.99 a month or $39.90 for 6 months (10,000 calls a month, up to 1,000 a day); Pro is $49 a month or $129 for 6 months (100,000 calls a month, up to 10,000 a day); Enterprise is custom. Compare them on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-plan-differences" data-account-faq="Q11" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What's different between plans?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Plans differ by call quota: every plan gets every tool, asset and timeframe. Two exceptions: Free returns the top 5 funding-arbitrage results per scan, and Knowledge Chat has its own monthly limit — 10 on Free, 50 on Starter, 200 on Pro and 2,000 on Enterprise. See <a href="#pricing" class="text-mint-400 hover:underline">Pricing</a>.</p>
+          </div>
+          <div id="faq-free-trial" data-account-faq="Q12" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Is there a free trial of Pro?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">No — the Free plan is the trial: every tool, 200 calls a month, no card. When you need more, subscribe on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-billing-period" data-account-faq="Q13" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Monthly or 6-month? Is there an annual plan?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Starter and Pro are billed monthly or every 6 months; paying for 6 months saves 33% on Starter and 56% on Pro. There is no annual plan. Choose on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-pro-renewal-price" data-account-faq="Q14" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Will Pro's 6-month price change when I renew?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Pro 6-month is currently $129 — limited-time pricing; subscribe now and renewals keep your price. Subscribe on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-hold-verdict" data-account-faq="Q15" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Does a HOLD verdict use a call?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Quota is counted per call, regardless of verdict. See <a href="#pricing" class="text-mint-400 hover:underline">Pricing</a>.</p>
+          </div>
+          <div id="faq-enterprise" data-account-faq="Q16" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What's Enterprise?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Custom volume — contact us. It is for volume beyond Pro's 100,000 calls a month or for custom terms. Tell us what you need on the <a href="https://algovault.com/contact" class="text-mint-400 hover:underline">contact page</a>.</p>
+          </div>
+          <div id="faq-pay-per-call" data-account-faq="Q17" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Can I pay per call instead of subscribing?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Yes. Agents can pay per call with x402 in USDC on Base, from $0.01 a call, with no signup or key. See <a href="#x402" class="text-mint-400 hover:underline">x402 pay-per-call</a>.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-quota" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Usage & limits</h2>
+        <div class="space-y-3">
+          <div id="faq-usage-counting" data-account-faq="Q18" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How is usage counted?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Each answered call counts as one call, whatever the verdict. Screeners count one call per row they return (at least one per call), and a support-and-resistance call counts one per timeframe; Knowledge Search does not use your quota and Knowledge Chat has its own monthly limit. See <a href="#tools-rate-limits" class="text-mint-400 hover:underline">Rate limits &amp; cost</a>.</p>
+          </div>
+          <div id="faq-quota-reset" data-account-faq="Q19" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">When does my quota reset?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">The daily allowance resets at 00:00 UTC. The monthly allowance runs on a rolling window that starts with your first call — not the calendar month or your billing date — and Knowledge Chat resets on the first day of each UTC month. The Usage tab on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> shows your next reset.</p>
+          </div>
+          <div id="faq-limit-reached" data-account-faq="Q20" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What happens when I hit my limit?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">On Free, calls past your daily or monthly allowance are refused until it resets; the response says when, and agents can carry on by paying per call with x402. There are no overage charges on any plan. Need more? Upgrade on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-see-usage" data-account-faq="Q21" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Where can I see my usage?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Open the Usage tab on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> and paste your key to see this month's calls and choose whether we email you before the cap. Every API response also carries your remaining quota in <code class="text-xs bg-navy-800 px-1 rounded">_algovault.quota</code>.</p>
+          </div>
+          <div id="faq-refused-calls" data-account-faq="Q22" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Do refused or failed calls count?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Refused calls do not count — a call refused at your limit, for an unrecognised key or for invalid parameters is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a>.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-payment" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Paying</h2>
+        <div class="space-y-3">
+          <div id="faq-subscribe" data-account-faq="Q23" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I subscribe or upgrade from Free?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Pick a plan on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a> and pay through Stripe Checkout. Your paid key (it starts with <code class="text-xs bg-navy-800 px-1 rounded">av_live_</code>) appears on the Welcome page and arrives by email — use it in place of your free key.</p>
+          </div>
+          <div id="faq-payment-methods" data-account-faq="Q24" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Which payment methods can I use?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">You pay through Stripe Checkout, which shows the payment methods available to you when you subscribe. Subscriptions cannot be paid in crypto. Start on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-pay-crypto" data-account-faq="Q25" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Can I pay for a subscription in crypto?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">No — subscriptions are billed through Stripe. To pay in crypto, use pay-per-call: agents pay with x402 in USDC on Base, with no subscription. See <a href="#x402" class="text-mint-400 hover:underline">x402 pay-per-call</a>.</p>
+          </div>
+          <div id="faq-currency-tax" data-account-faq="Q26" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What currency? Are taxes or VAT added?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Prices are in US dollars, and no tax or VAT is added at checkout: you pay the listed price. See the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-invoices" data-account-faq="Q27" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Where are my invoices and receipts?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">In the Stripe Billing Portal: paste your key on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>, open the portal, and your invoice history is there.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-manage" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Managing your subscription</h2>
+        <div class="space-y-3">
+          <div id="faq-change-plan" data-account-faq="Q28" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I upgrade or downgrade?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Paste your key on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>, open the Billing Portal and choose a different plan. On Free? Subscribe on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a> instead.</p>
+          </div>
+          <div id="faq-proration" data-account-faq="Q29" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Is the charge prorated when I switch plans?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Yes. A plan change takes effect immediately and Stripe prorates it: you are invoiced for the difference right away, or credited when you move to a cheaper plan. Switch from the Billing Portal on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>.</p>
+          </div>
+          <div id="faq-cancel" data-account-faq="Q30" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I cancel, and when does access end?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Open the Billing Portal from your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> and cancel there. Your plan stays active until the end of the period you have already paid for, and you are not charged again.</p>
+          </div>
+          <div id="faq-key-after-cancel" data-account-faq="Q31" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What happens to my key after I cancel?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">It keeps your paid limits until the end of the paid period; after that, calls with it are refused. Subscribing again issues a new key, or keep using AlgoVault without a key or by paying per call. Resubscribe on the <a href="https://api.algovault.com/signup" class="text-mint-400 hover:underline">signup page</a>.</p>
+          </div>
+          <div id="faq-update-card" data-account-faq="Q32" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I update my card?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Paste your key on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>, open the Billing Portal and update your payment method there.</p>
+          </div>
+          <div id="faq-payment-failed" data-account-faq="Q33" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">My payment failed — what happens?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Your paid key stops working until the payment goes through. Stripe retries the charge automatically; to settle it now, open the Billing Portal from your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a> and update your card.</p>
+          </div>
+          <div id="faq-change-email" data-account-faq="Q34" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Can I change my account email?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Subscribers can change their billing email in the Billing Portal — open it from your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>. For a free account, email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a> from your current address.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-refunds" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Refunds & billing problems</h2>
+        <div class="space-y-3">
+          <div id="faq-refunds" data-account-faq="Q35" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Can I get a refund?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Fees are non-refundable except where the law requires, as the <a href="https://algovault.com/terms" class="text-mint-400 hover:underline">Terms</a> say. If you were billed by mistake, email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a>.</p>
+          </div>
+          <div id="faq-unrecognised-charge" data-account-faq="Q36" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">I was charged twice / I don't recognise a charge</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a> with the date and amount of the charge. Your invoice history in the Billing Portal, opened from your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>, lists every charge.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-referral" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Refer & Earn</h2>
+        <div class="space-y-3">
+          <div id="faq-refer-and-earn" data-account-faq="Q37" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How does Refer & Earn work?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Share your referral link: whoever signs up through it gets 500 bonus calls, once, on top of the monthly free allowance. You earn 30% of their paid subscription revenue for 12 months from their first invoice. See the <a href="https://algovault.com/referral-terms" class="text-mint-400 hover:underline">referral terms</a>.</p>
+          </div>
+          <div id="faq-free-users-earn" data-account-faq="Q38" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Can free users earn?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Yes — anyone with a key can refer, free accounts included. Get your link from the Referrals tab on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>.</p>
+          </div>
+          <div id="faq-referral-payout" data-account-faq="Q39" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How and when am I paid?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Active subscribers get their commission credited to their next invoice, at any amount. Otherwise it is paid in USDC on Base once you have earned $50 or more, by the 10th of the following month, to the payout address you add in the Referrals tab on your <a href="https://api.algovault.com/account" class="text-mint-400 hover:underline">account page</a>. See the <a href="https://algovault.com/referral-terms" class="text-mint-400 hover:underline">referral terms</a>.</p>
+          </div>
+          <div id="faq-referral-refund" data-account-faq="Q40" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What if my friend cancels or gets a refund?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">You earn only on invoices they pay, so commission stops when they cancel. If a payment is refunded, its commission is reversed from your invoice credit or your pending USDC balance. See the <a href="https://algovault.com/referral-terms" class="text-mint-400 hover:underline">referral terms</a>.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-telegram" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Telegram bot</h2>
+        <div class="space-y-3">
+          <div id="faq-telegram-free" data-account-faq="Q41" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Is the Telegram bot free? How many alerts?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Yes — the bot's free plan includes 100 alerts a month. Open the <a href="https://t.me/algovaultofficialbot" class="text-mint-400 hover:underline">Telegram bot</a>.</p>
+          </div>
+          <div id="faq-telegram-unlock" data-account-faq="Q42" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">I subscribed on the website — how do I unlock the bot?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Send <code class="text-xs bg-navy-800 px-1 rounded">/signin</code> to the bot and paste your paid API key (it starts with <code class="text-xs bg-navy-800 px-1 rounded">av_live_</code>); the bot links your chat to your plan. Open the <a href="https://t.me/algovaultofficialbot" class="text-mint-400 hover:underline">Telegram bot</a>.</p>
+          </div>
+          <div id="faq-telegram-counting" data-account-faq="Q43" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">Does the bot count calls or alerts?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Alerts. The bot counts only the alerts it actually sends you — a check that sends you nothing uses none. Open the <a href="https://t.me/algovaultofficialbot" class="text-mint-400 hover:underline">Telegram bot</a>.</p>
+          </div>
+        </div>
+      </section>
+      <section id="account-data" class="mt-10">
+        <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> Your data & support</h2>
+        <div class="space-y-3">
+          <div id="faq-account-data" data-account-faq="Q44" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">What account data do you store?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">If you sign in with Google, GitHub or email, or subscribe, we store your email address with your API key; Stripe handles card details and we never store card numbers. For each API call we log the time, tool, asset, timeframe, plan and a hashed IP address — never the raw IP. See the <a href="https://algovault.com/privacy" class="text-mint-400 hover:underline">Privacy Policy</a>.</p>
+          </div>
+          <div id="faq-delete-account" data-account-faq="Q45" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I delete my account or data?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a> asking us to delete the data tied to your API key or IP hash. See the <a href="https://algovault.com/privacy" class="text-mint-400 hover:underline">Privacy Policy</a>.</p>
+          </div>
+          <div id="faq-contact-support" data-account-faq="Q46" class="bg-navy-700 border border-line rounded-xl px-5 py-4 scroll-mt-20">
+            <h3 class="text-white text-sm font-medium mb-2">How do I contact support?</h3>
+            <p class="text-gray-400 text-sm leading-relaxed">Email <a href="mailto:support@algovault.com" class="text-mint-400 hover:underline">support@algovault.com</a>, or use the <a href="https://algovault.com/contact" class="text-mint-400 hover:underline">contact page</a>.</p>
+          </div>
+        </div>
+      </section>
+      <!-- SCHEMA:account-faq:end -->
+    </section>
+
+    <div class="border-t border-white/5 mb-16"></div>
+
     <section id="faq" class="mb-16">
       <h2 class="text-2xl font-bold text-white mb-5 mt-2 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> FAQ</h2>
 
@@ -3248,7 +3498,7 @@ cfg = gate_api.Configuration(
 <script>
 /* DOCS-COMPLETENESS-AND-NAVIGATION-W1 CH3 — sidebar scrollspy, ids derived from the docs outline. */
 (function () {
-  var IDS = ["quick-start","get-trade-call","get-market-regime","scan-funding-arb","scan-trade-calls","scan-market-regimes","pre-trade-check","get-support-resistance-zones","chat-knowledge","search-knowledge","mcp","rest-api","webhooks","telegram","connect-mcp","connect-ai-agent","connect-exchange-kit","connect-trading-platform","usage-examples","live-dashboard","verify","pricing","faq"];
+  var IDS = ["quick-start","get-trade-call","get-market-regime","scan-funding-arb","scan-trade-calls","scan-market-regimes","pre-trade-check","get-support-resistance-zones","chat-knowledge","search-knowledge","mcp","rest-api","webhooks","telegram","connect-mcp","connect-ai-agent","connect-exchange-kit","connect-trading-platform","usage-examples","live-dashboard","verify","pricing","account-billing","faq"];
   if (typeof IntersectionObserver !== 'function') return;   /* fail-open: no observer, no change */
   var aside = document.querySelector('aside');
   if (!aside) return;

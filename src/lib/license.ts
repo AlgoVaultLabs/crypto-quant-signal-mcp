@@ -49,7 +49,15 @@ import { resolveOAuthMode } from './oauth/mode.js';
 // canAccessTimeframe / freeGateMessage.
 // const FREE_COINS = new Set(['BTC', 'ETH']);            // reserved (v1.10.3 unlock)
 // const FREE_TIMEFRAMES = new Set(['15m', '1h']);        // reserved (v1.10.3 unlock)
-const FREE_FUNDING_LIMIT = 5;
+/**
+ * Free-tier cap on funding-arb results per scan — what `getFundingArbLimit` enforces.
+ *
+ * Exported (DOCS-ACCOUNT-FAQ-W1) so public copy PROJECTS the cap instead of typing it: the /docs
+ * Account & Billing answers (`account-faq.ts`) and the pricing table's
+ * `{{PRICING.free_funding_arb_results}}` token (`scripts/emit-pricing-tokens.mjs`) both read this
+ * one value. Value and behaviour unchanged.
+ */
+export const FREE_FUNDING_LIMIT = 5;
 
 // ── Per-request context ──
 

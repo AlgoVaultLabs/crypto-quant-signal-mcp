@@ -118,12 +118,21 @@ export interface ChatRateLimitOpts {
   enterpriseQuotaPerMonth: number;
 }
 
-const DEFAULT_OPTS: ChatRateLimitOpts = {
+/**
+ * The per-plan Knowledge Chat monthly limits every `new ChatRateLimit()` enforces by default.
+ *
+ * Exported (DOCS-ACCOUNT-FAQ-W1) so public copy projects these numbers rather than typing them —
+ * the /docs Account & Billing answers (`account-faq.ts`) read this object. Values and behaviour
+ * are unchanged; the constructor still spreads caller overrides on top.
+ */
+export const CHAT_MONTHLY_QUOTA_DEFAULTS: Readonly<ChatRateLimitOpts> = {
   freeQuotaPerMonth: 10,
   starterQuotaPerMonth: 50,
   proQuotaPerMonth: 200,
   enterpriseQuotaPerMonth: 2000,
 };
+
+const DEFAULT_OPTS: ChatRateLimitOpts = CHAT_MONTHLY_QUOTA_DEFAULTS;
 
 export interface ChatRateLimitCheck {
   allowed: boolean;

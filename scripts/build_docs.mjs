@@ -54,6 +54,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DOCS_OUTLINE_DIST = path.join(REPO_ROOT, 'dist', 'lib', 'docs-outline.js');
 const TOOL_PARAM_SCHEMA_DIST = path.join(REPO_ROOT, 'dist', 'lib', 'tool-param-schema.js');
+// DOCS-ACCOUNT-FAQ-W1: the Account & Billing answers — and the ONE reader of ops/pricing-tokens.json.
+const ACCOUNT_FAQ_DIST = path.join(REPO_ROOT, 'dist', 'lib', 'account-faq.js');
 const TEMPLATE_PATH = path.join(REPO_ROOT, 'docs-src', 'template.html');
 const PARTIALS_DIR = path.join(REPO_ROOT, 'docs-src', 'partials');
 const DOCS_HTML_PATH = path.join(REPO_ROOT, 'landing', 'docs.html');
@@ -77,10 +79,35 @@ const HCLASS = {
 };
 const sidebarIndent = (level) => `padding-left:${12 + (level - 1) * 10}px`;
 
-function readPartial(id) {
+/**
+ * DOCS-ACCOUNT-FAQ-W1 — `{{PRICING.<key>}}` in a partial resolves from `ops/pricing-tokens.json`,
+ * the committed projection of the plan SoT (`scripts/emit-pricing-tokens.mjs`, gated by its own
+ * `--check`). The /docs pricing table used to hand-type the ladder, so a price change was a sweep;
+ * it is now a re-emit, the same contract `render-integrations.mjs` gives the tutorials.
+ *
+ * The tokens arrive through `loadPricingTokens()` in `dist/lib/account-faq.js` — the same reader
+ * the Account & Billing answers use — so the partials and the answers cannot read two files.
+ *
+ * An unknown key THROWS: a placeholder that renders literally, or as an empty cell, would ship a
+ * broken price to a public page with every byte check green.
+ */
+const PRICING_TOKEN_RE = /\{\{PRICING\.([a-z0-9_]+)\}\}/g;
+
+export function resolvePricingTokens(text, tokens, where = 'partial') {
+  return text.replace(PRICING_TOKEN_RE, (_m, key) => {
+    const v = tokens[key];
+    if (typeof v !== 'string' || v === '') {
+      throw new Error(`build_docs: ${where} uses {{PRICING.${key}}}, which ops/pricing-tokens.json does not define`);
+    }
+    return v;
+  });
+}
+
+function readPartial(id, tokens) {
   const p = path.join(PARTIALS_DIR, `${id}.html`);
   if (!fs.existsSync(p)) return null;
-  return fs.readFileSync(p, 'utf8').replace(/\n$/, '');
+  const raw = fs.readFileSync(p, 'utf8').replace(/\n$/, '');
+  return raw.includes('{{PRICING.') ? resolvePricingTokens(raw, tokens, `docs-src/partials/${id}.html`) : raw;
 }
 
 function renderAliases(node) {
@@ -195,11 +222,21 @@ function renderScrollspy(flat) {
 </script>`;
 }
 
+/** A section heading, level-styled — shared by the body and the generated Account & Billing region. */
+function headingHtml(n, indent = '      ') {
+  const tag = TAG[n.level];
+  const code = n.codeName ? ` <span class="text-gray-500 text-sm font-normal">${n.codeName}</span>` : '';
+  return `${indent}<${tag} class="${HCLASS[n.level]}"><span class="text-mint-400">&#9670;</span> ${n.label}${code}</${tag}>`;
+}
+
 /** Body: one block per node (outline order); dividers before top-level/H2 groups. */
-function renderBody(flat) {
+function renderBody(flat, tokens) {
   const parts = [];
   let first = true;
   for (const n of flat) {
+    // A `region` node renders INSIDE its parent's partial (fillAccountFaqRegion), never as its own
+    // body block — skipped before the divider, or each group would open with a page-wide rule.
+    if (n.body.kind === 'region') continue;
     if (n.level <= 2 && !first) parts.push('    <div class="border-t border-white/5 mb-16"></div>');
     first = false;
     const aliases = renderAliases(n);
@@ -213,16 +250,14 @@ function renderBody(flat) {
       continue;
     }
 
-    const tag = TAG[n.level];
-    const code = n.codeName ? ` <span class="text-gray-500 text-sm font-normal">${n.codeName}</span>` : '';
     let bodyHtml = '';
     if (n.body.kind === 'partial' || (n.body.kind === 'group' && n.body.intro)) {
-      bodyHtml = readPartial(n.id);
+      bodyHtml = readPartial(n.id, tokens);
       if (bodyHtml === null) bodyHtml = `      <!-- MISSING PARTIAL: ${n.id}.html -->`;
     }
     parts.push(
       `    <section id="${n.anchor}" class="mb-16">${aliases}\n` +
-        `      <${tag} class="${HCLASS[n.level]}"><span class="text-mint-400">&#9670;</span> ${n.label}${code}</${tag}>\n` +
+        `${headingHtml(n)}\n` +
         `${bodyHtml}\n` +
         `    </section>`,
     );
@@ -389,6 +424,52 @@ export function fillToolClosedSetRegions(html, schemaMod) {
 }
 
 /**
+ * DOCS-ACCOUNT-FAQ-W1 — the Account & Billing answers, a region THIS builder owns.
+ *
+ * Same contract as `SCHEMA:tool-params` above, and NOT a `foreignMarkerRegions` entry for the same
+ * reason: build_docs fills it, so `--check` must keep comparing it. The cards come from
+ * `dist/lib/account-faq.js` — one typed source whose every number projects a plan, referral, chat
+ * or funding-arb SoT — and the group headings from the outline's `region` nodes, so the section
+ * order, anchors and labels have one home.
+ *
+ * A missing marker, or a region node whose group renders nothing, is a hard error: a projection that
+ * lands nowhere ships a section with no answers and a green byte compare.
+ */
+const ACCOUNT_FAQ_MARKER = {
+  start: '<!-- SCHEMA:account-faq:start -->',
+  end: '<!-- SCHEMA:account-faq:end -->',
+};
+
+export function fillAccountFaqRegion(html, flat, surfaces) {
+  const si = html.indexOf(ACCOUNT_FAQ_MARKER.start);
+  const ei = html.indexOf(ACCOUNT_FAQ_MARKER.end);
+  if (si === -1 || ei === -1 || ei < si) {
+    throw new Error('build_docs: no SCHEMA:account-faq marker in docs-src/partials/account-billing.html — the answers would land nowhere');
+  }
+  const groups = flat.filter((n) => n.body.kind === 'region' && n.body.region === 'account-faq');
+  if (groups.length === 0) throw new Error('build_docs: the outline declares no account-faq region nodes');
+  const blocks = groups.map((n) => {
+    const grp = Object.keys(surfaces.groupAnchor).find((k) => surfaces.groupAnchor[k] === n.anchor);
+    if (!grp || !surfaces.groupHtml[grp]) {
+      throw new Error(`build_docs: outline region node #${n.anchor} has no Account & Billing group in dist/lib/account-faq.js`);
+    }
+    return (
+      `      <section id="${n.anchor}" class="mt-10">${renderAliases(n)}\n` +
+      `${headingHtml(n, '        ')}\n` +
+      `${surfaces.groupHtml[grp]}\n` +
+      '      </section>'
+    );
+  });
+  // The groups are sidebarHidden (46 answers would swamp the sidebar), so the region opens with a
+  // jump list — projected from the same region nodes, never a hand-kept second list.
+  const jump =
+    '      <nav aria-label="Account and billing topics" class="flex flex-wrap gap-2">\n' +
+    groups.map((n) => `        <a href="#${n.anchor}" class="text-xs text-gray-300 bg-navy-700 border border-line rounded-full px-3 py-1 hover:text-mint-400">${n.label}</a>`).join('\n') +
+    '\n      </nav>';
+  return `${html.slice(0, si + ACCOUNT_FAQ_MARKER.start.length)}\n${jump}\n${blocks.join('\n')}\n      ${html.slice(ei)}`;
+}
+
+/**
  * THE ONE declaration of the regions build_docs does NOT own.
  *
  * Both consumers read it: `blankMarkers` (so the drift compare ignores them) and
@@ -473,12 +554,13 @@ function renderFooterFromSot() {
   return sot.renderConversionBandRegion({ route: '/docs' }) + '\n' + sot.renderBrandFooter('desktop');
 }
 
-function generate(outlineMod, schemaMod) {
+function generate(outlineMod, schemaMod, faqMod) {
   const flat = outlineMod.flattenOutline();
   const template = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+  const tokens = faqMod.loadPricingTokens();
   let html = template
     .replace(SIDEBAR_PLACEHOLDER, renderSidebar(flat))
-    .replace(BODY_PLACEHOLDER, renderBody(flat))
+    .replace(BODY_PLACEHOLDER, renderBody(flat, tokens))
     .replace(TECH_ARTICLE_PLACEHOLDER, outlineMod.techArticleToolClause());
 
   // The scrollspy is GENERATED (its id list derives from the outline); the aside's own classes are
@@ -517,6 +599,9 @@ function generate(outlineMod, schemaMod) {
   }
   html = closed.html;
 
+  // The Account & Billing answers — projected from dist/lib/account-faq.js (DOCS-ACCOUNT-FAQ-W1).
+  html = fillAccountFaqRegion(html, flat, faqMod.renderAccountFaqSurfaces());
+
   const idx = html.lastIndexOf('</body>');
   if (idx === -1) throw new Error('build_docs: template has no </body> to anchor the brand footer');
   return `${html.slice(0, idx)}${renderFooterFromSot()}\n${html.slice(idx)}`;
@@ -531,8 +616,13 @@ async function main() {
     console.error(`build_docs: ${TOOL_PARAM_SCHEMA_DIST} not found. Run \`npm run build\` (tsc) first.`);
     process.exit(2);
   }
+  if (!fs.existsSync(ACCOUNT_FAQ_DIST)) {
+    console.error(`build_docs: ${ACCOUNT_FAQ_DIST} not found. Run \`npm run build\` (tsc) first.`);
+    process.exit(2);
+  }
   const outlineMod = await import(DOCS_OUTLINE_DIST);
   const schemaMod = await import(TOOL_PARAM_SCHEMA_DIST);
+  const faqMod = createRequire(import.meta.url)(ACCOUNT_FAQ_DIST);
   const { partialIds, markerNames, sidebarEntries, allAnchorIds, toolNodeCount, channelNodeCount, flattenOutline } = outlineMod;
 
   // ── partial coverage (shared by --verify-partials and default write) ──
@@ -552,7 +642,7 @@ async function main() {
     process.exit(1);
   }
 
-  const generated = generate(outlineMod, schemaMod);
+  const generated = generate(outlineMod, schemaMod, faqMod);
 
   if (checkMode) {
     const errors = [];
@@ -596,6 +686,19 @@ async function main() {
       if (extra.length) errors.push(`scrollspy observes ${extra.length} id(s) the sidebar does not link: ${extra.join(', ')}`);
     }
 
+    // 2c. DOCS-ACCOUNT-FAQ-W1 — every pricing token resolved, and every Account & Billing answer
+    // rendered exactly once with a unique deep-link anchor. A byte compare alone cannot see a
+    // duplicated card or a placeholder that the template and the page both carry.
+    if (onDisk.includes('{{PRICING.')) errors.push('docs.html carries an unresolved {{PRICING.<key>}} placeholder');
+    const faqCount = faqMod.ACCOUNT_FAQ.length;
+    const faqQs = [...onDisk.matchAll(/data-account-faq="(Q[0-9]+)"/g)].map((m) => m[1]);
+    if (faqQs.length !== faqCount) errors.push(`docs.html renders ${faqQs.length} Account & Billing answers, the source holds ${faqCount}`);
+    if (new Set(faqQs).size !== faqQs.length) errors.push('docs.html renders an Account & Billing answer more than once (duplicate data-account-faq)');
+    for (const e of faqMod.ACCOUNT_FAQ) {
+      const n = onDisk.split(`id="faq-${e.id}"`).length - 1;
+      if (n !== 1) errors.push(`docs.html carries id="faq-${e.id}" ${n} time(s), expected exactly 1`);
+    }
+
     // 3. no-drift (ignore downstream-filled markers)
     if (blankMarkers(generated, markerNames()) !== blankMarkers(onDisk, markerNames())) {
       errors.push('docs.html DRIFT vs generated (structure/partials changed but not rebuilt) — run `node scripts/build_docs.mjs`');
@@ -604,7 +707,7 @@ async function main() {
       console.error(`build_docs --check: ${errors.length} problem(s):\n  ${errors.join('\n  ')}`);
       process.exit(1);
     }
-    console.log(`build_docs --check: OK — sidebar === body === outline; Tools=${toolNodeCount()}, Channels=${channelNodeCount()}; all anchors present; no drift`);
+    console.log(`build_docs --check: OK — sidebar === body === outline; Tools=${toolNodeCount()}, Channels=${channelNodeCount()}; Account & Billing=${faqCount}; all anchors present; no drift`);
     process.exit(0);
   }
 

@@ -203,6 +203,10 @@
     {
       "symbol": "FINGERPRINT_FORMS",
       "reason": "EDGE-REGIME-FORWARD-W1 CH4 (Cowork ruling 2026-11-19T00:27+0800, Q1 = C). The SOURCE OF THE N6 CHECK: the phrases naming the forms the served-code fingerprint is tested to see, stated once in src/scripts/regime-forward/served-fingerprint.ts, whose header doc points at it. Its consumer is tests/unit/regime-forward-spec.test.ts (\"N6: the forms the fingerprint is tested to see are named once, each tested, and nothing else is claimed\"), which moves the fingerprint with one synthetic case per form and asserts that registration §1 states exactly these phrases. The fingerprint itself reads none of them, so zero src/ consumers is the intended end state rather than a wiring gap. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run, and only `dark` scores the promotion criterion."
+    },
+    {
+      "symbol": "renderAccountFaqSurfaces",
+      "reason": "DOCS-ACCOUNT-FAQ-W1 CH1. The /docs Account & Billing answers' build-facing entry point. Consumed by the BUILD path only: scripts/build_docs.mjs (fills SCHEMA:account-faq in docs-src/partials/account-billing.html) and, from CH2, the FAQPage JSON-LD head block and the llms-full.txt BUILD:LLMS_FULL_ACCOUNT_FAQ region — all through dist/lib/account-faq.js via createRequire. No server route renders the FAQ. Exercised by tests/unit/account-faq.test.ts and by build_docs --check, which prepublishOnly runs."
     }
   ]
 }
