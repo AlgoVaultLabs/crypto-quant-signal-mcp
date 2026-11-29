@@ -479,4 +479,83 @@ describe('llms-full.txt "How is a scan billed?" answer projects the plan source 
     for (const m of ['MUT_KEYLESS', 'MUT_FREE', 'MUT_DAILY']) expect(moved).toContain(m);
     expect(() => renderScanBillingAnswer({ ...plans, freeKeylessCallsLabel: () => '' })).toThrow(/keyless/);
   });
+
+  it('bills "Every trade call", never "BUY/SELL" — in the renderer and in the committed region (DOCS-ACCOUNT-FAQ-W2, Mr.1 P10)', async () => {
+    const { renderScanBillingAnswer, SCAN_BILLING_ANSWER_BLOCK } = await import('../../scripts/build_llms_tools.mjs');
+    const plans = await import('../../src/lib/plans.js');
+    const body = renderScanBillingAnswer(plans);
+    expect(body).toContain('A: A scan is billed per call. Every trade call, market-regime call, and funding-arb scan counts as one call against your free quota');
+    expect(body).not.toContain('BUY/SELL');
+    const open = `<!-- BUILD:${SCAN_BILLING_ANSWER_BLOCK} -->`;
+    const region = LLMS_FULL.slice(LLMS_FULL.indexOf(open) + open.length, LLMS_FULL.indexOf(`<!-- /BUILD:${SCAN_BILLING_ANSWER_BLOCK} -->`));
+    expect(region.trim()).toBe(body);
+    expect(LLMS_FULL).not.toContain('Every BUY/SELL trade call');
+  });
+});
+
+describe('llms-full.txt x402 free-allowance bullet projects the plan source (DOCS-ACCOUNT-FAQ-W2, Mr.1 P9)', () => {
+  const LLMS_FULL = readFileSync(join(ROOT, 'landing', 'llms-full.txt'), 'utf8');
+  const LABELS = ['freeCallsLabel', 'freeDailyCallsLabel', 'freeKeylessCallsLabel'] as const;
+  // Mr.1's wording (P9 as ruled 2026-11-29T23:08 — option A, which the forbidden-phrase gate passes); the close is `flat_billing`.
+  const approved = (free: string, daily: string, keyless: string, flat: string) =>
+    `- With a free key from signing in: ${free} a month (up to ${daily}/day); with no key: ${keyless} a month. Then pay per call. ${flat}`;
+
+  it('renders the approved line, every figure from the three plans labels', async () => {
+    const { renderX402FreeAllowance } = await import('../../scripts/build_llms_tools.mjs');
+    const plans = await import('../../src/lib/plans.js');
+    expect(renderX402FreeAllowance(plans)).toBe(
+      approved(plans.freeCallsLabel(), plans.freeDailyCallsLabel(), plans.freeKeylessCallsLabel(), loadPricingTokens().flat_billing),
+    );
+  });
+
+  it('is the builder region in place of the old bullet; the section\'s other lines are unchanged', async () => {
+    const { renderX402FreeAllowance, fillBlock, X402_FREE_ALLOWANCE_BLOCK } = await import('../../scripts/build_llms_tools.mjs');
+    const plans = await import('../../src/lib/plans.js');
+    const body = renderX402FreeAllowance(plans);
+    const { text, found } = fillBlock(LLMS_FULL, X402_FREE_ALLOWANCE_BLOCK, body);
+    expect(found).toBe(true);
+    expect(text).toBe(LLMS_FULL);
+    const head = '## Payments — x402 (agent-native)\n';
+    const at = LLMS_FULL.indexOf(head);
+    expect(at).toBeGreaterThan(-1);
+    const section = LLMS_FULL.slice(at, LLMS_FULL.indexOf('\n---\n', at));
+    expect(section).toContain(
+      [
+        '- `scan_funding_arb` — $0.01/call',
+        '- `get_trade_call` — $0.02/call',
+        '- `get_market_regime` — $0.02/call',
+        `<!-- BUILD:${X402_FREE_ALLOWANCE_BLOCK} -->`,
+        body,
+        `<!-- /BUILD:${X402_FREE_ALLOWANCE_BLOCK} -->`,
+        '',
+        'Docs: https://algovault.com/docs#x402 · x402 spec: https://x402.org',
+      ].join('\n'),
+    );
+    expect(section.split(`<!-- BUILD:${X402_FREE_ALLOWANCE_BLOCK} -->`).length - 1).toBe(1);
+    expect(LLMS_FULL).not.toContain('free calls/month first');
+  });
+
+  it('mutation: each plans label, moved alone, moves the line; with all three moved no digit is left', async () => {
+    const { renderX402FreeAllowance } = await import('../../scripts/build_llms_tools.mjs');
+    const plans = await import('../../src/lib/plans.js');
+    const base = renderX402FreeAllowance(plans);
+    for (const k of LABELS) {
+      const moved = renderX402FreeAllowance({ ...plans, [k]: () => `MUT_${k}` });
+      expect(moved, k).not.toBe(base);
+      expect(moved, k).toContain(`MUT_${k}`);
+      expect(() => renderX402FreeAllowance({ ...plans, [k]: () => '' }), k).toThrow(/allowance/);
+    }
+    const allMoved = renderX402FreeAllowance({ ...plans, freeCallsLabel: () => 'F', freeDailyCallsLabel: () => 'D', freeKeylessCallsLabel: () => 'K' });
+    expect(allMoved).not.toMatch(/\d/);
+  });
+
+  it('no typed number: the renderer\'s source states no source value (the scanner above, two-way)', async () => {
+    const { renderX402FreeAllowance } = await import('../../scripts/build_llms_tools.mjs');
+    const values = numericValues(S);
+    const src = renderX402FreeAllowance.toString();
+    expect(src).toContain('${free} a month');
+    expect(typedSourceValues(src, values)).toEqual([]);
+    // …and it would catch a figure typed into this very function.
+    expect(typedSourceValues(src.replace('${keyless}', String(FREE_KEYLESS_MONTHLY_CALLS_RULED)), values)).not.toEqual([]);
+  });
 });

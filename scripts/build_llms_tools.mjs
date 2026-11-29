@@ -13,6 +13,8 @@
  *                          rendered from the same source's Q1 (DOCS-ACCOUNT-FAQ-W1 copy gate (d))
  *   landing/llms-full.txt  BUILD:LLMS_FULL_FAQ_SCAN_BILLING — the FAQ's "How is a scan billed?" answer
  *                          line, its allowances projected from dist/lib/plans.js (Mr.1 2026-11-29T18:47)
+ *   landing/llms-full.txt  BUILD:LLMS_FULL_X402_FREE_ALLOWANCE — the "## Payments — x402" free-allowance
+ *                          bullet, from the same plans.js labels (DOCS-ACCOUNT-FAQ-W2, Mr.1 P9)
  *
  * Membership + order = publicToolEntries() (registry order, `publicListing`). Each subsection =
  * the tool's label + its SERVED description (servedDescription(), the tools/list text) + its
@@ -43,6 +45,7 @@ export const FULL_BLOCK = 'LLMS_FULL_TOOLS';
 export const ACCOUNT_FAQ_BLOCK = 'LLMS_FULL_ACCOUNT_FAQ';
 export const FREE_TIER_ANSWER_BLOCK = 'LLMS_FULL_FAQ_FREE_TIER';
 export const SCAN_BILLING_ANSWER_BLOCK = 'LLMS_FULL_FAQ_SCAN_BILLING';
+export const X402_FREE_ALLOWANCE_BLOCK = 'LLMS_FULL_X402_FREE_ALLOWANCE';
 const DOCS_URL = 'https://algovault.com/docs';
 
 const q = (v) => `\`"${v}"\``;
@@ -166,6 +169,21 @@ export function renderFreeTierAnswer(entries) {
 }
 
 /**
+ * The three allowances every llms-full.txt billing line states, read ONCE from the plan source's copy
+ * labels: the free monthly + daily allowance (a signed-in key) and the keyless monthly allowance.
+ * Refuses rather than rendering a line with a blank figure.
+ */
+function planAllowances(plans) {
+  const free = plans.freeCallsLabel();
+  const daily = plans.freeDailyCallsLabel();
+  const keyless = plans.freeKeylessCallsLabel();
+  for (const [k, v] of Object.entries({ free, daily, keyless })) {
+    if (typeof v !== 'string' || v === '') throw new Error(`build_llms_tools: the plan source returned no ${k} allowance`);
+  }
+  return { free, daily, keyless };
+}
+
+/**
  * DOCS-ACCOUNT-FAQ-W1 (Mr.1 2026-11-29T18:47) — the FAQ section's "How is a scan billed?" answer line.
  *
  * It was hand-kept and said the free quota applied to a caller with no key ("After 200, pay per call
@@ -173,19 +191,35 @@ export function renderFreeTierAnswer(entries) {
  * The billing rules it states are kept word for word; the allowances now project from the plan
  * source: the free monthly + daily allowance (a signed-in key), the keyless monthly allowance, and
  * x402 past either. `plans` is the compiled `dist/lib/plans.js` (its copy labels).
+ * DOCS-ACCOUNT-FAQ-W2 (Mr.1 P10): "Every trade call", not "Every BUY/SELL trade call" — quota is per
+ * call regardless of verdict, and "BUY/SELL" read as if a HOLD were free.
  */
 export function renderScanBillingAnswer(plans) {
-  const free = plans.freeCallsLabel();
-  const daily = plans.freeDailyCallsLabel();
-  const keyless = plans.freeKeylessCallsLabel();
-  for (const [k, v] of Object.entries({ free, daily, keyless })) {
-    if (typeof v !== 'string' || v === '') throw new Error(`build_llms_tools: the plan source returned no ${k} allowance`);
-  }
+  const { free, daily, keyless } = planAllowances(plans);
   return (
-    'A: A scan is billed per call. Every BUY/SELL trade call, market-regime call, and funding-arb scan counts as one call ' +
+    'A: A scan is billed per call. Every trade call, market-regime call, and funding-arb scan counts as one call ' +
     `against your free quota — ${free} a month (and ${daily} per UTC day) with a free key from signing in, or ${keyless} a month with no key; ` +
     'a market scan (`scan_trade_calls`) counts as 1 call per trade call it returns (a scan with no actionable calls counts as 1). ' +
     'Past your allowance, pay per call via x402 (USDC on Base) — no signup, no API key.'
+  );
+}
+
+/**
+ * DOCS-ACCOUNT-FAQ-W2 (Mr.1 P9, 2026-11-29T22:47) — the "## Payments — x402 (agent-native)" free-allowance
+ * bullet.
+ *
+ * It was hand-kept ("200 free calls/month first (across all tools, up to 100/day); then pay per call."),
+ * which told an x402 caller — who presents no key — that it gets the signed-in allowance first. It now
+ * states both allowances in Mr.1's wording (ruling 2026-11-29T23:08, option A), every figure from the plan
+ * source. No "calls" after the signed-in figure: "<free> calls … no key" trips the forbidden-phrase row
+ * keyless-path-carries-free-allowance, and the ruling keeps that gate as it is. The closing sentence is the
+ * `flat_billing` sentence (ops/pricing-tokens.json), kept word for word.
+ */
+export function renderX402FreeAllowance(plans) {
+  const { free, daily, keyless } = planAllowances(plans);
+  return (
+    `- With a free key from signing in: ${free} a month (up to ${daily}/day); with no key: ${keyless} a month. ` +
+    'Then pay per call. Quota is counted per call, regardless of verdict.'
   );
 }
 
@@ -221,6 +255,7 @@ export function buildLlmsTools({ check = false, inputs = loadInputs() } = {}) {
     { file: LLMS_FULL_TXT, block: ACCOUNT_FAQ_BLOCK, body: renderAccountFaqSection(faqEntries) },
     { file: LLMS_FULL_TXT, block: FREE_TIER_ANSWER_BLOCK, body: renderFreeTierAnswer(faqEntries) },
     { file: LLMS_FULL_TXT, block: SCAN_BILLING_ANSWER_BLOCK, body: renderScanBillingAnswer(plans) },
+    { file: LLMS_FULL_TXT, block: X402_FREE_ALLOWANCE_BLOCK, body: renderX402FreeAllowance(plans) },
   ];
   const drifted = [];
   const missing = [];

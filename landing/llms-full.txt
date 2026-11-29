@@ -180,7 +180,9 @@ AlgoVault accepts **x402 pay-per-call micropayments** — your agent pays per ca
 - `scan_funding_arb` — $0.01/call
 - `get_trade_call` — $0.02/call
 - `get_market_regime` — $0.02/call
-- 200 free calls/month first (across all tools, up to 100/day); then pay per call. Quota is counted per call, regardless of verdict.
+<!-- BUILD:LLMS_FULL_X402_FREE_ALLOWANCE -->
+- With a free key from signing in: 200 a month (up to 100/day); with no key: 20 a month. Then pay per call. Quota is counted per call, regardless of verdict.
+<!-- /BUILD:LLMS_FULL_X402_FREE_ALLOWANCE -->
 
 Docs: https://algovault.com/docs#x402 · x402 spec: https://x402.org
 
@@ -407,7 +409,7 @@ A: No. AlgoVault returns analytics; the agent and its risk policy decide what (i
 
 **Q: How is a scan billed?**
 <!-- BUILD:LLMS_FULL_FAQ_SCAN_BILLING -->
-A: A scan is billed per call. Every BUY/SELL trade call, market-regime call, and funding-arb scan counts as one call against your free quota — 200 a month (and 100 per UTC day) with a free key from signing in, or 20 a month with no key; a market scan (`scan_trade_calls`) counts as 1 call per trade call it returns (a scan with no actionable calls counts as 1). Past your allowance, pay per call via x402 (USDC on Base) — no signup, no API key.
+A: A scan is billed per call. Every trade call, market-regime call, and funding-arb scan counts as one call against your free quota — 200 a month (and 100 per UTC day) with a free key from signing in, or 20 a month with no key; a market scan (`scan_trade_calls`) counts as 1 call per trade call it returns (a scan with no actionable calls counts as 1). Past your allowance, pay per call via x402 (USDC on Base) — no signup, no API key.
 <!-- /BUILD:LLMS_FULL_FAQ_SCAN_BILLING -->
 
 **Q: What's the difference between PFE Win Rate and "outcome win rate"?**

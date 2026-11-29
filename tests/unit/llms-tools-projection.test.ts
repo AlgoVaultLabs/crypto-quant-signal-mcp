@@ -14,6 +14,7 @@ import {
   LLMS_FULL_TXT,
   LIST_BLOCK,
   FULL_BLOCK,
+  X402_FREE_ALLOWANCE_BLOCK,
 } from '../../scripts/build_llms_tools.mjs';
 import { BETA_SUFFIX, publicToolNames, servedDescription } from '../../src/lib/feature-registry.js';
 import { publicToolEntries } from '../../src/lib/nav-manifest.js';
@@ -110,5 +111,10 @@ describe('CH2 — the projection itself', () => {
     for (const n of ['LLMS_INTEGRATIONS_LIST', 'LLMS_SKILLS_LIST']) region(llms, n);
     for (const n of ['LLMS_FULL_INTEGRATIONS', 'LLMS_FULL_SKILLS']) region(full, n);
     expect(new Set([LIST_BLOCK, FULL_BLOCK, 'LLMS_INTEGRATIONS_LIST', 'LLMS_SKILLS_LIST', 'LLMS_FULL_INTEGRATIONS', 'LLMS_FULL_SKILLS']).size).toBe(6);
+  });
+  it('DOCS-ACCOUNT-FAQ-W2: the x402 free-allowance region is present once and is no sibling\'s name', () => {
+    region(full, X402_FREE_ALLOWANCE_BLOCK);
+    expect(full.split(`<!-- BUILD:${X402_FREE_ALLOWANCE_BLOCK} -->`).length - 1).toBe(1);
+    expect(['LLMS_INTEGRATIONS_LIST', 'LLMS_SKILLS_LIST', 'LLMS_FULL_INTEGRATIONS', 'LLMS_FULL_SKILLS']).not.toContain(X402_FREE_ALLOWANCE_BLOCK);
   });
 });
