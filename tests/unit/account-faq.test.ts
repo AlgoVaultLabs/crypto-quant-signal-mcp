@@ -379,3 +379,50 @@ describe('docs pricing table — every figure is a {{PRICING.<key>}} token', () 
     expect(table(DOCS_HTML)).toBe(resolved);
   });
 });
+
+// ── 6. CH2 — the agent-facing projections of the same answers ───────────────────────────────
+
+describe('account-faq — FAQPage JSON-LD in the docs <head> (CH2)', () => {
+  it('docs.html carries exactly one FAQPage block whose Questions are the answers, in order, as plain text', async () => {
+    const { faqPageBlocks } = await import('../../scripts/build_docs.mjs');
+    const blocks = faqPageBlocks(DOCS_HTML);
+    expect(blocks).toHaveLength(1);
+    const doc = blocks[0];
+    expect(doc['@type']).toBe('FAQPage');
+    const rendered = renderAccountFaqEntries(S);
+    expect(doc.mainEntity.map((q: { name: string }) => q.name)).toEqual(rendered.map((r) => r.question));
+    expect(doc.mainEntity.map((q: { acceptedAnswer: { text: string } }) => q.acceptedAnswer.text)).toEqual(rendered.map((r) => r.answerText));
+    const head = DOCS_HTML.slice(0, DOCS_HTML.indexOf('</head>'));
+    expect(head).toContain('data-algovault-jsonld="FAQPage"');
+  });
+
+  it('escapes angle brackets and ampersands, so an answer can never close the script element', async () => {
+    const { renderAccountFaqJsonLd } = await import('../../scripts/build_docs.mjs');
+    const body = renderAccountFaqJsonLd([{ question: 'A & B?', answerText: 'Send </script><b>x</b> & more' }]);
+    expect(body).not.toMatch(/[<>&]/);
+    expect(JSON.parse(body).mainEntity[0].acceptedAnswer.text).toBe('Send </script><b>x</b> & more');
+  });
+});
+
+describe('account-faq — llms-full.txt region (CH2)', () => {
+  const LLMS_FULL = readFileSync(join(ROOT, 'landing', 'llms-full.txt'), 'utf8');
+
+  it('the BUILD:LLMS_FULL_ACCOUNT_FAQ region is exactly the generated section', async () => {
+    const { renderAccountFaqSection, fillBlock, ACCOUNT_FAQ_BLOCK } = await import('../../scripts/build_llms_tools.mjs');
+    expect(ACCOUNT_FAQ_BLOCK).toBe('LLMS_FULL_ACCOUNT_FAQ');
+    const { text, found } = fillBlock(LLMS_FULL, ACCOUNT_FAQ_BLOCK, renderAccountFaqSection(renderAccountFaqEntries(S)));
+    expect(found).toBe(true);
+    expect(text).toBe(LLMS_FULL);
+  });
+
+  it('carries every question and answer, in approved order', () => {
+    const open = LLMS_FULL.indexOf('<!-- BUILD:LLMS_FULL_ACCOUNT_FAQ -->');
+    const region = LLMS_FULL.slice(open, LLMS_FULL.indexOf('<!-- /BUILD:LLMS_FULL_ACCOUNT_FAQ -->'));
+    let at = 0;
+    for (const r of renderAccountFaqEntries(S)) {
+      const i = region.indexOf(`**Q: ${r.question}**\nA: ${r.answerText}`, at);
+      expect(i, r.q).toBeGreaterThan(at - 1);
+      at = i + 1;
+    }
+  });
+});

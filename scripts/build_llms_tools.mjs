@@ -7,6 +7,8 @@
  *
  *   landing/llms.txt       BUILD:LLMS_TOOLS_LIST — the "MCP tools include …" key fact
  *   landing/llms-full.txt  BUILD:LLMS_FULL_TOOLS — one "### <n>. `<name>`" subsection per tool
+ *   landing/llms-full.txt  BUILD:LLMS_FULL_ACCOUNT_FAQ — the /docs Account & Billing answers
+ *                          (DOCS-ACCOUNT-FAQ-W1 CH2), from dist/lib/account-faq.js
  *
  * Membership + order = publicToolEntries() (registry order, `publicListing`). Each subsection =
  * the tool's label + its SERVED description (servedDescription(), the tools/list text) + its
@@ -34,6 +36,7 @@ export const LLMS_TXT = path.join(REPO_ROOT, 'landing', 'llms.txt');
 export const LLMS_FULL_TXT = path.join(REPO_ROOT, 'landing', 'llms-full.txt');
 export const LIST_BLOCK = 'LLMS_TOOLS_LIST';
 export const FULL_BLOCK = 'LLMS_FULL_TOOLS';
+export const ACCOUNT_FAQ_BLOCK = 'LLMS_FULL_ACCOUNT_FAQ';
 const DOCS_URL = 'https://algovault.com/docs';
 
 const q = (v) => `\`"${v}"\``;
@@ -125,11 +128,33 @@ export function fillBlock(text, name, body) {
   return { text: `${text.slice(0, si + open.length)}\n${body}\n${text.slice(ei)}`, found: true };
 }
 
+/**
+ * DOCS-ACCOUNT-FAQ-W1 CH2 — the Account & Billing answers as agents read them: one `**Q:**` / `A:`
+ * pair per answer (the FAQ section's own shape), in approved order, from the SAME plain-text render
+ * the /docs FAQPage JSON-LD carries. The heading sits INSIDE the region so every byte of the section
+ * is generated; nothing hand-kept around it moves.
+ */
+export function renderAccountFaqSection(entries) {
+  const pairs = entries.map((e) => `**Q: ${e.question}**\nA: ${e.answerText}`);
+  return [
+    '## Account & Billing',
+    '',
+    `Plans, API keys, billing, referrals and the Telegram bot — the same answers as ${DOCS_URL}#account-billing.`,
+    '',
+    pairs.join('\n\n'),
+  ].join('\n');
+}
+
+/** The rendered answers, from the compiled single source (`renderAccountFaqSurfaces().entries`). */
+function loadAccountFaqEntries() {
+  return require(path.join(REPO_ROOT, 'dist', 'lib', 'account-faq.js')).renderAccountFaqSurfaces().entries;
+}
+
 function loadInputs() {
   const { publicToolEntries } = require(path.join(REPO_ROOT, 'dist', 'lib', 'nav-manifest.js'));
   const { servedDescription, BETA_SUFFIX } = require(path.join(REPO_ROOT, 'dist', 'lib', 'feature-registry.js'));
   const schema = require(path.join(REPO_ROOT, 'dist', 'lib', 'tool-param-schema.js'));
-  return { entries: publicToolEntries(), describe: servedDescription, schema, betaSuffix: BETA_SUFFIX };
+  return { entries: publicToolEntries(), describe: servedDescription, schema, betaSuffix: BETA_SUFFIX, faqEntries: loadAccountFaqEntries() };
 }
 
 /**
@@ -138,9 +163,12 @@ function loadInputs() {
  */
 export function buildLlmsTools({ check = false, inputs = loadInputs() } = {}) {
   const { entries, describe, schema, betaSuffix } = inputs;
+  // An injected `inputs` without the answers still projects them (never a silent skip of the region).
+  const faqEntries = inputs.faqEntries ?? loadAccountFaqEntries();
   const jobs = [
     { file: LLMS_TXT, block: LIST_BLOCK, body: renderToolsSentence(entries, betaSuffix) },
     { file: LLMS_FULL_TXT, block: FULL_BLOCK, body: renderToolsSections(entries, describe, schema) },
+    { file: LLMS_FULL_TXT, block: ACCOUNT_FAQ_BLOCK, body: renderAccountFaqSection(faqEntries) },
   ];
   const drifted = [];
   const missing = [];

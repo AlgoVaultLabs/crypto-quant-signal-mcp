@@ -76,6 +76,382 @@ tailwind.config = {
   "about": { "@type": "Thing", "name": "Composite trading verdicts via Model Context Protocol" }
 }
 </script>
+<script type="application/ld+json" data-algovault-jsonld="FAQPage">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Do I need an account to use AlgoVault?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No. Agents can pay per call with x402 without signing up, and the tools answer 20 calls a month with no key at all. For more, sign in with Google, GitHub or email for a free account: 200 a month, up to 100 a day. Start on your account page (https://api.algovault.com/account)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I get a free API key?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Open your account page (https://api.algovault.com/account) and choose Get started free — no card, no email, and the key appears instantly. That instant key gets 20 calls a month; sign in with Google, GitHub or email instead for the full free plan of 200 a month, up to 100 a day."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I sign in?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "On your account page (https://api.algovault.com/account), choose Continue with Google, Continue with GitHub or Continue with email. Already have a key? Paste it there instead to reach billing, referrals and usage."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Where do I find my API key?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Sign in on your account page (https://api.algovault.com/account) with the account you used, and we show your key or email it to you. Paid keys (they start with av_live_) are also on the Welcome page after checkout and in your welcome email."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "I lost my API key — how do I recover it?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Sign in again on your account page (https://api.algovault.com/account) with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered — sign in with Google, GitHub or email to keep your key recoverable."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I add my key to Claude, Cursor or my agent?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Send it as a bearer token — Authorization: Bearer \u003cyour key\u003e — on requests to https://api.algovault.com/mcp. Connect Your MCP Client (https://algovault.com/docs#connect-mcp) has the exact setup for each client."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "I subscribed but I'm still on Free limits — why?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Your client is most likely still sending your old free key, or no key. Your paid key starts with av_live_: it is on the Welcome page and in your welcome email, or sign in on your account page (https://api.algovault.com/account) with your subscription email to see it. Put it in your client and restart the client."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "My key leaked — can I rotate it?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "There is no self-serve key rotation yet. Email support@algovault.com from the address on your account and we will help you replace it."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I use one key for several agents or teammates? More than one key?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "One key works from any number of agents, and they all share its quota — you are responsible for all usage on your key. Each email gets one free key and each subscription has its own key, so a teammate who needs separate limits should get their own. See the Terms (https://algovault.com/terms)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What plans are there and what do they cost?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Free costs nothing and gives 200 calls a month, up to 100 a day. Starter is $9.99 a month or $39.90 for 6 months (10,000 calls a month, up to 1,000 a day); Pro is $49 a month or $129 for 6 months (100,000 calls a month, up to 10,000 a day); Enterprise is custom. Compare them on the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What's different between plans?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Plans differ by call quota: every plan gets every tool, asset and timeframe. Two exceptions: Free returns the top 5 funding-arbitrage results per scan, and Knowledge Chat has its own monthly limit — 10 on Free, 50 on Starter, 200 on Pro and 2,000 on Enterprise. See Pricing (https://algovault.com/docs#pricing)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Is there a free trial of Pro?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No — the Free plan is the trial: every tool, 200 calls a month, no card. When you need more, subscribe on the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Monthly or 6-month? Is there an annual plan?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Starter and Pro are billed monthly or every 6 months; paying for 6 months saves 33% on Starter and 56% on Pro. There is no annual plan. Choose on the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Will Pro's 6-month price change when I renew?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Pro 6-month is currently $129 — limited-time pricing; subscribe now and renewals keep your price. Subscribe on the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does a HOLD verdict use a call?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Quota is counted per call, regardless of verdict. See Pricing (https://algovault.com/docs#pricing)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What's Enterprise?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Custom volume — contact us. It is for volume beyond Pro's 100,000 calls a month or for custom terms. Tell us what you need on the contact page (https://algovault.com/contact)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I pay per call instead of subscribing?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Agents can pay per call with x402 in USDC on Base, from $0.01 a call, with no signup or key. See x402 pay-per-call (https://algovault.com/docs#x402)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How is usage counted?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Each answered call counts as one call, whatever the verdict. Screeners count one call per row they return (at least one per call), and a support-and-resistance call counts one per timeframe; Knowledge Search does not use your quota and Knowledge Chat has its own monthly limit. See Rate limits \u0026 cost (https://algovault.com/docs#tools-rate-limits)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When does my quota reset?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "The daily allowance resets at 00:00 UTC. The monthly allowance runs on a rolling window that starts with your first call — not the calendar month or your billing date — and Knowledge Chat resets on the first day of each UTC month. The Usage tab on your account page (https://api.algovault.com/account) shows your next reset."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What happens when I hit my limit?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "On Free, calls past your daily or monthly allowance are refused until it resets; the response says when, and agents can carry on by paying per call with x402. There are no overage charges on any plan. Need more? Upgrade on the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Where can I see my usage?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Open the Usage tab on your account page (https://api.algovault.com/account) and paste your key to see this month's calls and choose whether we email you before the cap. Every API response also carries your remaining quota in _algovault.quota."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Do refused or failed calls count?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Refused calls do not count — a call refused at your limit, for an unrecognised key or for invalid parameters is not charged. A call that fails after it starts (for example, when an exchange does not respond) can still count. If a charge looks wrong, email support@algovault.com."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I subscribe or upgrade from Free?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Pick a plan on the signup page (https://api.algovault.com/signup) and pay through Stripe Checkout. Your paid key (it starts with av_live_) appears on the Welcome page and arrives by email — use it in place of your free key."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Which payment methods can I use?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "You pay through Stripe Checkout, which shows the payment methods available to you when you subscribe. Subscriptions cannot be paid in crypto. Start on the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I pay for a subscription in crypto?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No — subscriptions are billed through Stripe. To pay in crypto, use pay-per-call: agents pay with x402 in USDC on Base, with no subscription. See x402 pay-per-call (https://algovault.com/docs#x402)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What currency? Are taxes or VAT added?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Prices are in US dollars, and no tax or VAT is added at checkout: you pay the listed price. See the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Where are my invoices and receipts?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "In the Stripe Billing Portal: paste your key on your account page (https://api.algovault.com/account), open the portal, and your invoice history is there."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I upgrade or downgrade?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Paste your key on your account page (https://api.algovault.com/account), open the Billing Portal and choose a different plan. On Free? Subscribe on the signup page (https://api.algovault.com/signup) instead."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Is the charge prorated when I switch plans?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. A plan change takes effect immediately and Stripe prorates it: you are invoiced for the difference right away, or credited when you move to a cheaper plan. Switch from the Billing Portal on your account page (https://api.algovault.com/account)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I cancel, and when does access end?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Open the Billing Portal from your account page (https://api.algovault.com/account) and cancel there. Your plan stays active until the end of the period you have already paid for, and you are not charged again."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What happens to my key after I cancel?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "It keeps your paid limits until the end of the paid period; after that, calls with it are refused. Subscribing again issues a new key, or keep using AlgoVault without a key or by paying per call. Resubscribe on the signup page (https://api.algovault.com/signup)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I update my card?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Paste your key on your account page (https://api.algovault.com/account), open the Billing Portal and update your payment method there."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "My payment failed — what happens?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Your paid key stops working until the payment goes through. Stripe retries the charge automatically; to settle it now, open the Billing Portal from your account page (https://api.algovault.com/account) and update your card."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I change my account email?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Subscribers can change their billing email in the Billing Portal — open it from your account page (https://api.algovault.com/account). For a free account, email support@algovault.com from your current address."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I get a refund?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Fees are non-refundable except where the law requires, as the Terms (https://algovault.com/terms) say. If you were billed by mistake, email support@algovault.com."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "I was charged twice / I don't recognise a charge",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Email support@algovault.com with the date and amount of the charge. Your invoice history in the Billing Portal, opened from your account page (https://api.algovault.com/account), lists every charge."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How does Refer \u0026 Earn work?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Share your referral link: whoever signs up through it gets 500 bonus calls, once, on top of the monthly free allowance. You earn 30% of their paid subscription revenue for 12 months from their first invoice. See the referral terms (https://algovault.com/referral-terms)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can free users earn?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes — anyone with a key can refer, free accounts included. Get your link from the Referrals tab on your account page (https://api.algovault.com/account)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How and when am I paid?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Active subscribers get their commission credited to their next invoice, at any amount. Otherwise it is paid in USDC on Base once you have earned $50 or more, by the 10th of the following month, to the payout address you add in the Referrals tab on your account page (https://api.algovault.com/account). See the referral terms (https://algovault.com/referral-terms)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What if my friend cancels or gets a refund?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "You earn only on invoices they pay, so commission stops when they cancel. If a payment is refunded, its commission is reversed from your invoice credit or your pending USDC balance. See the referral terms (https://algovault.com/referral-terms)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Is the Telegram bot free? How many alerts?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes — the bot's free plan includes 100 alerts a month. Open the Telegram bot (https://t.me/algovaultofficialbot)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "I subscribed on the website — how do I unlock the bot?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Send /signin to the bot and paste your paid API key (it starts with av_live_); the bot links your chat to your plan. Open the Telegram bot (https://t.me/algovaultofficialbot)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does the bot count calls or alerts?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Alerts. The bot counts only the alerts it actually sends you — a check that sends you nothing uses none. Open the Telegram bot (https://t.me/algovaultofficialbot)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What account data do you store?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "If you sign in with Google, GitHub or email, or subscribe, we store your email address with your API key; Stripe handles card details and we never store card numbers. For each API call we log the time, tool, asset, timeframe, plan and a hashed IP address — never the raw IP. See the Privacy Policy (https://algovault.com/privacy)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I delete my account or data?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Email support@algovault.com asking us to delete the data tied to your API key or IP hash. See the Privacy Policy (https://algovault.com/privacy)."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I contact support?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Email support@algovault.com, or use the contact page (https://algovault.com/contact)."
+      }
+    }
+  ]
+}
+</script>
 <script type="application/ld+json" data-algovault-jsonld="Product">
 {
   "@context": "https://schema.org",

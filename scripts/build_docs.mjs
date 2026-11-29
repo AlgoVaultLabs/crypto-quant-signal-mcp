@@ -65,6 +65,8 @@ const SCROLLSPY_PLACEHOLDER = '<!--DOCS:SCROLLSPY-->';
 const BODY_PLACEHOLDER = '<!--DOCS:BODY-->';
 // OPS-DOCS-JSONLD-TOOLCOUNT-W1: the <head> TechArticle JSON-LD tool clause, derived from the SoT.
 const TECH_ARTICLE_PLACEHOLDER = '__TECH_ARTICLE_TOOLS__';
+// DOCS-ACCOUNT-FAQ-W1 CH2: the <head> FAQPage JSON-LD body, one Question per Account & Billing answer.
+const ACCOUNT_FAQ_JSONLD_PLACEHOLDER = '__ACCOUNT_FAQ_JSONLD__';
 
 const checkMode = process.argv.includes('--check');
 const verifyPartialsMode = process.argv.includes('--verify-partials');
@@ -470,6 +472,39 @@ export function fillAccountFaqRegion(html, flat, surfaces) {
 }
 
 /**
+ * DOCS-ACCOUNT-FAQ-W1 CH2 — the FAQPage JSON-LD body for the Account & Billing answers.
+ *
+ * One `Question` per answer, in approved order; `acceptedAnswer.text` is the answer's PLAIN-TEXT
+ * render (`answerText` from dist/lib/account-faq.js — markup dropped, links keep their destination),
+ * so the structured data and the visible card say the same sentence by construction.
+ *
+ * `<`, `>` and `&` leave as JSON unicode escapes: an answer can carry literal angle brackets
+ * (`Authorization: Bearer <your key>`), and a raw `</script` inside the element would end it early.
+ */
+export function renderAccountFaqJsonLd(entries) {
+  const doc = {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: entries.map((e) => ({
+      '@type': 'Question',
+      name: e.question,
+      acceptedAnswer: { '@type': 'Answer', text: e.answerText },
+    })),
+  };
+  return JSON.stringify(doc, null, 2)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+}
+
+/** Every `data-algovault-jsonld="FAQPage"` block on a page, parsed (`null` for one that does not parse). */
+export function faqPageBlocks(html) {
+  return [...html.matchAll(/<script type="application\/ld\+json" data-algovault-jsonld="FAQPage">([\s\S]*?)<\/script>/g)].map((m) => {
+    try { return JSON.parse(m[1]); } catch { return null; }
+  });
+}
+
+/**
  * THE ONE declaration of the regions build_docs does NOT own.
  *
  * Both consumers read it: `blankMarkers` (so the drift compare ignores them) and
@@ -558,10 +593,15 @@ function generate(outlineMod, schemaMod, faqMod) {
   const flat = outlineMod.flattenOutline();
   const template = fs.readFileSync(TEMPLATE_PATH, 'utf8');
   const tokens = faqMod.loadPricingTokens();
+  const surfaces = faqMod.renderAccountFaqSurfaces();
+  if (!template.includes(ACCOUNT_FAQ_JSONLD_PLACEHOLDER)) {
+    throw new Error(`build_docs: docs-src/template.html has no ${ACCOUNT_FAQ_JSONLD_PLACEHOLDER} — the FAQPage JSON-LD would land nowhere`);
+  }
   let html = template
     .replace(SIDEBAR_PLACEHOLDER, renderSidebar(flat))
     .replace(BODY_PLACEHOLDER, renderBody(flat, tokens))
-    .replace(TECH_ARTICLE_PLACEHOLDER, outlineMod.techArticleToolClause());
+    .replace(TECH_ARTICLE_PLACEHOLDER, outlineMod.techArticleToolClause())
+    .replace(ACCOUNT_FAQ_JSONLD_PLACEHOLDER, () => renderAccountFaqJsonLd(surfaces.entries));
 
   // The scrollspy is GENERATED (its id list derives from the outline); the aside's own classes are
   // static in docs-src/template.html, because they depend on nothing.
@@ -600,7 +640,7 @@ function generate(outlineMod, schemaMod, faqMod) {
   html = closed.html;
 
   // The Account & Billing answers — projected from dist/lib/account-faq.js (DOCS-ACCOUNT-FAQ-W1).
-  html = fillAccountFaqRegion(html, flat, faqMod.renderAccountFaqSurfaces());
+  html = fillAccountFaqRegion(html, flat, surfaces);
 
   const idx = html.lastIndexOf('</body>');
   if (idx === -1) throw new Error('build_docs: template has no </body> to anchor the brand footer');
@@ -697,6 +737,22 @@ async function main() {
     for (const e of faqMod.ACCOUNT_FAQ) {
       const n = onDisk.split(`id="faq-${e.id}"`).length - 1;
       if (n !== 1) errors.push(`docs.html carries id="faq-${e.id}" ${n} time(s), expected exactly 1`);
+    }
+    // 2d. CH2 — exactly one FAQPage JSON-LD block, parseable, one Question per answer whose text is
+    // that answer's plain-text render. Read back from the PAGE, so a hand-edited block fails here too.
+    const ld = faqPageBlocks(onDisk);
+    if (ld.length !== 1) errors.push(`docs.html carries ${ld.length} FAQPage JSON-LD block(s), expected exactly 1`);
+    else if (ld[0] === null) errors.push('docs.html FAQPage JSON-LD does not parse');
+    else {
+      const expected = faqMod.renderAccountFaqSurfaces().entries;
+      const got = Array.isArray(ld[0].mainEntity) ? ld[0].mainEntity : [];
+      if (got.length !== expected.length) errors.push(`docs.html FAQPage holds ${got.length} Question(s), the source holds ${expected.length}`);
+      expected.forEach((e, i) => {
+        const q = got[i];
+        if (!q || q['@type'] !== 'Question' || q.name !== e.question || q.acceptedAnswer?.text !== e.answerText) {
+          errors.push(`docs.html FAQPage Question ${i + 1} (${e.q}) is not that answer's plain-text render`);
+        }
+      });
     }
 
     // 3. no-drift (ignore downstream-filled markers)

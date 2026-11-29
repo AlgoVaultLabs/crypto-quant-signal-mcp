@@ -119,3 +119,25 @@ BASE `45a2325f` vs this branch: 4,184 bytes each, sha256 prefix `c7bd733707d577c
 `[vitest-worker]: Timeout calling "onTaskUpdate"` errors. These are reporter RPC timeouts under load, not assertions
 (the same class is measured on untouched main in earlier ledger entries). Per the lead ruling they are recorded here
 as worker noise, and the leg counts as green. CH1_GREEN.
+
+## CH2 — build evidence
+
+- **FAQPage JSON-LD:** `docs-src/template.html` carries a `data-algovault-jsonld="FAQPage"` block right after
+  TechArticle, with body placeholder `__ACCOUNT_FAQ_JSONLD__`. `build_docs.mjs` fills it from the answers'
+  plain-text render, with `<` `>` `&` escaped as JSON unicode. `build_docs --check` reads the block back from the page:
+  exactly one, it parses, one Question per answer, and each text equals that answer's plain-text render.
+  Not a managed `generate_jsonld.mjs` name, so that script leaves it alone.
+- **llms-full.txt:** markers `BUILD:LLMS_FULL_ACCOUNT_FAQ` sit between the FAQ section's closing rule and
+  `## License`. `build_llms_tools.mjs` fills the region; its heading is inside the region, so no hand-kept line moved.
+  `build_landing --check` covers it.
+- **privacy.html (D5):** two lines only, the "What We Do NOT Collect" email line and "Last updated" (set to the
+  planned land date and re-checked at land).
+
+| Red proof (reverted) | Result | After revert |
+|---|---|---|
+| llms-full.txt Q41 answer "100" → "150" inside the region | `build_llms_tools --check` exit 1 (DRIFT); `build_landing --check` exit 1 | exit 0 |
+| docs.html FAQPage `"How do I sign in?"` → `"How do I log in?"` | `build_docs --check` exit 1: Question 3 (Q3) is not that answer's render + DRIFT | exit 0 |
+
+**CH2 pre-land gate:** every leg ok, CH2_PRELAND_GREEN. `prepublishOnly` exit 0. Note for the copy gate: the hand-kept
+llms-full.txt FAQ line "Do I need keys to use the free tier? No … (200 calls/month, up to 100/day)" predates the
+keyless allowance and now sits beside the generated Q1. It is outside this wave's Writes ("hand-kept lines"), so it is untouched.
