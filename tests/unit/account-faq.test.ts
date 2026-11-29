@@ -450,3 +450,33 @@ describe('account-faq — llms-full.txt free-tier answer renders Q1 (copy gate (
     expect(() => renderFreeTierAnswer([])).toThrow(/no Q1/);
   });
 });
+
+describe('llms-full.txt "How is a scan billed?" answer projects the plan source (Mr.1 2026-11-29T18:47)', () => {
+  const LLMS_FULL = readFileSync(join(ROOT, 'landing', 'llms-full.txt'), 'utf8');
+  const Q_LINE = '**Q: How is a scan billed?**\n';
+
+  it('the answer line is the builder region, directly under its unchanged question', async () => {
+    const { renderScanBillingAnswer, fillBlock, SCAN_BILLING_ANSWER_BLOCK } = await import('../../scripts/build_llms_tools.mjs');
+    const plans = await import('../../src/lib/plans.js');
+    const body = renderScanBillingAnswer(plans);
+    const { text, found } = fillBlock(LLMS_FULL, SCAN_BILLING_ANSWER_BLOCK, body);
+    expect(found).toBe(true);
+    expect(text).toBe(LLMS_FULL);
+    const at = LLMS_FULL.indexOf(Q_LINE);
+    expect(at).toBeGreaterThan(-1);
+    expect(LLMS_FULL.indexOf(`<!-- BUILD:${SCAN_BILLING_ANSWER_BLOCK} -->`, at)).toBe(at + Q_LINE.length);
+  });
+
+  it('states the signed-in free allowance and the keyless allowance as separate numbers, both from plans.ts', async () => {
+    const { renderScanBillingAnswer } = await import('../../scripts/build_llms_tools.mjs');
+    const plans = await import('../../src/lib/plans.js');
+    const body = renderScanBillingAnswer(plans);
+    expect(body).toContain(`${plans.freeCallsLabel()} a month (and ${plans.freeDailyCallsLabel()} per UTC day) with a free key from signing in`);
+    expect(body).toContain(`or ${plans.freeKeylessCallsLabel()} a month with no key`);
+    expect(body).not.toMatch(/After \d/);
+    // Moving a plan value moves the line — nothing in it is typed.
+    const moved = renderScanBillingAnswer({ ...plans, freeKeylessCallsLabel: () => 'MUT_KEYLESS', freeCallsLabel: () => 'MUT_FREE', freeDailyCallsLabel: () => 'MUT_DAILY' });
+    for (const m of ['MUT_KEYLESS', 'MUT_FREE', 'MUT_DAILY']) expect(moved).toContain(m);
+    expect(() => renderScanBillingAnswer({ ...plans, freeKeylessCallsLabel: () => '' })).toThrow(/keyless/);
+  });
+});

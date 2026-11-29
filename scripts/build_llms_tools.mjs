@@ -11,6 +11,8 @@
  *                          (DOCS-ACCOUNT-FAQ-W1 CH2), from dist/lib/account-faq.js
  *   landing/llms-full.txt  BUILD:LLMS_FULL_FAQ_FREE_TIER — the FAQ section's free-tier answer line,
  *                          rendered from the same source's Q1 (DOCS-ACCOUNT-FAQ-W1 copy gate (d))
+ *   landing/llms-full.txt  BUILD:LLMS_FULL_FAQ_SCAN_BILLING — the FAQ's "How is a scan billed?" answer
+ *                          line, its allowances projected from dist/lib/plans.js (Mr.1 2026-11-29T18:47)
  *
  * Membership + order = publicToolEntries() (registry order, `publicListing`). Each subsection =
  * the tool's label + its SERVED description (servedDescription(), the tools/list text) + its
@@ -40,6 +42,7 @@ export const LIST_BLOCK = 'LLMS_TOOLS_LIST';
 export const FULL_BLOCK = 'LLMS_FULL_TOOLS';
 export const ACCOUNT_FAQ_BLOCK = 'LLMS_FULL_ACCOUNT_FAQ';
 export const FREE_TIER_ANSWER_BLOCK = 'LLMS_FULL_FAQ_FREE_TIER';
+export const SCAN_BILLING_ANSWER_BLOCK = 'LLMS_FULL_FAQ_SCAN_BILLING';
 const DOCS_URL = 'https://algovault.com/docs';
 
 const q = (v) => `\`"${v}"\``;
@@ -162,6 +165,35 @@ export function renderFreeTierAnswer(entries) {
   return `A: ${q1.answerText}`;
 }
 
+/**
+ * DOCS-ACCOUNT-FAQ-W1 (Mr.1 2026-11-29T18:47) — the FAQ section's "How is a scan billed?" answer line.
+ *
+ * It was hand-kept and said the free quota applied to a caller with no key ("After 200, pay per call
+ * via x402 — no signup, no API key"), while the keyless allowance is a separate, smaller number.
+ * The billing rules it states are kept word for word; the allowances now project from the plan
+ * source: the free monthly + daily allowance (a signed-in key), the keyless monthly allowance, and
+ * x402 past either. `plans` is the compiled `dist/lib/plans.js` (its copy labels).
+ */
+export function renderScanBillingAnswer(plans) {
+  const free = plans.freeCallsLabel();
+  const daily = plans.freeDailyCallsLabel();
+  const keyless = plans.freeKeylessCallsLabel();
+  for (const [k, v] of Object.entries({ free, daily, keyless })) {
+    if (typeof v !== 'string' || v === '') throw new Error(`build_llms_tools: the plan source returned no ${k} allowance`);
+  }
+  return (
+    'A: A scan is billed per call. Every BUY/SELL trade call, market-regime call, and funding-arb scan counts as one call ' +
+    `against your free quota — ${free} a month (and ${daily} per UTC day) with a free key from signing in, or ${keyless} a month with no key; ` +
+    'a market scan (`scan_trade_calls`) counts as 1 call per trade call it returns (a scan with no actionable calls counts as 1). ' +
+    'Past your allowance, pay per call via x402 (USDC on Base) — no signup, no API key.'
+  );
+}
+
+/** The plan source's copy labels (`dist/lib/plans.js`). */
+function loadPlans() {
+  return require(path.join(REPO_ROOT, 'dist', 'lib', 'plans.js'));
+}
+
 /** The rendered answers, from the compiled single source (`renderAccountFaqSurfaces().entries`). */
 function loadAccountFaqEntries() {
   return require(path.join(REPO_ROOT, 'dist', 'lib', 'account-faq.js')).renderAccountFaqSurfaces().entries;
@@ -182,11 +214,13 @@ export function buildLlmsTools({ check = false, inputs = loadInputs() } = {}) {
   const { entries, describe, schema, betaSuffix } = inputs;
   // An injected `inputs` without the answers still projects them (never a silent skip of the region).
   const faqEntries = inputs.faqEntries ?? loadAccountFaqEntries();
+  const plans = inputs.plans ?? loadPlans();
   const jobs = [
     { file: LLMS_TXT, block: LIST_BLOCK, body: renderToolsSentence(entries, betaSuffix) },
     { file: LLMS_FULL_TXT, block: FULL_BLOCK, body: renderToolsSections(entries, describe, schema) },
     { file: LLMS_FULL_TXT, block: ACCOUNT_FAQ_BLOCK, body: renderAccountFaqSection(faqEntries) },
     { file: LLMS_FULL_TXT, block: FREE_TIER_ANSWER_BLOCK, body: renderFreeTierAnswer(faqEntries) },
+    { file: LLMS_FULL_TXT, block: SCAN_BILLING_ANSWER_BLOCK, body: renderScanBillingAnswer(plans) },
   ];
   const drifted = [];
   const missing = [];

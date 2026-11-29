@@ -160,3 +160,23 @@ Red proof (d): a hand edit inside `BUILD:LLMS_FULL_FAQ_FREE_TIER` made `build_ll
 **0 failed**, exit 1 from 5 `Timeout calling "onTaskUpdate"` worker errors (worker noise per the ruling) → CH1_GREEN.
 CH2 pre-land gate → CH2_PRELAND_GREEN. `prepublishOnly` exit 0. Privacy "Last updated November 29, 2026"
 re-checked against `date -u` (2026-11-29T10:24Z).
+
+## Mr.1 2026-11-29T18:47 — llms-full.txt "How is a scan billed?" answer
+
+The hand-kept answer said "against your 200/mo free quota … After 200, pay per call via x402 — no signup, no API key",
+which implies 200 keyless calls; the keyless allowance is 20. It is now `BUILD:LLMS_FULL_FAQ_SCAN_BILLING`, filled by
+`renderScanBillingAnswer(plans)` in build_llms_tools.mjs. The billing rules are kept word for word; the three
+allowances project from plans.ts (`freeCallsLabel`, `freeDailyCallsLabel`, `freeKeylessCallsLabel`). The Q: line is
+unchanged. Red proof: a hand edit inside the region (keyless "20" → "200") made `build_llms_tools --check` and
+`build_landing --check` exit 1; after reverting, both exit 0.
+
+Not edited (outside the grant), and conflicting with the source: llms-full.txt:183, in "## Payments — x402", reads
+"- 200 free calls/month first (across all tools, up to 100/day); then pay per call." That implies a keyless x402
+caller gets the signed-in allowance first (keyless = 20).
+
+**Gates after the scan-billing edit:** CH1 gate every leg ok up to the full suite. `npm test`: 806 files passed · 1 failed ·
+14,629 tests passed · 3 failed · 39 skipped, plus 4 `Timeout calling "onTaskUpdate"` worker errors. All 3 failures are
+`tests/unit/alert-copy-claims.test.ts`, each "Test timed out in 5000ms". That file reads the alert registry, not this
+diff (`git diff --name-only HEAD` = evidence, llms-full.txt, build_llms_tools.mjs, account-faq.test.ts). Per the
+ruling it was rerun alone once: **33/33 pass**. Load-only failure recorded here; the suite was not retried. CH2 pre-land
+gate → CH2_PRELAND_GREEN.

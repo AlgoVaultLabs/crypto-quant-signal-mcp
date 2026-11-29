@@ -406,7 +406,9 @@ What this proves to a sceptical buyer:
 A: No. AlgoVault returns analytics; the agent and its risk policy decide what (if anything) to execute. We're an API for AI agents, not a financial advisor.
 
 **Q: How is a scan billed?**
-A: A scan is billed per call. Every BUY/SELL trade call, market-regime call, and funding-arb scan counts as one call against your 200/mo free quota (and 100 per UTC day); a market scan (`scan_trade_calls`) counts as 1 call per trade call it returns (a scan with no actionable calls counts as 1). After 200, pay per call via x402 (USDC on Base) — no signup, no API key.
+<!-- BUILD:LLMS_FULL_FAQ_SCAN_BILLING -->
+A: A scan is billed per call. Every BUY/SELL trade call, market-regime call, and funding-arb scan counts as one call against your free quota — 200 a month (and 100 per UTC day) with a free key from signing in, or 20 a month with no key; a market scan (`scan_trade_calls`) counts as 1 call per trade call it returns (a scan with no actionable calls counts as 1). Past your allowance, pay per call via x402 (USDC on Base) — no signup, no API key.
+<!-- /BUILD:LLMS_FULL_FAQ_SCAN_BILLING -->
 
 **Q: What's the difference between PFE Win Rate and "outcome win rate"?**
 A: PFE (Peak Favourable Excursion) measures whether the price moved in the predicted direction at any point during the evaluation window. It's the canonical public metric. Outcome-based metrics are internal to our quant engine and not exposed.
