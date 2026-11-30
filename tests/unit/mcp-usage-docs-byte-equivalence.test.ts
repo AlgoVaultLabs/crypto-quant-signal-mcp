@@ -148,6 +148,11 @@
  * FIXTURE MAINTENANCE — 2026-11-08: regenerated to absorb the removal of one mcp-clients row, whose
  * directory closed on 2026-10-31. Line diff checked before regenerating: only that row's table
  * row, its walkthrough and its footer link leave, and nothing is added.
+ *
+ * FIXTURE MAINTENANCE — LANDING-MCP-CLIENTS-CLAIMS-W2 (2026-11-30): regenerated to absorb the
+ * glm-zcode copy fix after CLIENT_CLAIM_DRIFT (ZCode's button is "New", Headers (optional) is a
+ * JSON field, a pasted config goes through the JSON tab). Line diff checked before regenerating:
+ * EXACTLY 4 lines change (57, 230, 234, 235), all glm-zcode; 425 non-empty lines before and after.
  */
 
 import { describe, it, expect } from 'vitest';
