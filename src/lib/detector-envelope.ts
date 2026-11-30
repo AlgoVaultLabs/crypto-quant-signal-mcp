@@ -65,11 +65,19 @@ export interface DetectorEnvelope {
   /** OPTIONAL (OPS-STEPUP-ACTIVATION-W1): the change a verdict is ABOUT. When present the contract
    *  refuses an observation_window that starts before `at` and requires `evidence.daily`. */
   change_point?: { at: string; source: string };
+  /** REQUIRED WHEN change_point IS PRESENT (OPS-STEPUP-ACTIVATION-W2): the window the verdict is
+   *  contrasted against. The contract refuses one that ends after change_point.at — a post-change
+   *  comparator carries the same treatment as the observed arm, so it cannot contrast the change. */
+  comparator_window?: { from: string; to: string };
 }
 
 export interface ChangePointRules {
   window_from_not_before_at: boolean;
   evidence_daily_key: string;
+  /** OPS-STEPUP-ACTIVATION-W2. Optional in the TYPE so a pre-W2 schema copy still loads; a consumer
+   *  reading such a copy refuses every change_point envelope (it cannot judge the comparator). */
+  comparator_window_key?: string;
+  comparator_to_not_after_at?: boolean;
 }
 
 export interface EnvelopeSchema {
@@ -133,7 +141,12 @@ export const EMBEDDED_SCHEMA: EnvelopeSchema = Object.freeze({
   evidence_rules: Object.freeze({ must_be_object: true, min_keys: 1, max_prose_words: 7 }),
   observation_window_fields: Object.freeze(['from', 'to']) as unknown as string[],
   change_point_fields: Object.freeze(['at', 'source']) as unknown as string[],
-  change_point_rules: Object.freeze({ window_from_not_before_at: true, evidence_daily_key: 'daily' }),
+  change_point_rules: Object.freeze({
+    window_from_not_before_at: true,
+    evidence_daily_key: 'daily',
+    comparator_window_key: 'comparator_window',
+    comparator_to_not_after_at: true,
+  }),
 }) as EnvelopeSchema;
 
 let cached: EnvelopeSchema | null = null;
@@ -334,6 +347,43 @@ function changePointErrors(e: Record<string, unknown>, schema: EnvelopeSchema): 
     else if (typeof ev[key] !== 'string' || !DAILY_RE.test(ev[key] as string)) {
       errs.push(`evidence.${key} ${jsonish(ev[key])} is not a per-day series (comma-joined non-negative integers)`);
     }
+  }
+  errs.push(...comparatorErrors(e, schema, rules, atMs));
+  return errs;
+}
+
+/**
+ * OPS-STEPUP-ACTIVATION-W2 CH1 — the comparator a change verdict is contrasted against must lie
+ * wholly BEFORE the change. A comparator arm that is also post-change carries the same treatment as
+ * the observed arm, so the contrast on the change is zero by construction and any drop it reports
+ * is the world's, not the change's. A schema copy WITHOUT this rule refuses the envelope (it cannot
+ * judge the comparator) — never accepts it. Mirrors `_comparator_errors` rule for rule.
+ */
+function comparatorErrors(e: Record<string, unknown>, schema: EnvelopeSchema, rules: ChangePointRules, atMs: number | null): string[] {
+  const ckey = rules.comparator_window_key;
+  if (typeof ckey !== 'string' || !ckey || rules.comparator_to_not_after_at !== true) {
+    return ['change_point is declared but this schema has no comparator contract — a verdict about '
+      + 'a change must name the pre-change window it is contrasted against'];
+  }
+  if (!(ckey in e)) {
+    return [`${ckey} missing — a verdict about a change contrasts post-change time against a pre-change window`];
+  }
+  const cw = e[ckey] as Record<string, unknown> | null;
+  if (cw === null || typeof cw !== 'object' || Array.isArray(cw)) return [`${ckey} is not an object`];
+  const missing = schema.observation_window_fields.filter((f) => !(f in cw)).map((f) => `${ckey} missing '${f}'`);
+  if (missing.length) return missing;
+  const errs: string[] = [];
+  const fromMs = isoMs(cw.from);
+  const toMs = isoMs(cw.to);
+  if (fromMs === null) errs.push(`${ckey}.from ${jsonish(cw.from)} is not an ISO-8601 instant`);
+  if (toMs === null) errs.push(`${ckey}.to ${jsonish(cw.to)} is not an ISO-8601 instant`);
+  if (fromMs !== null && toMs !== null && fromMs >= toMs) {
+    errs.push(`${ckey} [${String(cw.from)}, ${String(cw.to)}) is empty or reversed — a comparator must cover time`);
+  }
+  if (toMs !== null && atMs !== null && toMs > atMs) {
+    const cp = e.change_point as Record<string, unknown>;
+    errs.push(`${ckey}.to ${String(cw.to)} is after change_point.at ${String(cp.at)} — a comparator that includes `
+      + 'post-change time cannot contrast the change');
   }
   return errs;
 }

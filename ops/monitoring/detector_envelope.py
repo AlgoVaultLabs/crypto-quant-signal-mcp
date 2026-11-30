@@ -137,6 +137,40 @@ def _change_point_errors(env: dict, schema: dict) -> list:
         elif not isinstance(ev[key], str) or not _DAILY_RE.match(ev[key]):
             errs.append("evidence.%s %s is not a per-day series (comma-joined non-negative integers)"
                         % (key, _jsonish(ev[key])))
+    errs.extend(_comparator_errors(env, schema, rules, at_ms))
+    return errs
+
+
+def _comparator_errors(env: dict, schema: dict, rules: dict, at_ms) -> list:
+    """OPS-STEPUP-ACTIVATION-W2 CH1 — the comparator a change verdict is contrasted against must lie
+    wholly BEFORE the change. A comparator arm that is also post-change carries the same treatment
+    as the observed arm, so the contrast on the change is zero by construction and any drop it
+    reports is the world's, not the change's. A schema copy WITHOUT this rule refuses the envelope
+    (it cannot judge the comparator) — never accepts it. Mirrors comparatorErrors() in the TS twin."""
+    ckey = rules.get("comparator_window_key")
+    if not isinstance(ckey, str) or not ckey or rules.get("comparator_to_not_after_at") is not True:
+        return ["change_point is declared but this schema has no comparator contract — a verdict about "
+                "a change must name the pre-change window it is contrasted against"]
+    if ckey not in env:
+        return ["%s missing — a verdict about a change contrasts post-change time against a pre-change "
+                "window" % ckey]
+    cw = env[ckey]
+    if not isinstance(cw, dict):
+        return ["%s is not an object" % ckey]
+    missing = ["%s missing '%s'" % (ckey, f) for f in schema["observation_window_fields"] if f not in cw]
+    if missing:
+        return missing
+    errs = []
+    from_ms, to_ms = _iso_ms(cw["from"]), _iso_ms(cw["to"])
+    if from_ms is None:
+        errs.append("%s.from %s is not an ISO-8601 instant" % (ckey, _jsonish(cw["from"])))
+    if to_ms is None:
+        errs.append("%s.to %s is not an ISO-8601 instant" % (ckey, _jsonish(cw["to"])))
+    if from_ms is not None and to_ms is not None and from_ms >= to_ms:
+        errs.append("%s [%s, %s) is empty or reversed — a comparator must cover time" % (ckey, cw["from"], cw["to"]))
+    if to_ms is not None and at_ms is not None and to_ms > at_ms:
+        errs.append("%s.to %s is after change_point.at %s — a comparator that includes post-change time "
+                    "cannot contrast the change" % (ckey, cw["to"], env["change_point"]["at"]))
     return errs
 
 
@@ -257,6 +291,11 @@ def render_body(env, schema=None) -> str:
         "window=%s..%s produced=%s" % (env["observation_window"]["from"],
                                        env["observation_window"]["to"], env["produced_at"]),
     ]
+    # OPS-STEPUP-ACTIVATION-W2: a change verdict names its change instant and the pre-change window it
+    # was contrasted against — both measured fields, so the operator can see the contrast is real.
+    cw, cp = env.get("comparator_window"), env.get("change_point")
+    if isinstance(cw, dict) and isinstance(cp, dict):
+        lines.append("comparator=%s..%s change_at=%s" % (cw.get("from"), cw.get("to"), cp.get("at")))
     for k in sorted(env["evidence"]):
         lines.append("%s=%s" % (k, env["evidence"][k]))
     return "\n".join(lines)
@@ -328,6 +367,7 @@ def _self_test() -> int:
     def changed(**over):
         base = env(detector="stepup-activation", run_id="r1", produced_at="2026-08-22T03:20:01Z",
                    observation_window={"from": "2026-10-13T00:00:00Z", "to": "2026-10-20T00:00:00Z"},
+                   comparator_window={"from": "2026-10-05T00:00:00Z", "to": "2026-10-12T00:00:00Z"},
                    change_point={"at": flip, "source": "stepup-activation-envelope.json"},
                    evidence={"client_family": "node", "cur": 4, "prior": 15, "drop_pct": 73.3,
                              "daily": "1,0,0,1,0,2,0"})
@@ -365,6 +405,42 @@ def _self_test() -> int:
     legacy = {k: v for k, v in schema.items() if not k.startswith("change_point")}
     ck("change_point: a schema without the contract refuses ONLY change_point envelopes",
        (validate(env(), legacy), len(validate(changed(), legacy))), ([], 1))
+    # comparator_window (OPS-STEPUP-ACTIVATION-W2 CH1) — the 2026-11-30 page, as data: it judged
+    # [11-23, 11-30) against the MEASURED week [11-16, 11-23), both 41+ days after the flip.
+    page_1130 = changed(observation_window={"from": "2026-11-23T00:00:00Z", "to": "2026-11-30T00:00:00Z"},
+                        comparator_window={"from": "2026-11-16T00:00:00Z", "to": "2026-11-23T00:00:00Z"},
+                        evidence={"client_family": "node", "cur": 10, "prior": 35, "daily": "1,0,0,0,6,1,2"})
+    ck("(iv) a comparator wholly before the change conforms (the W2 shape: frozen pre-flip week)",
+       validate(changed(observation_window={"from": "2026-11-23T00:00:00Z", "to": "2026-11-30T00:00:00Z"}), schema), [])
+    ck("(v) the 2026-11-30 page — a POST-change comparator — is refused, with the reason",
+       validate(page_1130, schema),
+       ["comparator_window.to 2026-11-23T00:00:00Z is after change_point.at 2026-10-12T11:24:01Z — "
+        "a comparator that includes post-change time cannot contrast the change"])
+    ck("(v) a refused post-change comparator never pages FAIL — it is INDETERMINATE",
+       decide(page_1130, "r1", now, schema).verdict, "INDETERMINATE")
+    ck("(v) a comparator ending one millisecond after the change straddles it — refused",
+       len(validate(changed(comparator_window={"from": "2026-10-05T00:00:00Z", "to": "2026-10-12T11:24:01.001Z"}), schema)), 1)
+    ck("(v) a comparator ending exactly AT the change conforms (the boundary is inclusive)",
+       validate(changed(comparator_window={"from": "2026-10-05T00:00:00Z", "to": flip}), schema), [])
+    no_cmp = {k: v for k, v in changed().items() if k != "comparator_window"}
+    ck("(vi) a change verdict without a comparator is refused",
+       validate(no_cmp, schema),
+       ["comparator_window missing — a verdict about a change contrasts post-change time against a pre-change window"])
+    ck("(vi) an empty comparator is refused, not read as covering time",
+       len(validate(changed(comparator_window={"from": "2026-10-05T00:00:00Z", "to": "2026-10-05T00:00:00Z"}), schema)), 1)
+    ck("(vi) a comparator missing a bound / not an object / not ISO is refused",
+       (validate(changed(comparator_window={"from": "2026-10-05T00:00:00Z"}), schema),
+        validate(changed(comparator_window="2026-10-05"), schema),
+        len(validate(changed(comparator_window={"from": "2026-10-05", "to": "2026-10-12T00:00:00Z"}), schema))),
+       (["comparator_window missing 'to'"], ["comparator_window is not an object"], 1))
+    pre_w2 = {**schema, "change_point_rules": {k: v for k, v in schema["change_point_rules"].items()
+                                               if not k.startswith("comparator")}}
+    ck("(vii) a schema copy WITHOUT the comparator rule refuses change_point envelopes, never accepts them",
+       (validate(env(), pre_w2), validate(changed(), pre_w2)),
+       ([], ["change_point is declared but this schema has no comparator contract — a verdict about a change "
+             "must name the pre-change window it is contrasted against"]))
+    ck("render: a change verdict names its comparator and change instant",
+       "comparator=2026-10-05T00:00:00Z..2026-10-12T00:00:00Z change_at=%s" % flip in render_body(changed(), schema), True)
     # PINNED LITERALLY. Reading the expectation out of the schema would mean a schema that drops a
     # field silently stops being checked — measured: a mutation removing `run_id` left both this
     # self-test and the TS suite fully green.

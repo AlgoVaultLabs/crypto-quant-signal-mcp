@@ -65,9 +65,23 @@ const CHANGED: Record<string, unknown> = {
     evidence: { client_family: 'node', cur: 4, prior: 15, prior_source: 'envelope_week0', drop_pct: 73.3, daily: '1,0,0,1,0,2,0' },
   }, EMBEDDED_SCHEMA),
   change_point: { at: FLIP, source: 'stepup-activation-envelope.json' },
+  // OPS-STEPUP-ACTIVATION-W2 — the frozen pre-flip week the verdict is contrasted against.
+  comparator_window: { from: '2026-10-05T00:00:00Z', to: '2026-10-12T00:00:00Z' },
 };
 const STRADDLE = { ...CHANGED, observation_window: { from: '2026-10-06T00:00:00Z', to: '2026-10-13T00:00:00Z' } };
 const NO_DAILY = { ...CHANGED, evidence: { client_family: 'node', cur: 4, prior: 15 } };
+/**
+ * OPS-STEPUP-ACTIVATION-W2 — the 2026-11-30 page, as data. It judged [11-23, 11-30) against the
+ * MEASURED week [11-16, 11-23): both arms 41+ days after the flip, STEPUP_MODE=live and N=20 in
+ * both, so the contrast on the step-up was zero by construction.
+ */
+const POST_COMPARATOR = {
+  ...CHANGED,
+  observation_window: { from: '2026-11-23T00:00:00Z', to: '2026-11-30T00:00:00Z' },
+  comparator_window: { from: '2026-11-16T00:00:00Z', to: '2026-11-23T00:00:00Z' },
+  evidence: { client_family: 'node', cur: 10, prior: 35, daily: '1,0,0,0,6,1,2' },
+};
+const NO_COMPARATOR = (() => { const e = { ...CHANGED }; delete e.comparator_window; return e; })();
 
 beforeEach(() => { _resetSchemaCacheForTest(); });
 
@@ -193,6 +207,17 @@ describe('DETECTOR_ENVELOPE — the TS and Python validators agree, byte for byt
     ['change_point missing its source', { ...CHANGED, change_point: { at: FLIP } }],
     ['change_point that is not an object', { ...CHANGED, change_point: FLIP }],
     ['evidence.daily that is not a per-day series', { ...CHANGED, evidence: { cur: 4, daily: '1, 2' } }],
+    // OPS-STEPUP-ACTIVATION-W2 — comparator_window.
+    ['(v) the 2026-11-30 page: a post-change comparator', POST_COMPARATOR],
+    ['(vi) a change verdict with no comparator', NO_COMPARATOR],
+    ['comparator ending exactly at the change', { ...CHANGED, comparator_window: { from: '2026-10-05T00:00:00Z', to: FLIP } }],
+    ['comparator ending one millisecond after the change', { ...CHANGED, comparator_window: { from: '2026-10-05T00:00:00Z', to: '2026-10-12T11:24:01.001Z' } }],
+    ['comparator ending at an offset equal to the change', { ...CHANGED, comparator_window: { from: '2026-10-05T00:00:00Z', to: '2026-10-12T13:24:01+02:00' } }],
+    ['empty comparator', { ...CHANGED, comparator_window: { from: '2026-10-05T00:00:00Z', to: '2026-10-05T00:00:00Z' } }],
+    ['reversed comparator', { ...CHANGED, comparator_window: { from: '2026-10-12T00:00:00Z', to: '2026-10-05T00:00:00Z' } }],
+    ['comparator missing a bound', { ...CHANGED, comparator_window: { from: '2026-10-05T00:00:00Z' } }],
+    ['comparator that is not an object', { ...CHANGED, comparator_window: '2026-10-05' }],
+    ['comparator bound that is not ISO-8601', { ...CHANGED, comparator_window: { from: '2026-10-05', to: '2026-10-12T00:00:00Z' } }],
   ];
 
   it.each(CASES)('both sides return the same conformance for: %s', (_label, env) => {
@@ -218,6 +243,21 @@ describe('DETECTOR_ENVELOPE — the TS and Python validators agree, byte for byt
     const daily = 'evidence.daily missing — a verdict about a change carries its per-day series';
     expect(validateEnvelope(NO_DAILY)[0]).toBe(daily);
     expect(pyValidate(NO_DAILY).errs[0]).toBe(daily);
+  });
+
+  /** OPS-STEPUP-ACTIVATION-W2 AC — the comparator rule, both sides, conformance AND every reason. */
+  it('(iv)-(vii) the comparator rule agrees on every reason, byte for byte', { timeout: 20_000 }, () => {
+    const post = 'comparator_window.to 2026-11-23T00:00:00Z is after change_point.at 2026-10-12T11:24:01Z '
+      + '— a comparator that includes post-change time cannot contrast the change';
+    expect(validateEnvelope(POST_COMPARATOR)).toEqual([post]);
+    expect(pyValidate(POST_COMPARATOR).errs).toEqual([post]);
+    const none = 'comparator_window missing — a verdict about a change contrasts post-change time against a pre-change window';
+    expect(validateEnvelope(NO_COMPARATOR)).toEqual([none]);
+    expect(pyValidate(NO_COMPARATOR).errs).toEqual([none]);
+    for (const env of [{ ...CHANGED, comparator_window: { from: '2026-10-12T00:00:00Z', to: '2026-10-05T00:00:00Z' } },
+      { ...CHANGED, comparator_window: { from: '2026-10-05', to: '2026-10-12T00:00:00Z' } }]) {
+      expect(pyValidate(env).errs).toEqual(validateEnvelope(env));
+    }
   });
 
   // The budget must sit in the OPTIONS ARG, not as a trailing number: check-test-budget.mjs
@@ -259,6 +299,20 @@ describe('DETECTOR_ENVELOPE — change_point: a verdict about a change observes 
     const s = legacy as unknown as typeof EMBEDDED_SCHEMA;
     expect(validateEnvelope(buildEnvelope({ ...INCIDENT }), s)).toEqual([]);
     expect(validateEnvelope(CHANGED, s).join(' ')).toContain('no change_point contract');
+  });
+
+  it('a pre-W2 schema copy (change_point rules, no comparator rule) refuses change_point envelopes, never accepts them', () => {
+    const rules = { ...EMBEDDED_SCHEMA.change_point_rules } as Record<string, unknown>;
+    delete rules.comparator_window_key;
+    delete rules.comparator_to_not_after_at;
+    const s = { ...EMBEDDED_SCHEMA, change_point_rules: rules } as unknown as typeof EMBEDDED_SCHEMA;
+    expect(validateEnvelope(buildEnvelope({ ...INCIDENT }), s)).toEqual([]);
+    expect(validateEnvelope(CHANGED, s).join(' ')).toContain('no comparator contract');
+  });
+
+  it('a post-change comparator is refused even when every other rule is satisfied — the W2 class', () => {
+    expect(validateEnvelope(POST_COMPARATOR)).toHaveLength(1);
+    expect(isConforming({ ...POST_COMPARATOR, comparator_window: CHANGED.comparator_window })).toBe(true);
   });
 
   it('parses ISO-8601 strictly and at millisecond precision', () => {

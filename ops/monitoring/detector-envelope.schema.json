@@ -51,6 +51,10 @@
   "change_point_fields": ["at", "source"],
   "change_point_rules": {
     "window_from_not_before_at": true,
-    "evidence_daily_key": "daily"
-  }
+    "evidence_daily_key": "daily",
+    "comparator_window_key": "comparator_window",
+    "comparator_to_not_after_at": true
+  },
+
+  "_comparator_window_doc": "OPS-STEPUP-ACTIVATION-W2 CH1 — A VERDICT ABOUT A CHANGE CONTRASTS POST-CHANGE TIME AGAINST PRE-CHANGE TIME. The bug class: any change-attributed detector whose comparator arm is ALSO post-change attributes world drift to the change — both arms carry the same treatment, so the contrast on the change is zero by construction and every page names the wrong cause and the wrong lever. W1 made a straddling OBSERVATION window unrepresentable and left the COMPARATOR unconstrained. Measured case: STEPUP_ACTIVATION_DROP paged 2026-11-28..30 on node 35 -> 10, judging [2026-11-23, 2026-11-30) against the measured week [2026-11-16, 2026-11-23) — both 41+ days after the 2026-10-12T11:24:01Z flip, STEPUP_MODE=live and N=20 in both; against the frozen pre-flip week (15) it was -33 %, inside the 57.1 % envelope. So an envelope that declares `change_point` must also carry `comparator_window` {from, to} (the window its verdict is contrasted against): both bounds strict ISO-8601, from strictly before to, and to NOT AFTER change_point.at. A schema copy carrying change_point_rules without these two keys refuses every change_point envelope (it cannot judge the comparator), never accepts it. Mirrored rule for rule by detector_envelope.py::validate and detector-envelope.ts::validateEnvelope with one strict grammar at millisecond precision."
 }

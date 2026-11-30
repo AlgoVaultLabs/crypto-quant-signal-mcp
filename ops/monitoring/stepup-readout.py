@@ -24,12 +24,28 @@ CH4 ruling packet asks, from production data, and writes ONE structured line to 
     decides — with P0 = the first UTC midnight at or after the flip and the flip day [R0, P0)
     belonging to neither side (R0 = the envelope's reference_day). Two legs:
       - WEEKLY, per client family. Due once L = whole UTC days in [P0, REF) >= 7, i.e. once the
-        judged week cur = [REF - 7 d, REF) is `post`. prior = [REF - 14 d, REF - 7 d) when that is
-        `post` too, else the envelope's weekly[0] — the last whole PRE-flip week, frozen. Pages at
+        judged week cur = [REF - 7 d, REF) is `post`. prior is ALWAYS the envelope's weekly[0] —
+        the last whole PRE-change week [R0 - 7 d, R0), frozen (OPS-STEPUP-ACTIVATION-W2). Judged
+        for 7 <= L <= WEEKLY_HORIZON_DAYS (28), then `retired` — recorded, never paged. Pages at
         `live` only when ALL hold: prior >= ACT_MIN_PRIOR_WEEK (5), drop >= GUARD_DROP (30 %), and
         drop LARGER than that family's largest weekly drop over the 6 pre-flip weeks (the
         ENVELOPE, computed once at the flip by `--freeze-envelope` and frozen in ENVELOPE_PATH).
         Before it is due: `not_due`, with the UTC day of its first due run — recorded, never paged.
+        WHY THE PRIOR IS NEVER MEASURED (W2): the guard used to judge [REF - 14 d, REF - 7 d) once that
+        week was post-flip. Both arms then carry the same treatment, so the contrast on the step-up is
+        zero by construction and every page names world drift as the step-up's doing (the
+        2026-11-28..30 pages, 41+ days after the flip with mode and N unchanged, were inside the
+        envelope against the frozen pre-flip week; the counts stay in the private vault audit). WHY A HORIZON: past
+        28 days the frozen baseline is itself aging into world drift, and the step-up is the status
+        quo — there is no change left for a rollback lever to undo.
+      - RE-ARM ON EVERY STEP-UP CHANGE (W2 ruling Q2 = C). Each run compares the resolved (mode, N)
+        against the last observed pair (CONFIG_STATE_PATH, else the envelope's mode_at_freeze /
+        n_at_freeze). A difference is a NEW change point: the old envelope is kept beside the new one
+        (`.superseded-<UTC>`), and a fresh one is frozen with flipped_at = this run's start (the
+        LATEST the change can have happened) and reference_day = the UTC midnight at or before the
+        last run that saw the old pair (the EARLIEST), so the baseline ends before the change and the
+        judged weeks start after it; the days between belong to neither side. A re-freeze that fails
+        leaves the old envelope and the old pair in place and makes a `live` run INDETERMINATE.
       - EARLY, pooled over every family, post-flip days 2..6: post_L = activations in [P0, REF)
         against pre_min_L = the smallest pooled total of any L-day run inside [R0 - 42 d, R0).
         Pages `early_collapse` iff pre_min_L >= EARLY_MIN_PRE and post_L is below half of it.
@@ -50,10 +66,12 @@ CH4 ruling packet asks, from production data, and writes ONE structured line to 
 EVERY PAGE PASSES THROUGH THE DETECTOR_ENVELOPE CONTRACT (OPS-STEPUP-ACTIVATION-W1 CH2). Each
 pageable finding — a weekly breach per family, an early collapse — is built as a DETECTOR_ENVELOPE
 (detector `stepup-activation`, observation_window = the judged window, change_point = {the frozen
-flipped_at, the envelope file}, evidence = measured scalars incl. the per-day series) and pages only
-when `detector_envelope.decide()` FORWARDs it as FAIL. The contract refuses a change-attributed
-window that starts before the change, so even a regression in the window logic above cannot page on
-pre-flip time: a self-built envelope the contract refuses is INDETERMINATE (exit 3), never a FAIL.
+flipped_at, the envelope file}, comparator_window = the pre-change window it is contrasted against,
+evidence = measured scalars incl. the per-day series) and pages only when `detector_envelope.decide()`
+FORWARDs it as FAIL. The contract refuses a change-attributed window that starts before the change
+(W1) and a comparator that ends after it (W2), so even a regression in the window logic above cannot
+page on pre-flip time or on a post-vs-post contrast: a self-built envelope the contract refuses is
+INDETERMINATE (exit 3), never a FAIL.
 The body is `render_body(envelope)` — measured fields only — plus the rollback and action lines.
 
 THE INSTRUMENT IS A CHANGE POINT TOO. Activations are filtered on the ip-hash version tag the
@@ -119,7 +137,7 @@ Usage:
   stepup-readout.py --freeze-oauth-wall [ISO] [--force]           # the OAuth wall instant (once; default now)
       token STEPUP_OAUTH_WALL_VERDICT=WRITTEN|EXISTS|INDETERMINATE (exit 0/0/3); refuses to overwrite
       a frozen instant without --force, because every OAuth window is clipped at it.
-Env: TG_WRAPPER · STEPUP_READOUT_LOG · STEPUP_ENVELOPE_PATH · STEPUP_OAUTH_WALL_PATH ·
+Env: TG_WRAPPER · STEPUP_READOUT_LOG · STEPUP_ENVELOPE_PATH · STEPUP_OAUTH_WALL_PATH · STEPUP_CONFIG_STATE_PATH ·
      ALGOVAULT_TG_TEST_INERT=1 (wrapper: no POST, no marker).
 """
 from __future__ import annotations
@@ -161,6 +179,15 @@ RECORD_BUDGET_BYTES = 7700
 OAUTH_BREAKDOWN_KEYS = ("challenges_by_reason_family", "challenges_by_pool", "oauth_authorized_by_via_outcome_host")
 
 WEEK_DAYS = 7                   # the weekly leg is due once a whole post-flip week exists
+# OPS-STEPUP-ACTIVATION-W2 ruling Q2 = C: the weekly leg judges post-change weeks against the frozen
+# pre-change week only within this horizon, then retires (recorded, never paged). 28 = four judged
+# weeks; past it the frozen baseline is aging into world drift and the step-up is the status quo.
+WEEKLY_HORIZON_DAYS = 28  # threshold-exempt: an architect-ruled attribution horizon (W2 Q2), a bound not a calibration; a later (mode, N) change re-arms
+# The last observed (mode, N), beside the envelope: what a step-up change is detected against.
+CONFIG_STATE_PATH = os.environ.get("STEPUP_CONFIG_STATE_PATH",
+                                   os.path.join(os.path.dirname(ENVELOPE_PATH), "stepup-config-observed.json"))
+# The self-test must never write the host's real state: writes to the import-time path are refused in it.
+_CONFIG_STATE_PATH_AT_IMPORT = CONFIG_STATE_PATH
 EARLY_FIRST_DAY = 2             # the early leg judges post-flip days 2..6; day 1 is one day of noise
 EARLY_LOOKBACK_DAYS = 42        # pre_min_L is taken over the 6 whole weeks before the flip day
 # A COLLAPSE is post_L below HALF of the worst pre-flip run of the same length — "worst", so an
@@ -477,7 +504,8 @@ def change_point(env_doc, probe_version: str):
                       "post-flip time from pre-flip time" % env_doc.get("flipped_at"))
     r0 = parse_ts(env_doc.get("reference_day"))
     if r0 is None or r0 != midnight(r0.date()) or r0 > flip:
-        return None, "the frozen envelope's reference_day %r is not the flip's UTC midnight" % env_doc.get("reference_day")
+        return None, ("the frozen envelope's reference_day %r is not a UTC midnight at or before the change"
+                      % env_doc.get("reference_day"))
     version = env_doc.get("ip_hash_version") or ENVELOPE_DEFAULT_IP_HASH_VERSION
     if probe_version != version:
         return None, ("ip-hash instrument changed since the envelope froze (envelope %s, deployed %s) — "
@@ -485,40 +513,47 @@ def change_point(env_doc, probe_version: str):
     return (flip, r0, version), None
 
 
-def evaluate_weekly_leg(daily: dict, env_doc: dict, ref: datetime, flip: datetime):
-    """(leg, rows). The judged week is cur = [REF - 7 d, REF); it is judged only when window_phase
-    calls it `post` — before that every family is `not_due`, reported with the REF-anchored counts
-    so the record still shows what moved. prior = [REF - 14 d, REF - 7 d) when `post`, else the
-    envelope's weekly[0] (the last whole pre-flip week, frozen)."""
+def evaluate_weekly_leg(daily: dict, env_doc: dict, ref: datetime, flip: datetime, r0: datetime):
+    """(leg, rows). The judged week is cur = [REF - 7 d, REF); prior is ALWAYS the envelope's
+    weekly[0], the last whole PRE-change week [R0 - 7 d, R0), frozen at the change — so a verdict
+    contrasts post-change time against pre-change time and nothing else (OPS-STEPUP-ACTIVATION-W2: a
+    measured post-change prior carries the same treatment as cur, so its contrast on the change is
+    zero by construction). States: `not_due` while cur is not wholly post-change (L < 7) · `judged`
+    for 7 <= L <= WEEKLY_HORIZON_DAYS · `retired` past the horizon. Every state reports the counts so
+    the record still shows what moved; only `judged` can reach judge_week's breach."""
     p0 = first_midnight_at_or_after(flip)
     post_days = max(0, (ref - p0).days)
     cur_from, cur_to = ref - WEEK_DAYS * DAY, ref
-    prior_from, prior_to = ref - 2 * WEEK_DAYS * DAY, ref - WEEK_DAYS * DAY
+    prior_from, prior_to = r0 - WEEK_DAYS * DAY, r0
     phase = window_phase(cur_from, cur_to, flip)
     prior_phase = window_phase(prior_from, prior_to, flip)
-    due = phase == "post"
-    prior_source = "measured" if (not due or prior_phase == "post") else "envelope_week0"
+    if phase != "post":
+        state = "not_due"
+    elif post_days > WEEKLY_HORIZON_DAYS:
+        state = "retired"
+    else:
+        state = "judged"
     env_fams = env_doc.get("families") or {}
     rows = []
     for fam in set(daily) | set(env_fams):
         series = daily.get(fam, {})
         env_row = env_fams.get(fam) or {}
         cur = window_total(series, cur_from, cur_to)
-        if prior_source == "measured":
-            prior = window_total(series, prior_from, prior_to)
-        else:
-            prior = _int((env_row.get("weekly") or [0])[0])
+        prior = _int((env_row.get("weekly") or [0])[0])
         env_pct = env_row.get("envelope_pct")
-        state, drop_pct = judge_week(prior, cur, env_pct)
+        judged, drop_pct = judge_week(prior, cur, env_pct)
         rows.append({"family": fam, "prev_w": prior, "cur_w": cur, "drop_pct": drop_pct,
-                     "envelope_pct": env_pct, "state": state if due else "not_due",
+                     "envelope_pct": env_pct, "state": judged if state == "judged" else state,
                      "daily": window_daily(series, cur_from, cur_to)})
     rows.sort(key=lambda j: (-j["prev_w"], -j["cur_w"], j["family"]))
-    leg = {"state": "judged" if due else "not_due", "window_from": iso(cur_from), "window_to": iso(cur_to),
+    leg = {"state": state, "window_from": iso(cur_from), "window_to": iso(cur_to),
            "phase": phase, "prior_from": iso(prior_from), "prior_to": iso(prior_to), "prior_phase": prior_phase,
-           "prior_source": prior_source, "post_days": post_days, "flipped_at": iso(flip)}
-    if not due:
+           "prior_source": "envelope_week0", "post_days": post_days, "horizon_days": WEEKLY_HORIZON_DAYS,
+           "flipped_at": iso(flip)}
+    if state == "not_due":
         leg["due_run"] = (p0 + WEEK_DAYS * DAY).date().isoformat()
+    elif state == "retired":
+        leg["retired_from"] = (p0 + (WEEKLY_HORIZON_DAYS + 1) * DAY).date().isoformat()
     return leg, rows
 
 
@@ -548,7 +583,7 @@ def evaluate_early_leg(daily: dict, ref: datetime, flip: datetime, r0: datetime)
         state = "ok"
     leg = {"state": state, "window_from": iso(start), "window_to": iso(ref), "phase": window_phase(start, ref, flip),
            "post_days": post_days, "post": post, "pre_min": pre_min, "daily": window_daily(pooled, start, ref),
-           "flipped_at": iso(flip)}
+           "pre_from": iso(r0 - EARLY_LOOKBACK_DAYS * DAY), "pre_to": iso(r0), "flipped_at": iso(flip)}
     if state == "not_due":
         leg["due_run"] = (p0 + EARLY_FIRST_DAY * DAY).date().isoformat()
     return leg
@@ -566,6 +601,65 @@ def load_envelope(path=None):
     if not isinstance(doc, dict) or not isinstance(doc.get("families"), dict) or not doc.get("reference_day"):
         return None, "malformed (no families / reference_day)"
     return doc, None
+
+
+def load_config_state(path=None):
+    """(doc, None) for a readable last-observed step-up config, else (None, reason)."""
+    target = path or CONFIG_STATE_PATH
+    try:
+        doc = json.loads(Path(target).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "absent"
+    except (OSError, ValueError) as e:
+        return None, "unreadable: %s" % str(e)[:120]
+    if not isinstance(doc, dict) or doc.get("mode") not in ("off", "shadow", "live") \
+            or parse_ts(doc.get("observed_at")) is None:
+        return None, "malformed (no mode / observed_at)"
+    return doc, None
+
+
+def write_config_state(doc: dict, path=None):
+    """(ok, detail). Atomic. In the self-test, a write to the import-time path is refused, so a
+    fixture can never overwrite the host's real last-observed pair."""
+    target = path or CONFIG_STATE_PATH
+    if _selftest_mode() and target == _CONFIG_STATE_PATH_AT_IMPORT:
+        return False, "refused: the self-test may not write the production state path"
+    try:
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, target)
+        return True, target
+    except OSError as e:
+        return False, "write failed: %s" % str(e)[:120]
+
+
+def rearm_decision(state, env_doc, probe: dict, started_at: str):
+    """PURE. Compare the resolved (mode, N) with the last observed pair. Returns (action, detail):
+      ("same", state)    unchanged — state is the pair with observed_at advanced to this run
+      ("seed", state)    nothing to compare against — state is this run's pair
+      ("changed", change) the step-up changed — change = {from, to, earliest, latest}
+    The last observed pair is whichever of the state file and the envelope's freeze record
+    (mode_at_freeze / n_at_freeze at computed_at) was observed LATER, so a re-freeze whose state write
+    failed is not detected again on the next run. An unknown N (an envelope frozen before the field
+    existed) is compared on mode only."""
+    cur = {"mode": probe.get("mode"), "n": probe.get("n")}
+    cands = []
+    if state is not None:
+        cands.append({"mode": state.get("mode"), "n": state.get("n"), "observed_at": state.get("observed_at")})
+    if env_doc and env_doc.get("mode_at_freeze") in ("off", "shadow", "live") and parse_ts(env_doc.get("computed_at")):
+        cands.append({"mode": env_doc.get("mode_at_freeze"), "n": env_doc.get("n_at_freeze"),
+                      "observed_at": env_doc.get("computed_at")})
+    advanced = {**cur, "observed_at": started_at}
+    if not cands:
+        return "seed", advanced
+    prev = max(cands, key=lambda c: parse_ts(c["observed_at"]))
+    changed = prev["mode"] != cur["mode"] or (prev["n"] is not None and prev["n"] != cur["n"])
+    if not changed:
+        return "same", advanced
+    return "changed", {"from": {"mode": prev["mode"], "n": prev["n"]}, "to": cur,
+                       "earliest": prev["observed_at"], "latest": started_at}
 
 
 def series_from_for(env_doc) -> str | None:
@@ -759,7 +853,8 @@ def build_metrics(probe: dict, rows: dict, weekly_rows: list, volume=None, envel
         "ip_hash_version": probe.get("ip_hash_version"),
         "envelope": ({"reference_day": envelope.get("reference_day"), "frozen_at": envelope.get("computed_at"),
                       "flipped_at": envelope.get("flipped_at"),
-                      "ip_hash_version": envelope.get("ip_hash_version") or ENVELOPE_DEFAULT_IP_HASH_VERSION}
+                      "ip_hash_version": envelope.get("ip_hash_version") or ENVELOPE_DEFAULT_IP_HASH_VERSION,
+                      "mode_at_freeze": envelope.get("mode_at_freeze"), "n_at_freeze": envelope.get("n_at_freeze")}
                      if envelope else {"state": envelope_reason or "absent"}),
         "volume": [
             {k: v[k] for k in ("family", "prev7", "cur7", "drop_pct", "buckets7")}
@@ -785,25 +880,28 @@ def _day_span(frm: str, to: str) -> str:
 def finding_envelopes(weekly_leg, weekly_rows: list, early_leg, run_id: str, started_at: str, produced_at: str,
                       schema_version: int) -> list:
     """One DETECTOR_ENVELOPE per pageable finding: each weekly breach (one per client family) and an
-    early collapse. change_point = the frozen flip, so the contract itself refuses any of them whose
-    observation window starts before it. Evidence is measured scalars only (the D2 rule)."""
-    def envelope(leg: dict, evidence: dict) -> dict:
+    early collapse. change_point = the frozen flip and comparator_window = the pre-change window the
+    finding was judged against, so the contract itself refuses any of them whose observation window
+    starts before the change (W1) or whose comparator ends after it (W2). Evidence is measured scalars
+    only (the D2 rule)."""
+    def envelope(leg: dict, comparator: tuple, evidence: dict) -> dict:
         return {
             "schema_version": schema_version, "detector": DETECTOR, "verdict": "FAIL", "run_id": run_id,
             "run_started_at": started_at, "run_outcome": "complete", "produced_at": produced_at,
             "observation_window": {"from": leg["window_from"], "to": leg["window_to"]},
             "change_point": {"at": leg["flipped_at"], "source": CHANGE_POINT_SOURCE},
+            "comparator_window": {"from": comparator[0], "to": comparator[1]},
             "evidence": evidence,
         }
     out = []
     for j in weekly_rows:
         if j["state"] == "breach":
-            out.append(envelope(weekly_leg, {
+            out.append(envelope(weekly_leg, (weekly_leg["prior_from"], weekly_leg["prior_to"]), {
                 "client_family": j["family"], "cur": j["cur_w"], "prior": j["prev_w"],
                 "prior_source": weekly_leg["prior_source"], "drop_pct": j["drop_pct"],
                 "envelope_pct": j["envelope_pct"], "post_days": weekly_leg["post_days"], "daily": j["daily"]}))
     if (early_leg or {}).get("state") == "early_collapse":
-        out.append(envelope(early_leg, {
+        out.append(envelope(early_leg, (early_leg["pre_from"], early_leg["pre_to"]), {
             "pooled": "all client families", "cur": early_leg["post"], "pre_min": early_leg["pre_min"],
             "post_days": early_leg["post_days"], "daily": early_leg["daily"]}))
     return out
@@ -958,9 +1056,33 @@ def main() -> int:
         return finish("INDETERMINATE", 3)
     volume = evaluate_volume(rows["act"])
     daily = daily_by_family(rows["actd"])
+    # OPS-STEPUP-ACTIVATION-W2 ruling Q2 = C — every step-up change re-arms the guard on a new change
+    # point. A re-freeze that fails leaves the old envelope AND the old pair, so the next run retries.
+    state, _state_reason = load_config_state()
+    action, detail = rearm_decision(state, env_doc, probe, started_at)
+    config = {"action": action}
+    rearm_reason = None
+    if action == "changed":
+        config["change"] = detail
+        new_doc, why = rearm(detail)
+        if new_doc is None:
+            config["action"] = "rearm_failed"
+            rearm_reason = ("the step-up changed (%s -> %s) and the re-freeze failed: %s"
+                            % (detail["from"], detail["to"], why))
+            log("REARM_FAILED: %s" % rearm_reason)
+        else:
+            env_doc, env_reason = new_doc, None
+            detail = {**detail["to"], "observed_at": started_at}
+    if config["action"] != "rearm_failed":
+        ok, wdetail = write_config_state(detail)
+        config["state_write"] = "ok" if ok else wdetail
+        if not ok:
+            log("CONFIG_STATE not written: %s" % wdetail)
     cp, guard_reason = change_point(env_doc, probe["ip_hash_version"])
     if env_doc is None:
         guard_reason = "no frozen activation envelope (%s) — run --freeze-envelope --flip-at <flip instant>" % env_reason
+    if rearm_reason is not None:
+        cp, guard_reason = None, rearm_reason
     weekly_leg = early_leg = None
     weekly_rows: list = []
     if cp is not None:
@@ -971,17 +1093,20 @@ def main() -> int:
             guard_reason = ("the probe's series starts at %s, after the %s the early leg needs"
                             % (probe["series_from"], series_from_for(env_doc)))
         else:
-            weekly_leg, weekly_rows = evaluate_weekly_leg(daily, env_doc, ref, flip)
+            weekly_leg, weekly_rows = evaluate_weekly_leg(daily, env_doc, ref, flip, r0)
             early_leg = evaluate_early_leg(daily, ref, flip, r0)
     oauth = build_oauth(oauth_wall, oauth_bounds, parse_oauth_rows(sql_text), oauth_queried)
     metrics = build_metrics(probe, rows, weekly_rows, volume, env_doc, env_reason, weekly_leg, early_leg, guard_reason, oauth)
+    metrics["config"] = config
     if fit_oauth(metrics):
         log("OAUTH breakdowns trimmed from the record (it was over %d B); totals kept" % RECORD_BUDGET_BYTES)
     if weekly_leg is not None:
-        log("ACTIVATION_LEG leg=weekly state=%s window=%s phase=%s post_days=%d prior=%s(%s)%s"
+        log("ACTIVATION_LEG leg=weekly state=%s window=%s phase=%s post_days=%d horizon=%d prior=%s%s(%s)%s"
             % (weekly_leg["state"], _day_span(weekly_leg["window_from"], weekly_leg["window_to"]), weekly_leg["phase"],
-               weekly_leg["post_days"], weekly_leg["prior_source"], weekly_leg["prior_phase"],
-               (" due_run=%s" % weekly_leg["due_run"]) if "due_run" in weekly_leg else ""))
+               weekly_leg["post_days"], weekly_leg["horizon_days"], weekly_leg["prior_source"],
+               _day_span(weekly_leg["prior_from"], weekly_leg["prior_to"]), weekly_leg["prior_phase"],
+               (" due_run=%s" % weekly_leg["due_run"]) if "due_run" in weekly_leg else
+               (" retired_from=%s" % weekly_leg["retired_from"]) if "retired_from" in weekly_leg else ""))
         for j in weekly_rows:
             log("ACTIVATION family=%s prev_w=%d cur_w=%d drop_pct=%s envelope_pct=%s state=%s daily=%s"
                 % (j["family"], j["prev_w"], j["cur_w"], j["drop_pct"], j["envelope_pct"], j["state"], j["daily"]))
@@ -1038,38 +1163,27 @@ def main() -> int:
     return finish("PASS", 0)
 
 
-def freeze_envelope(flip_at_iso: str, force: bool = False) -> int:
-    """Compute the activation envelope from request_log for the 7 weeks before the flip's UTC day
-    and freeze it at ENVELOPE_PATH. Refuses to overwrite a frozen envelope without --force: the
-    envelope is the PRE-flip baseline, and recomputing it later would fold post-flip weeks in.
-    It records the ip-hash version it was frozen under, so a later rotation is a visible change
-    point rather than a silent collapse. The weekly counts are projected from the same daily
-    first-activation series the daily run judges — one derivation for both.
-    Token: STEPUP_ENVELOPE_VERDICT=WRITTEN|EXISTS|INDETERMINATE (exit 0/0/3)."""
-    if os.path.exists(ENVELOPE_PATH) and not force:
-        log("ENVELOPE_EXISTS at %s — refusing to overwrite the frozen pre-flip baseline" % ENVELOPE_PATH)
-        print("STEPUP_ENVELOPE_VERDICT=EXISTS", flush=True)
-        return 0
+def compute_frozen_envelope(flip_at_iso: str, ref_iso=None, change=None):
+    """(doc, None) — the activation envelope for the 7 weeks before REF (the UTC midnight at or before
+    ref_iso, default the change instant), else (None, reason). Writes nothing. The weekly counts are
+    projected from the same daily first-activation series the daily run judges — one derivation."""
     try:
-        probe = run_probe(ref_iso=flip_at_iso, weeks=ENVELOPE_WEEKS + 1)
+        probe = run_probe(ref_iso=ref_iso or flip_at_iso, weeks=ENVELOPE_WEEKS + 1)
         rows = parse_rows(run_sql(probe["sql"]))
         ref = parse_ts(probe["ref"])
         if ref is None:
             raise RuntimeError("probe ref %r is not an ISO-8601 instant" % probe["ref"])
     except Exception as e:  # noqa: BLE001
-        log("ENVELOPE_INDETERMINATE: %s" % str(e)[:240])
-        print("STEPUP_ENVELOPE_VERDICT=INDETERMINATE", flush=True)
-        return 3
+        return None, str(e)[:240]
     fams = compute_envelope(weekly_from_daily(daily_by_family(rows["actd"]), ref, ENVELOPE_WEEKS + 1))
     if not fams:
-        log("ENVELOPE_INDETERMINATE: zero activating families before %s — nothing to freeze" % probe.get("ref"))
-        print("STEPUP_ENVELOPE_VERDICT=INDETERMINATE", flush=True)
-        return 3
+        return None, "zero activating families before %s — nothing to freeze" % probe.get("ref")
     doc = {
         "flipped_at": flip_at_iso,
         "reference_day": probe["ref"],
         "weeks": ENVELOPE_WEEKS + 1,
         "mode_at_freeze": probe["mode"],
+        "n_at_freeze": probe.get("n"),
         "ip_hash_version": probe["ip_hash_version"],
         "computed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "rule": ("weekly activations = buckets whose first successful free metered call fell in each 7-day "
@@ -1078,12 +1192,64 @@ def freeze_envelope(flip_at_iso: str, force: bool = False) -> int:
                  "and drop > envelope_pct." % (ACT_MIN_PRIOR_WEEK, int(GUARD_DROP * 100))),
         "families": fams,
     }
+    if change is not None:
+        doc["change"] = change
+    return doc, None
+
+
+def write_envelope(doc: dict, keep_old: bool = False) -> str | None:
+    """Atomic write of ENVELOPE_PATH. keep_old: the frozen envelope it replaces is first COPIED to
+    `<path>.superseded-<UTC>` — a superseded baseline is evidence, never deleted. Returns the copy's
+    path (or None)."""
+    kept = None
+    if keep_old and os.path.exists(ENVELOPE_PATH):
+        kept = "%s.superseded-%s" % (ENVELOPE_PATH, datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+        with open(ENVELOPE_PATH, "rb") as src, open(kept, "wb") as dst:
+            dst.write(src.read())
     tmp = ENVELOPE_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, indent=1, sort_keys=True)
         fh.write("\n")
     os.replace(tmp, ENVELOPE_PATH)
-    for fam, f in sorted(fams.items(), key=lambda kv: -sum(kv[1]["weekly"])):
+    return kept
+
+
+def rearm(change: dict):
+    """A step-up change detected: freeze a NEW envelope — flipped_at = change.latest (the latest the
+    change can have happened), REF = the UTC midnight at or before change.earliest (the last run that
+    saw the old pair) — keeping the old one beside it. (doc, None) or (None, reason); on failure
+    nothing is written and the old envelope stands."""
+    doc, why = compute_frozen_envelope(change["latest"], ref_iso=change["earliest"], change=change)
+    if doc is None:
+        return None, why
+    try:
+        kept = write_envelope(doc, keep_old=True)
+    except OSError as e:
+        return None, "envelope write failed: %s" % str(e)[:160]
+    log("REARM step-up changed %s -> %s between %s and %s; new envelope reference_day=%s flipped_at=%s (old kept at %s)"
+        % (change["from"], change["to"], change["earliest"], change["latest"], doc["reference_day"],
+           doc["flipped_at"], kept))
+    return doc, None
+
+
+def freeze_envelope(flip_at_iso: str, force: bool = False) -> int:
+    """Compute the activation envelope from request_log for the 7 weeks before the flip's UTC day
+    and freeze it at ENVELOPE_PATH. Refuses to overwrite a frozen envelope without --force: the
+    envelope is the PRE-flip baseline, and recomputing it later would fold post-flip weeks in.
+    It records the ip-hash version, mode and N it was frozen under, so a later rotation or step-up
+    change is a visible change point rather than a silent collapse.
+    Token: STEPUP_ENVELOPE_VERDICT=WRITTEN|EXISTS|INDETERMINATE (exit 0/0/3)."""
+    if os.path.exists(ENVELOPE_PATH) and not force:
+        log("ENVELOPE_EXISTS at %s — refusing to overwrite the frozen pre-flip baseline" % ENVELOPE_PATH)
+        print("STEPUP_ENVELOPE_VERDICT=EXISTS", flush=True)
+        return 0
+    doc, why = compute_frozen_envelope(flip_at_iso)
+    if doc is None:
+        log("ENVELOPE_INDETERMINATE: %s" % why)
+        print("STEPUP_ENVELOPE_VERDICT=INDETERMINATE", flush=True)
+        return 3
+    write_envelope(doc)
+    for fam, f in sorted(doc["families"].items(), key=lambda kv: -sum(kv[1]["weekly"])):
         log("ENVELOPE family=%s weekly=%s envelope_pct=%s" % (fam, f["weekly"], f["envelope_pct"]))
     print("STEPUP_ENVELOPE_VERDICT=WRITTEN", flush=True)
     return 0
@@ -1293,6 +1459,8 @@ def _selftest_oauth(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> N
     def run_oauth(events, wall_iso, drop_sentinel=False):
         LAST_FIRE.clear(); LAST_RECORD.clear(); sent.clear()
         Path(g["ENVELOPE_PATH"]).write_text(json.dumps(env_doc), encoding="utf-8")
+        if os.path.exists(g["CONFIG_STATE_PATH"]):      # each run starts with no observed pair (W2 re-arm)
+            os.remove(g["CONFIG_STATE_PATH"])
         if wall_iso is None:
             if os.path.exists(wall_file):
                 os.remove(wall_file)
@@ -1555,37 +1723,63 @@ def self_test() -> int:
 
     # T1 — today's page, reproduced in both directions.
     ref1 = parse_ts("2026-10-13T00:00:00.000Z")
-    leg1, rows1 = evaluate_weekly_leg(world("2026-10-13", []), env_doc, ref1, flip)
+    leg1, rows1 = evaluate_weekly_leg(world("2026-10-13", []), env_doc, ref1, flip, r0)
     node1 = next(j for j in rows1 if j["family"] == "node")
     check("T1: the 2026-10-13 run is not_due — 0 whole post-flip days, the judged week straddles",
           leg1["state"] == "not_due" and leg1["post_days"] == 0 and leg1["phase"] == "straddles" and node1["state"] == "not_due")
-    check("T1: the record still shows what moved — node 36 → 13 on the REF-anchored weeks",
-          node1["prev_w"] == 36 and node1["cur_w"] == 13 and node1["daily"] == "1,0,2,2,3,4,1")
+    check("T1: the record still shows what moved — node 15 (frozen week 0) → 13 on the REF-anchored week",
+          node1["prev_w"] == 15 and node1["cur_w"] == 13 and node1["daily"] == "1,0,2,2,3,4,1")
     check("T1: the SAME inputs through the pre-fix rule page (36 → 13 = −63.9 % > 57.1 %) — the reproduction is proven",
           judge_week(36, 13, 57.1) == ("breach", 63.9))
     check("T1: due_run is the UTC day of the first post-flip week's run", leg1.get("due_run") == "2026-10-20")
 
     # T2 — REF 2026-10-20: the first judged week; its prior straddles, so the envelope's week 0 stands in.
     ref2 = parse_ts("2026-10-20T00:00:00.000Z")
-    leg2, rows2 = evaluate_weekly_leg(world("2026-10-13", [1, 0, 0, 1, 0, 2, 0]), env_doc, ref2, flip)
+    leg2, rows2 = evaluate_weekly_leg(world("2026-10-13", [1, 0, 0, 1, 0, 2, 0]), env_doc, ref2, flip, r0)
     node2 = next(j for j in rows2 if j["family"] == "node")
     check("T2: the week [10-13, 10-20) is judged — post by construction, 7 post-flip days",
           leg2["state"] == "judged" and leg2["phase"] == "post" and leg2["post_days"] == 7 and "due_run" not in leg2)
-    check("T2: a straddling prior is never judged — envelope_week0 (15) stands in",
-          leg2["prior_phase"] == "straddles" and leg2["prior_source"] == "envelope_week0" and node2["prev_w"] == 15)
+    check("T2: the prior is the frozen pre-flip week [10-05, 10-12) — envelope_week0 (15), phase pre",
+          lambda: leg2["prior_phase"] == "pre" and leg2["prior_source"] == "envelope_week0" and node2["prev_w"] == 15
+          and (leg2["prior_from"], leg2["prior_to"]) == ("2026-10-05T00:00:00Z", "2026-10-12T00:00:00Z"))
     check("T2: 15 → 4 = −73.3 % > 57.1 % is a breach", node2["cur_w"] == 4 and node2["drop_pct"] == 73.3 and node2["state"] == "breach")
 
     # T3 — same week, a fall inside the guard.
-    _l3, rows3 = evaluate_weekly_leg(world("2026-10-13", [2, 2, 2, 2, 2, 1, 1]), env_doc, ref2, flip)
+    _l3, rows3 = evaluate_weekly_leg(world("2026-10-13", [2, 2, 2, 2, 2, 1, 1]), env_doc, ref2, flip, r0)
     node3 = next(j for j in rows3 if j["family"] == "node")
     check("T3: 15 → 12 = −20 % is ok", node3["cur_w"] == 12 and node3["drop_pct"] == 20.0 and node3["state"] == "ok")
 
-    # T4 — REF 2026-10-27: the prior week is post-flip, so it is MEASURED.
+    # T4 — REF 2026-10-27: the week before cur is post-flip, and it is still NOT the prior (W2).
     ref4 = parse_ts("2026-10-27T00:00:00.000Z")
-    leg4, rows4 = evaluate_weekly_leg(world("2026-10-13", [2, 1, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1]), env_doc, ref4, flip)
+    leg4, rows4 = evaluate_weekly_leg(world("2026-10-13", [2, 1, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1]), env_doc, ref4, flip, r0)
     node4 = next(j for j in rows4 if j["family"] == "node")
-    check("T4: a post-flip prior week is measured, not substituted",
-          leg4["prior_phase"] == "post" and leg4["prior_source"] == "measured" and node4["prev_w"] == 10 and node4["cur_w"] == 7)
+    check("T4 (W2): a post-flip week is never the prior — the frozen pre-flip week 0 is, in every judged week",
+          lambda: leg4["prior_phase"] == "pre" and leg4["prior_source"] == "envelope_week0" and node4["prev_w"] == 15
+          and node4["cur_w"] == 7 and leg4["state"] == "judged" and "measured" not in json.dumps(leg4))
+
+    # W2 — the 2026-11-30 page's SHAPE, reproduced in BOTH directions: a high post-flip week then a
+    # low one, both arms under one treatment. A fixture series — the measured counts stay in the vault.
+    w2 = world("2026-11-16", [9, 4, 4, 5, 10, 3, 0, 1, 0, 0, 0, 6, 1, 2])
+    ref30 = parse_ts("2026-11-30T00:00:00.000Z")
+    check("W2: the SAME inputs through the pre-fix rule (a post-flip prior, 35 → 10) page — −71.4 % > 57.1 %",
+          judge_week(window_total(w2["node"], ref30 - 14 * DAY, ref30 - 7 * DAY),
+                     window_total(w2["node"], ref30 - 7 * DAY, ref30), 57.1) == ("breach", 71.4))
+    leg30, rows30 = evaluate_weekly_leg(w2, env_doc, ref30, flip, r0)
+    node30 = next(j for j in rows30 if j["family"] == "node")
+    check("W2: under the fix the 2026-11-30 run is retired — 48 post-flip days, past the 28-day horizon, no breach",
+          lambda: leg30["state"] == "retired" and leg30["post_days"] == 48 and node30["state"] == "retired"
+          and leg30.get("retired_from") == "2026-11-11" and "due_run" not in leg30)
+    check("W2: and its contrast is the frozen week — 15 → 10 = −33.3 %, which is inside the 57.1 % envelope anyway",
+          lambda: node30["prev_w"] == 15 and node30["cur_w"] == 10 and node30["drop_pct"] == 33.3
+          and judge_week(15, 10, 57.1)[0] == "within_envelope")
+    h28, _r = evaluate_weekly_leg(w2, env_doc, p0 + 28 * DAY, flip, r0)
+    h29, _r = evaluate_weekly_leg(w2, env_doc, p0 + 29 * DAY, flip, r0)
+    check("W2: the horizon is inclusive — L = 28 is judged, L = 29 is retired",
+          lambda: (h28["state"], h28["post_days"], h29["state"], h29["post_days"]) == ("judged", 28, "retired", 29))
+    t2r = world("2026-10-13", [1, 0, 0, 1, 0, 2, 0])
+    _l, rows_ret = evaluate_weekly_leg(t2r, env_doc, p0 + 29 * DAY, flip, r0)
+    check("W2: a retired week counts no breach even when its numbers would",
+          all(j["state"] == "retired" for j in rows_ret))
 
     # The early leg — pooled, post-flip days 2..6, against the worst pre-flip run of the same length.
     def early_world(pre_daily: list, post_daily: list) -> dict:
@@ -1653,7 +1847,7 @@ def self_test() -> int:
     check("metrics: volume rides along, reported", [v["family"] for v in metrics["volume"]] == ["python-requests", "node"])
     check("metrics: fits canary_result_log's 8 KiB line cap", len(json.dumps(metrics, separators=(",", ":"))) < 7000)
     big_daily = {"fam%d" % i: {date(2026, 10, 6 + (i % 7)): i} for i in range(500)}
-    big_leg, big_rows = evaluate_weekly_leg(big_daily, env_doc, ref2, flip)
+    big_leg, big_rows = evaluate_weekly_leg(big_daily, env_doc, ref2, flip, r0)
     big = parse_rows("\n".join(["calls_1d|other|fam%d|%d|1" % (i, i) for i in range(500)]))
     check("metrics: 500 families still fit (top-N bound)",
           len(json.dumps(build_metrics(probe, big, big_rows, None, env_doc, None, big_leg, e9), separators=(",", ":"))) < 7000)
@@ -1672,18 +1866,29 @@ def self_test() -> int:
                                        "drop_pct": 73.3, "envelope_pct": 57.1, "post_days": 7, "daily": "1,0,0,1,0,2,0"})
     check("envelope: T2 conforms and the contract FORWARDs it as FAIL",
           de.validate(envs2[0], de_schema) == [] and gate_findings(envs2, "rid")[1] is None)
+    check("envelope (W2): carries the frozen pre-flip week as comparator_window",
+          lambda: envs2[0]["comparator_window"] == {"from": "2026-10-05T00:00:00Z", "to": "2026-10-12T00:00:00Z"})
+    # W2 BACKSTOP — the pre-fix weekly leg (a MEASURED post-flip prior), forced through as a breach on
+    # the 2026-11-30 inputs: the contract refuses the post-change comparator, so it can never page.
+    measured_leg = {**leg30, "state": "judged", "prior_from": iso(ref30 - 14 * DAY), "prior_to": iso(ref30 - 7 * DAY)}
+    refused_w2, why_w2 = gate_findings(finding_envelopes(measured_leg, [{**node30, "state": "breach", "prev_w": 35}],
+                                                         None, "rid", now_s, now_s, SCHEMA_VERSION), "rid")
+    check("envelope (W2): the 2026-11-30 post-vs-post contrast, forced through as a breach, is REFUSED by the contract",
+          refused_w2 is None and "comparator_window.to 2026-11-23T00:00:00Z is after change_point.at" in (why_w2 or ""))
     envs5 = finding_envelopes(leg1, rows1, e5, "rid", now_s, now_s, SCHEMA_VERSION)
     check("envelope: an early collapse is ONE pooled envelope over [P0, REF)",
           len(envs5) == 1 and envs5[0]["evidence"]["pooled"] == "all client families"
           and envs5[0]["evidence"]["pre_min"] == 6 and envs5[0]["evidence"]["cur"] == 2
           and envs5[0]["observation_window"]["from"] == "2026-10-13T00:00:00Z" and gate_findings(envs5, "rid")[1] is None)
+    check("envelope (W2): an early collapse's comparator is its pre-flip lookback [R0 - 42 d, R0)",
+          lambda: envs5[0]["comparator_window"] == {"from": "2026-08-31T00:00:00Z", "to": "2026-10-12T00:00:00Z"})
     straddling = {**leg1, "state": "judged"}
     breach_row = {**rows1[0], "state": "breach"}
     refused, why = gate_findings(finding_envelopes(straddling, [breach_row], None, "rid", now_s, now_s, SCHEMA_VERSION), "rid")
     check("envelope: the 2026-10-13 straddling week, forced through as a breach, is REFUSED by the contract",
           refused is None and "before change_point.at 2026-10-12T11:24:01Z" in (why or ""))
     gated2, _r = gate_findings(envs2, "rid")
-    body2 = build_body(gated2[0], gated2[1])
+    body2 = build_body(gated2[0], gated2[1]) if gated2 else ""   # a refused T2 FAILs the checks below, never crashes
     check("body: names the alert id and the entity noun", ALERT_ID in body2 and "client_family=node" in body2)
     check("body: render_body carries the counts, the envelope, the judged window, its post-flip days and the daily series",
           "cur=4" in body2 and "prior=15" in body2 and "envelope_pct=57.1" in body2 and "drop_pct=73.3" in body2
@@ -1691,7 +1896,7 @@ def self_test() -> int:
           and "daily=1,0,0,1,0,2,0" in body2 and "prior_source=envelope_week0" in body2 and "FAIL stepup-activation" in body2)
     check("body: a family that is not in breach is not paged", "python-requests" not in body2)
     gated5, _r = gate_findings(envs5, "rid")
-    body5 = build_body(gated5[0], gated5[1])
+    body5 = build_body(gated5[0], gated5[1]) if gated5 else ""
     check("body: an early collapse renders the pooled window, post vs pre_min and the daily series",
           "pooled=all client families" in body5 and "window=2026-10-13T00:00:00Z..2026-10-15T00:00:00Z" in body5
           and "pre_min=6" in body5 and "cur=2" in body5 and "daily=1,1" in body5 and "client_family" not in body5)
@@ -1739,6 +1944,7 @@ def self_test() -> int:
     g = globals()
     real_probe, real_sql, real_env_path = g["run_probe"], g["run_sql"], g["ENVELOPE_PATH"]
     real_wall_path = g["OAUTH_WALL_PATH"]
+    real_state_path = g["CONFIG_STATE_PATH"]
     tmpd = tempfile.mkdtemp(prefix="stepup-env-")
     try:
         # The ENVELOPE: frozen once from request_log at the flip, refused on overwrite.
@@ -1774,8 +1980,14 @@ def self_test() -> int:
               freeze_envelope("2026-10-12T13:00:00Z") == 3 and not os.path.exists(g["ENVELOPE_PATH"]))
 
         # main(), end to end, with the two effects that reach production replaced by fixtures.
-        def run_main(mode, ref, actd_spec, envelope=env_doc, version="v2"):
+        g["CONFIG_STATE_PATH"] = os.path.join(tmpd, "config-observed.json")   # never the host's real state
+
+        def run_main(mode, ref, actd_spec, envelope=env_doc, version="v2", state=None, n=20):
             LAST_FIRE.clear(); LAST_RECORD.clear()
+            if os.path.exists(g["CONFIG_STATE_PATH"]):
+                os.remove(g["CONFIG_STATE_PATH"])
+            if state is not None:
+                Path(g["CONFIG_STATE_PATH"]).write_text(json.dumps(state), encoding="utf-8")
             if envelope is None:
                 if os.path.exists(g["ENVELOPE_PATH"]):
                     os.remove(g["ENVELOPE_PATH"])
@@ -1783,9 +1995,13 @@ def self_test() -> int:
                 Path(g["ENVELOPE_PATH"]).write_text(json.dumps(envelope), encoding="utf-8")
             asked = {}
 
-            def probe_fn(series_from=None, **_):
+            def probe_fn(series_from=None, ref_iso=None, weeks=None, **_):
+                if ref_iso is not None:          # the re-arm's freeze: REF = the midnight at or before ref_iso
+                    asked["freeze_ref"] = ref_iso
+                    day = iso(midnight(parse_ts(ref_iso).date())).replace("Z", ".000Z")
+                    return {**_probe(mode, day, version), "n": n, "weeks": weeks or 2}
                 asked["series_from"] = series_from
-                return _probe(mode, ref, version)
+                return {**_probe(mode, ref, version), "n": n}
             g["run_probe"] = probe_fn
             g["run_sql"] = lambda _sql: fixture + "\n" + _actd(actd_spec)
             rc = main()
@@ -1811,8 +2027,8 @@ def self_test() -> int:
         # week, the self-built envelope is refused and the run is INDETERMINATE — never a page.
         real_weekly = g["evaluate_weekly_leg"]
 
-        def regressed(daily, envelope, ref, flip_at):
-            leg, rows_ = real_weekly(daily, envelope, ref, flip_at)
+        def regressed(daily, envelope, ref, flip_at, r0_):
+            leg, rows_ = real_weekly(daily, envelope, ref, flip_at, r0_)
             return {**leg, "state": "judged"}, [{**r, "state": "breach" if r["family"] == "node" else r["state"]} for r in rows_]
         g["evaluate_weekly_leg"] = regressed
         try:
@@ -1847,6 +2063,75 @@ def self_test() -> int:
         rc, _a = run_main("live", "2026-10-13T00:00:00.000Z", t1, envelope=None)
         check("main(): live with NO frozen envelope is INDETERMINATE, exit 3, and pages nothing",
               rc == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and not LAST_FIRE)
+        # ── W2 ruling Q2 = C: every step-up change re-arms the guard on a new change point ──
+        live20 = {"mode": "live", "n": 20, "observed_at": "2026-11-29T05:29:02Z"}
+        check("rearm: an unchanged pair is `same` and advances observed_at",
+              rearm_decision(live20, env_doc, {"mode": "live", "n": 20}, "2026-11-30T05:29:01Z")
+              == ("same", {"mode": "live", "n": 20, "observed_at": "2026-11-30T05:29:01Z"}))
+        host_env = {**env_doc, "mode_at_freeze": "live", "computed_at": "2026-10-12T11:24:44Z"}  # the host file: no n_at_freeze
+        check("rearm: no state + the host envelope (mode live, N unrecorded) seeds as `same` — N compared only when known",
+              rearm_decision(None, host_env, {"mode": "live", "n": 20}, "2026-11-30T05:29:01Z")[0] == "same")
+        check("rearm: no state and no freeze record is `seed`",
+              rearm_decision(None, env_doc, {"mode": "live", "n": 20}, "t")[0] == "seed")
+        a_n, ch_n = rearm_decision(live20, host_env, {"mode": "live", "n": 30}, "2026-11-30T05:29:01Z")
+        check("rearm: N 20 → 30 is a change; earliest = the last run that saw 20, latest = this run",
+              a_n == "changed" and ch_n == {"from": {"mode": "live", "n": 20}, "to": {"mode": "live", "n": 30},
+                                            "earliest": "2026-11-29T05:29:02Z", "latest": "2026-11-30T05:29:01Z"})
+        check("rearm: shadow → live is a change",
+              rearm_decision({**live20, "mode": "shadow"}, None, {"mode": "live", "n": 20}, "x")[0] == "changed")
+        check("rearm: an envelope frozen in a different mode, with no state, is a change from its freeze instant",
+              rearm_decision(None, {**host_env, "mode_at_freeze": "shadow"}, {"mode": "live", "n": 20}, "x")[1]["earliest"]
+              == "2026-10-12T11:24:44Z")
+        refrozen = {**host_env, "mode_at_freeze": "live", "n_at_freeze": 30, "computed_at": "2026-11-30T05:29:05Z"}
+        check("rearm: an envelope re-frozen AFTER the state's observation wins — a failed state write is not re-detected",
+              rearm_decision(live20, refrozen, {"mode": "live", "n": 30}, "2026-12-01T05:29:01Z")[0] == "same")
+        check("rearm: the self-test may not write the production state path",
+              write_config_state({"mode": "live"}, path=_CONFIG_STATE_PATH_AT_IMPORT)[0] is False)
+
+        t30 = {"node": _days("2026-09-01", [2] * 90)}
+        rc, asked = run_main("live", "2026-11-30T00:00:00.000Z", t30, envelope=host_env, state=live20, n=30)
+        new_env, _w = load_envelope()
+        kept = [f for f in os.listdir(tmpd) if f.startswith("envelope.json.superseded-")]
+        check("main() rearm: N 20 → 30 re-freezes — REF = the midnight before the last run that saw 20, flipped_at = this run",
+              lambda: rc == 0 and asked.get("freeze_ref") == "2026-11-29T05:29:02Z" and new_env is not None
+              and new_env["reference_day"] == "2026-11-29T00:00:00.000Z" and new_env["n_at_freeze"] == 30
+              and new_env["flipped_at"] == LAST_RECORD[2]["config"]["change"]["latest"]
+              and new_env["change"]["from"] == {"mode": "live", "n": 20})
+        check("main() rearm: the superseded envelope is KEPT beside the new one, byte for byte",
+              lambda: len(kept) == 1 and json.loads(Path(tmpd, kept[0]).read_text(encoding="utf-8")) == host_env)
+        check("main() rearm: the new change point is not yet due — PASS, no page, the change recorded",
+              lambda: LAST_RECORD[:1] == ["PASS"] and not LAST_FIRE and LAST_RECORD[2]["config"]["action"] == "changed"
+              and LAST_RECORD[2]["activation_legs"]["weekly"]["state"] == "not_due")
+        check("main() rearm: the state now holds the new pair",
+              lambda: load_config_state()[0]["n"] == 30 and load_config_state()[0]["mode"] == "live")
+        for f in kept:
+            os.remove(os.path.join(tmpd, f))
+        real_sql_fn = g["run_sql"]
+
+        def failing_freeze_main():
+            calls = {"n": 0}
+
+            def sql(_s):
+                calls["n"] += 1
+                if calls["n"] > 1:                      # the daily batch succeeds, the re-freeze's query fails
+                    raise RuntimeError("psql exit 2: connection lost")
+                return fixture + "\n" + _actd(t30)
+            Path(g["ENVELOPE_PATH"]).write_text(json.dumps(host_env), encoding="utf-8")
+            Path(g["CONFIG_STATE_PATH"]).write_text(json.dumps(live20), encoding="utf-8")
+            LAST_FIRE.clear(); LAST_RECORD.clear()
+            g["run_probe"] = lambda series_from=None, ref_iso=None, weeks=None, **_: {
+                **_probe("live", "2026-11-30T00:00:00.000Z"), "n": 30, "weeks": weeks or 2}
+            g["run_sql"] = sql
+            try:
+                return main()
+            finally:
+                g["run_sql"] = real_sql_fn
+        rc = failing_freeze_main()
+        check("main() rearm: a re-freeze that fails is INDETERMINATE in live — exit 3, no page, old envelope and old pair kept",
+              lambda: rc == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and not LAST_FIRE
+              and LAST_RECORD[2]["config"]["action"] == "rearm_failed" and load_envelope()[0] == host_env
+              and load_config_state()[0] == live20
+              and not [f for f in os.listdir(tmpd) if f.startswith("envelope.json.superseded-")])
         LAST_FIRE.clear(); LAST_RECORD.clear()
         g["run_probe"] = lambda **_: (_ for _ in ()).throw(RuntimeError("docker exec failed"))
         rc = main()
@@ -1856,6 +2141,7 @@ def self_test() -> int:
     finally:
         g["run_probe"], g["run_sql"], g["ENVELOPE_PATH"] = real_probe, real_sql, real_env_path
         g["OAUTH_WALL_PATH"] = real_wall_path
+        g["CONFIG_STATE_PATH"] = real_state_path
         shutil.rmtree(tmpd, ignore_errors=True)
     _selftest_log(check)
     if ran == 0:

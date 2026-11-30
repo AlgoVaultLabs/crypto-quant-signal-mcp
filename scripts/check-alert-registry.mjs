@@ -157,6 +157,72 @@ export function envelopeViolations(rows) {
   return out;
 }
 
+/**
+ * OPS-STEPUP-ACTIVATION-W2 CH1 (ruling Q3 = A) — A CHANGE-ATTRIBUTED ALERT DECLARES ITS CHANGE POINT.
+ *
+ * The DETECTOR_ENVELOPE contract now refuses a change verdict whose observation window starts
+ * before the change (W1) or whose comparator ends after it (W2). That rule binds only envelopes that
+ * DECLARE `change_point`, so a detector that attributes a move to a change and never declares one is
+ * invisible to it — the honest-scope gap. This leg closes it the way the source union closed the
+ * call-site gap: ENUMERATION (each row's `change_attributed`) checked against DETECTION (a rollback
+ * lever in the owner's alert body), with what detection cannot reach printed, never assumed clean.
+ *
+ *   - a lever (`Rollback:` / `Rollback lever:` outside comment lines) in an in-repo owner, on a row
+ *     not declared change_attributed → violation: offering to undo a change IS attributing to it;
+ *   - change_attributed → change_point_adopted (envelope_adopted, and the owner builds both
+ *     `change_point` and `comparator_window`) XOR a templated change_point_follow_up_wave;
+ *   - adoption fields on a row that is not change_attributed → violation (one meaning per column).
+ *
+ * `ownerText(owner)` returns the comment-stripped source, or null for an owner outside this repo.
+ */
+export const ROLLBACK_LEVER_RE = /\b[Rr]ollback(?: lever)?\s*:/;
+const TEMPLATED_WAVE_RE = /^[A-Z][A-Z0-9]*(?:-[A-Za-z0-9_]+)+-W\{NEXT\}$/;
+
+export function changePointViolations(rows, ownerText) {
+  const violations = [];
+  const unreachable = [];
+  const levers = [];
+  for (const r of rows) {
+    const id = r.alert_id;
+    const attributed = r.change_attributed === true;
+    const adopted = r.change_point_adopted === true;
+    const wave = r.change_point_follow_up_wave;
+    const text = ownerText(r.owner);
+    if (text === null) unreachable.push(id);
+    const lever = text !== null && ROLLBACK_LEVER_RE.test(text);
+    if (lever) levers.push(id);
+    if (lever && !attributed) {
+      violations.push({ id, why: 'its owner\'s alert body carries a rollback lever, so the alert is about a change — declare change_attributed: true' });
+    }
+    if (!attributed && (adopted || wave)) {
+      violations.push({ id, why: 'change_point_adopted / change_point_follow_up_wave on a row that is not change_attributed' });
+      continue;
+    }
+    if (!attributed) continue;
+    if (adopted && wave) violations.push({ id, why: 'change_point_adopted is true but it still names a change_point_follow_up_wave' });
+    if (!adopted && !wave) violations.push({ id, why: 'change_attributed but neither change_point_adopted nor a change_point_follow_up_wave' });
+    if (wave && !TEMPLATED_WAVE_RE.test(wave)) violations.push({ id, why: `change_point_follow_up_wave '${wave}' is not in template form <ID>-W{NEXT}` });
+    if (adopted) {
+      if (r.envelope_adopted !== true) violations.push({ id, why: 'change_point_adopted requires envelope_adopted — the change point rides a DETECTOR_ENVELOPE' });
+      if (text === null) violations.push({ id, why: 'change_point_adopted cannot be verified: the owner is outside this repo' });
+      else if (!/["']change_point["']/.test(text) || !/["']comparator_window["']/.test(text)) {
+        violations.push({ id, why: 'change_point_adopted but the owner builds no change_point + comparator_window envelope' });
+      }
+    }
+  }
+  return { violations, unreachable, levers };
+}
+
+/** The owner's comment-stripped source, or null when the owner is not a file in this repo. */
+export function ownerTextReader(repo) {
+  return (owner) => {
+    if (typeof owner !== 'string' || !owner || owner.includes(':')) return null;
+    const p = join(repo, owner.split(/[ (]/)[0]);
+    if (!existsSync(p)) return null;
+    try { return stripComments(readFileSync(p, 'utf8')); } catch { return null; }
+  };
+}
+
 export function findUnregistered(raisedByFile, registered) {
   const out = [];
   for (const [file, ids] of raisedByFile) {
@@ -257,7 +323,17 @@ function run() {
   const envBad = envelopeViolations(rows);
   for (const m of missing) console.log(`  ✗ ${m.id} raised in ${m.file} but ABSENT from the registry`);
   for (const v of envBad) console.log(`  ✗ ${v.id}: ${v.why}`);
-  if (missing.length || envBad.length || deltaBad) {
+
+  // ── CHANGE POINT (OPS-STEPUP-ACTIVATION-W2) — its own verdict, like the source delta. ──────
+  const cp = changePointViolations(rows, ownerTextReader(REPO));
+  const attributed = rows.filter((r) => r.change_attributed === true);
+  console.log(`  change_attributed: ${attributed.length} (change_point_adopted ${attributed.filter((r) => r.change_point_adopted === true).length}, `
+    + `follow-up ${attributed.filter((r) => r.change_point_follow_up_wave).length}); rollback lever detected in ${cp.levers.length} owner(s): ${cp.levers.join(', ') || 'none'}`);
+  console.log(`  not reachable by lever detection (owner is not a file in this repo): ${cp.unreachable.length}${cp.unreachable.length ? ` — ${cp.unreachable.join(', ')}` : ''}`);
+  for (const v of cp.violations) console.log(`  ✗ ${v.id}: ${v.why}`);
+  const cpBad = cp.violations.length > 0;
+  console.log(`ALERT_CHANGE_POINT_VERDICT=${cpBad ? 'FAIL' : 'PASS'}`);
+  if (missing.length || envBad.length || deltaBad || cpBad) {
     console.log('  add each to ops/monitoring/alert-registry.json with owner, hosts, adopted, follow_up_wave,');
     console.log('  and either envelope_adopted:true or an envelope_follow_up_wave naming the migrating wave');
     console.log('ALERT_REGISTRY_VERDICT=FAIL');
@@ -323,6 +399,37 @@ function selfTest() {
   ck('a MISSING envelope_adopted is treated as not-adopted, never as adopted',
     envelopeViolations([{ alert_id: 'A_B' }]).length, 1);
 
+  // ── OPS-STEPUP-ACTIVATION-W2 — change-attributed rows declare their change point. ─────────
+  const src = {
+    'lever.py': stripComments('BODY = "Rollback lever: FLAG=off through a recreate"'),
+    'comment.sh': stripComments('# Rollback: bash revert.sh\necho ok'),
+    'adopted.py': stripComments('env = {"change_point": cp, "comparator_window": cw}'),
+    'half.py': stripComments('env = {"change_point": cp}'),
+    'plain.py': 'print(1)',
+  };
+  const txt = (o) => (Object.prototype.hasOwnProperty.call(src, o) ? src[o] : null);
+  const cpv = (rows) => changePointViolations(rows, txt).violations.length;
+  ck('a rollback lever on a row not declared change_attributed is a violation', cpv([{ alert_id: 'L', owner: 'lever.py' }]), 1);
+  ck('a lever in a COMMENT is not a lever', cpv([{ alert_id: 'C', owner: 'comment.sh' }]), 0);
+  ck('change_attributed with neither adoption nor a follow-up wave is a violation',
+    cpv([{ alert_id: 'A', owner: 'plain.py', change_attributed: true }]), 1);
+  ck('change_attributed + a templated follow-up wave is fine',
+    cpv([{ alert_id: 'A', owner: 'lever.py', change_attributed: true, change_point_follow_up_wave: 'OPS-CHANGEPOINT-ADOPT-A-W{NEXT}' }]), 0);
+  ck('a literal follow-up wave number is a violation',
+    cpv([{ alert_id: 'A', owner: 'plain.py', change_attributed: true, change_point_follow_up_wave: 'OPS-X-W3' }]), 1);
+  ck('change_point_adopted with the envelope and both keys in the owner is fine',
+    cpv([{ alert_id: 'A', owner: 'adopted.py', change_attributed: true, change_point_adopted: true, envelope_adopted: true }]), 0);
+  ck('change_point_adopted without envelope_adopted is a violation',
+    cpv([{ alert_id: 'A', owner: 'adopted.py', change_attributed: true, change_point_adopted: true }]), 1);
+  ck('change_point_adopted whose owner builds no comparator_window is a violation',
+    cpv([{ alert_id: 'A', owner: 'half.py', change_attributed: true, change_point_adopted: true, envelope_adopted: true }]), 1);
+  ck('change_point_adopted on an owner outside this repo cannot be verified — a violation',
+    cpv([{ alert_id: 'A', owner: 'other-repo:x.py', change_attributed: true, change_point_adopted: true, envelope_adopted: true }]), 1);
+  ck('adoption fields on a row that is not change_attributed are a violation',
+    cpv([{ alert_id: 'A', owner: 'plain.py', change_point_adopted: true }]), 1);
+  ck('an owner outside this repo is REPORTED as unreachable, never silently clean',
+    changePointViolations([{ alert_id: 'X', owner: 'algovault-editorial:lib/x.mjs' }], txt).unreachable.join(','), 'X');
+
   // The real registry must be present, non-empty and cover the live tree — a self-test that
   // passes against fixtures while the real corpus is broken is the vacuity this repo keeps
   // retiring, so assert the ARTIFACT too, not just the functions.
@@ -336,6 +443,12 @@ function selfTest() {
     ck('every unadopted row names a follow-up wave', rows.filter((r) => !r.adopted).every((r) => typeof r.follow_up_wave === 'string'), true);
     ck('announce_resolution defaults to false', rows.filter((r) => r.announce_resolution === true).length < rows.length, true);
     ck('a templated follow-up wave, never a literal W<n>', rows.filter((r) => r.follow_up_wave && /-W\d+$/.test(r.follow_up_wave)).length, 0);
+    // The real registry against the real owners — the artifact, not just the function (W2).
+    const realCp = changePointViolations(rows, ownerTextReader(REPO));
+    ck('the real registry has no change-point violation', realCp.violations.map((v) => v.id).join(','), '');
+    ck('STEPUP_ACTIVATION_DROP is change_point_adopted against its real owner',
+      rows.some((r) => r.alert_id === 'STEPUP_ACTIVATION_DROP' && r.change_point_adopted === true), true);
+    ck('lever detection reaches the real tree (not vacuous)', realCp.levers.length > 0, true);
   }
   ck('the not-a-caller exclusion list stays at exactly 2', NOT_A_CALLER.size, 2);
   ck('the wrapper itself is excluded (it delivers, never raises)', NOT_A_CALLER.has('ops/monitoring/send_telegram.sh'), true);
