@@ -2307,7 +2307,7 @@
       ],
       "criticality": "medium",
       "install_state": "installed",
-      "sha256": "866836efee73348b4e5ec181f44461262002d0935ac9891a2f9dd934c4d76368",
+      "sha256": "c97cc81355af2cf294f07edd5521975a66618c9a3aff0f064e83ce04f836859a",
       "alert_ids": [],
       "exempt_consumers": null,
       "owner_wave": "OPS-ALERT-RECOVERY-NOTICE-W1",
@@ -3115,12 +3115,13 @@
       "schedule": "49 19 * * *",
       "invoked_by": "crontab:root",
       "install_state": "installed",
-      "sha256": "e0dbc71004ae4bf1b05503b454115bec8fbf7c1595fb09b5d141832a181c0d12",
+      "sha256": "53925f5a2decd083ea6b7507e62331f113838eb6b04edf7cbaece7cb5df4338b",
       "alert_ids": [
-        "funding_accrual_stale"
+        "funding_accrual_stale",
+        "funding_accrual_scope_gap"
       ],
       "owner_wave": "OPS-BDIR-V3-PANEL-READINESS-W1",
-      "notes": "CH1 funding-accrual freshness canary. Watches the PRODUCER table funding_rates_hist (writer: backfill-funding-episodes.js raw --since-checkpoint, run by the nightly carry labeler 02:23 AND the AOE hourly top-up :07) per declared funding venue: age arm (newest print <= 2 intervals), coverage arm (>= 80% of the live OI top-60 printed within 14 d), share arm (>= 90% of covered printed within 2 intervals); ASTER age-arm only, declared. One FUNDING_ACCRUAL_VERDICT= token per run, 0/1/3 (3 = the token-law default for a NEW gate). Decision imported from the sibling funding_accrual_predicate.py (guarded import: a partial install is INDETERMINATE that says so). Appends one JSON line per run via canary_result_log (off-host readout through monitoring-results-sync.sh). Cron 49 19: inside the 18:00-02:59 deploy-free band (a deploy recreates the postgres container it reads) and after the :07 top-up has settled. PROVEN ABLE TO FAIL before install: 11 deliberate mutations, all caught by --self-test (40 assertions); the one that first survived — the coverage arm flipped to PASS on oi_top=0, masked at venue level by the share arm — is why the self-test asserts per ARM. Driven end-to-end through the shipped main() by tests/unit/funding-accrual-canary.test.ts (stubbed psql/TG). Reads as aoe_readonly (SELECT on funding_rates_hist + oi_snapshots measured 2026-09-26).",
+      "notes": "CH1 funding-accrual freshness canary; two alert families since OPS-FUNDING-ACCRUAL-W1 CH1. Watches the PRODUCER table funding_rates_hist (writer: backfill-funding-episodes.js raw --since-checkpoint, run by the nightly carry labeler 02:23 AND the AOE hourly top-up :07) per declared funding venue. STALL family -> funding_accrual_stale: age arm (newest print <= 2 intervals) + share arm (>= 90% of the live OI-top symbols the writer's OWN admission rule owes printed within 2 intervals). SCOPE family -> funding_accrual_scope_gap: scope arm (>= 80% of the live OI top-60 due or printed within 14 d). ASTER age-arm only and BINANCE due-by-rank, both declared. Each family pages or clears on its own; INDETERMINATE anywhere in a family neither pages nor clears it. One FUNDING_ACCRUAL_VERDICT= token per run (the worst arm), 0/1/3 (3 = the token-law default for a NEW gate). Decision imported from the sibling funding_accrual_predicate.py (guarded import: a missing predicate, or one older than the canary, is INDETERMINATE that says so \u2014 install the predicate row FIRST). Appends one JSON line per run via canary_result_log (off-host readout through monitoring-results-sync.sh). Cron 49 19: inside the 18:00-02:59 deploy-free band (a deploy recreates the postgres container it reads) and after the :07 top-up has settled. PROVEN ABLE TO FAIL: before the first install, 11 deliberate mutations caught by --self-test; for OPS-FUNDING-ACCRUAL-W1, 9 more caught by --self-test (58 assertions) and 3 by the vitest parity pins \u2014 restoring the pre-W1 share denominator re-fires the 2026-11-29 KUCOIN page. Driven end-to-end through the shipped main() by tests/unit/funding-accrual-canary.test.ts (stubbed psql/TG). Reads as aoe_readonly (SELECT on funding_rates_hist + oi_snapshots measured 2026-09-26).",
       "first_install": {
         "at": "20260926T115033Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
@@ -3143,9 +3144,9 @@
       "criticality": "load-bearing",
       "repo_resident": true,
       "install_state": "installed",
-      "sha256": "958cc7e32540ea6b1f60c0660f944e3bec9711ad94d79efb4d44d43ea19b99c2",
+      "sha256": "1d9a260e5a61282ed0f64b313828a18db29e082a7178f1b0f904b41f59bd8c84",
       "owner_wave": "OPS-BDIR-V3-PANEL-READINESS-W1",
-      "notes": "SHARED PRIMITIVE (consumer-registry law): the one derivation of 'is this venue's funding accruing'. Canonical home here; consumers = funding-accrual-freshness.py on signal-1 (this installation) and, from CH3 of the owning wave, a sha-pinned vendored copy in the AOE repo run on aoe-1 by the BDIR panel-readiness job to derive its fr= field. Every installation is listed in installed_at; the row's sha256 is the ONE canonical hash. Stdlib only, no I/O: callers run the SQL it builds. No schedule: it is imported, never invoked by cron, so DARK does not apply; its liveness is the canary's.",
+      "notes": "SHARED PRIMITIVE (consumer-registry law): the one derivation of 'is this venue's funding accruing'. Canonical home here; consumers = funding-accrual-freshness.py on signal-1 (this installation) and, from CH3 of the owning wave, a sha-pinned vendored copy in the AOE repo run on aoe-1 by the BDIR panel-readiness job to derive its fr= field. Every installation is listed in installed_at; the row's sha256 is the ONE canonical hash. Stdlib only, no I/O: callers run the SQL it builds. No schedule: it is imported, never invoked by cron, so DARK does not apply; its liveness is the canary's. OPS-FUNDING-ACCRUAL-W1 CH1: rows carry 7 fields (due count, stale_due and scope_gap NAMES) and three arms in two families (stall = age + share, scope = scope); the share arm counts only the symbols the WRITER's own admission rule owes, its floor/rank cut/liquidity field/volume-admitted venues parity-pinned to backfill-funding-episodes.ts by tests/unit/funding-accrual-canary.test.ts. The aoe-1 copy is re-vendored at the same sha (AOE monitoring/aoe-host/funding_accrual_predicate.py + .sha256, CANONICAL in tests/unit/test_vendored_bdir_ready_parity.py); readiness.py reads only build_sql/parse_rows/evaluate_all, so its fr= is now the worst of age/share/scope.",
       "first_install": {
         "at": "20260926T115024Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
