@@ -181,6 +181,10 @@
       "reason": "LANDING-MCP-CLIENTS-CLAIMS-W1 CH2. Rule R9 (every README cell carries one of its row's evidence claims) is a CI contract: CI-FACING BY DESIGN, the same class as the claim-evidence exports exempted by OPS-CLIENT-CLAIM-EVIDENCE-W1: its consumer is tests/unit/claim-evidence.test.ts (two-way) and scripts/gates/cmc-ch2-gate.sh through dist/. Zero src/ consumers is the INTENDED end state — the README table is generated at build time, never at runtime. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run."
     },
     {
+      "symbol": "tutorialClaimProblems",
+      "reason": "LANDING-MCP-CLIENTS-CLAIMS-W2. Rule R15 (every evidence claim of a row with a tutorial is also in that tutorial's reader-visible text) is a CI contract: CI-FACING BY DESIGN, the same class as R8/R9 above: its consumer is tests/unit/claim-evidence.test.ts (two-way: the real tutorials clean, each broken fixture red). Zero src/ consumers is the INTENDED end state — tutorials are rendered at build time, never at runtime. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run."
+    },
+    {
       "symbol": "README_MCP_CLIENT_ORDER",
       "reason": "LANDING-MCP-CLIENTS-CLAIMS-W1 CH2. The README 'MCP clients' row order is CI-FACING BY DESIGN, the same class as the claim-evidence exports exempted by OPS-CLIENT-CLAIM-EVIDENCE-W1: its consumers are scripts/build_readme_mcp_clients.mjs (through dist/) and tests/unit/readme-mcp-clients.test.ts. Zero src/ consumers is the INTENDED end state — the README table is generated at build time, never at runtime. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run."
     },

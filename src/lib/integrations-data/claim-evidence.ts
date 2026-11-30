@@ -94,7 +94,7 @@ export function anchorTokenProblem(token: string): string | null {
 
 export interface EvidenceProblem {
   slug: string;
-  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R8' | 'R9' | 'R14';
+  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R8' | 'R9' | 'R14' | 'R15';
   detail: string;
 }
 
@@ -254,6 +254,72 @@ export function verifiedTwinProblems(
     if (m[2] !== row.verifiedAt) out.push(`${where}: says ${m[2]}, the SoT row says verifiedAt ${row.verifiedAt}`);
     if (!line.includes(row.source)) out.push(`${where}: does not cite the SoT row's source ${row.source}`);
   });
+  return out;
+}
+
+/**
+ * R15 exemptions, keyed `<slug>::<claim>`: an anchor whose claim belongs to copy the tutorial does
+ * not carry, with the measured reason. Same discipline as SOURCE_EVIDENCE_EXEMPT — an exemption
+ * that has stopped being needed is itself a problem, so this list can only shrink honestly.
+ */
+export const TUTORIAL_CLAIM_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
+  'cline::Streamable HTTP':
+    'binds the README cell and the IDE-extension picker sentence (R9); the tutorial documents the JSON config path, whose "type": "streamableHttp" is bound by its own anchor',
+});
+
+/** The key TUTORIAL_CLAIM_EXEMPT uses for one anchor. */
+export const tutorialExemptKey = (slug: string, claim: string): string => `${slug}::${claim}`;
+
+/**
+ * R15. A row's dedicated tutorial (docs/integrations/mcp-clients/<slug>.md, rendered to
+ * /integrations/<slug>) is a SECOND producer of the same claims. R2 binds the row and its README
+ * cells only, so when the canary contradicted a claim, the row could be corrected with every gate
+ * green while the tutorial kept publishing the false one (LANDING-MCP-CLIENTS-CLAIMS-W2: ZCode's
+ * "New MCP Server" lived in both). Every evidence claim of a row that has a tutorial must
+ * therefore be a verbatim substring of the tutorial's reader-visible text too, so changing an
+ * anchor cannot land without the tutorial following it.
+ *
+ * `tutorials` maps slug -> reader text (scripts/lib/tutorial-markdown.mjs `tutorialReaderText`),
+ * built by the caller from EVERY tutorial file. The corpus is constructed there, so its vacuity
+ * is judged here: a row declaring a dedicated page with no tutorial, and a tutorial with no row,
+ * are both problems — never a silently smaller check.
+ */
+export function tutorialClaimProblems(
+  entries: readonly EvidencedEntry[],
+  tutorials: ReadonlyMap<string, string>,
+  exempt: Readonly<Record<string, string>> = TUTORIAL_CLAIM_EXEMPT,
+): EvidenceProblem[] {
+  const out: EvidenceProblem[] = [];
+  const known = new Set<string>();
+  const slugs = new Set(entries.map((e) => e.slug));
+  for (const e of entries) {
+    for (const a of e.evidence ?? []) known.add(tutorialExemptKey(e.slug, a.claim));
+    const raw = tutorials.get(e.slug);
+    if (raw === undefined) {
+      if (e.hasDedicatedPage) {
+        out.push({ slug: e.slug, rule: 'R15', detail: 'row declares a dedicated page but no tutorial was read for it' });
+      }
+      continue;
+    }
+    const text = collapseWhitespace(raw);
+    (e.evidence ?? []).forEach((a, i) => {
+      const key = tutorialExemptKey(e.slug, a.claim);
+      const present = typeof a.claim === 'string' && a.claim.trim() !== '' && text.includes(a.claim);
+      const reason = exempt[key];
+      if (!present && !(typeof reason === 'string' && reason.trim())) {
+        out.push({ slug: e.slug, rule: 'R15', detail: `evidence[${i}] claim "${a.claim}" is not in the tutorial's reader-visible text` });
+      }
+      if (present && reason !== undefined) {
+        out.push({ slug: e.slug, rule: 'R15', detail: `TUTORIAL_CLAIM_EXEMPT entry "${key}" is stale: the tutorial carries the claim now — delete the exemption` });
+      }
+    });
+  }
+  for (const slug of tutorials.keys()) {
+    if (!slugs.has(slug)) out.push({ slug, rule: 'R15', detail: 'a tutorial exists with no mcp-clients row of that slug' });
+  }
+  for (const key of Object.keys(exempt)) {
+    if (!known.has(key)) out.push({ slug: key.split('::')[0], rule: 'R15', detail: `TUTORIAL_CLAIM_EXEMPT names no existing anchor: "${key}"` });
+  }
   return out;
 }
 

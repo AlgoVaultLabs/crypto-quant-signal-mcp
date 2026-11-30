@@ -23,6 +23,8 @@
  *   R9  every row with README cells carries an evidence claim that sits in its `readme.cell`
  *   R13 the surface footer equals the derivation from the rows — never a hand-typed list again
  *   R14 every absolute off-site href in a row's HTML is one of that row's evidence sources
+ *   R15 every evidence claim of a row with a tutorial is also in that tutorial's reader-visible
+ *       text — the second producer of the same claims (LANDING-MCP-CLIENTS-CLAIMS-W2)
  *
  * Every rule is asserted TWO-WAY: once over the real SoT (must be clean) and once over a
  * synthetic broken fixture (must fire). A rule proven only on the clean side is a rule nobody
@@ -40,6 +42,7 @@ import {
   CLAIM_EVIDENCE_SCHEMA_VERSION,
   COVERED_CLAIM_MODULES,
   SOURCE_EVIDENCE_EXEMPT,
+  TUTORIAL_CLAIM_EXEMPT,
   EXPECT_STOPLIST,
   MIN_ANCHOR_TOKEN_LENGTH,
   UNCOVERED_CLAIM_MODULES,
@@ -54,11 +57,15 @@ import {
   readmeEvidenceProblems,
   serializeClaimEvidenceDoc,
   sourceEvidenceProblems,
+  tutorialClaimProblems,
+  tutorialExemptKey,
   verifiedTwinProblems,
 } from '../../src/lib/integrations-data/claim-evidence.js';
 // The ONE derivation of reader-visible row text. Imported, never re-implemented: a second copy
 // here would be a second thing that can disagree with what the copy gate sees.
 import { renderedRowText } from '../../scripts/check-mcp-client-copy.mjs';
+// The ONE tutorial markdown configuration — the renderer's own instance, never a second MarkdownIt.
+import { tutorialReaderText } from '../../scripts/lib/tutorial-markdown.mjs';
 
 const REPO = join(__dirname, '..', '..');
 const DATA_DIR = join(REPO, 'src', 'lib', 'integrations-data');
@@ -268,6 +275,65 @@ describe('R6 — hand-typed "verified … against" twins agree with the SoT row'
     expect(verifiedTwinProblems('fixture', good.replace('2026-09-01', '2026-04-30'), row).length).toBe(1);
     expect(verifiedTwinProblems('fixture', good.replace('vendor.example/docs', 'other.example'), row).length).toBe(1);
     expect(verifiedTwinProblems('fixture', good, undefined).length).toBe(1);
+  });
+});
+
+describe('R15 — a row\'s tutorial carries the row\'s evidence claims', () => {
+  // The corpus is CONSTRUCTED here, from every tutorial file, so its vacuity is asserted here.
+  const TUTORIALS = new Map<string, string>(
+    readdirSync(TUTORIAL_DIR)
+      .filter((n) => n.endsWith('.md'))
+      .map((f) => [basename(f, '.md'), tutorialReaderText(readFileSync(join(TUTORIAL_DIR, f), 'utf8'))] as [string, string]),
+  );
+  const r15 = (entries: EvidencedEntry[], tutorials: ReadonlyMap<string, string>, exempt?: Record<string, string>) =>
+    tutorialClaimProblems(entries, tutorials, exempt).map((p) => p.detail);
+
+  it('reads every tutorial, and every dedicated-page row has one', () => {
+    const dedicated = ENTRIES.filter((e) => e.hasDedicatedPage).map((e) => e.slug).sort();
+    expect(dedicated.length).toBeGreaterThanOrEqual(1);
+    expect([...TUTORIALS.keys()].sort()).toEqual(dedicated);
+    for (const [slug, text] of TUTORIALS) expect(text.length, slug).toBeGreaterThan(200);
+  });
+
+  it('the real SoT is clean: every claim is in its tutorial or carries a reasoned exemption', () => {
+    const problems = tutorialClaimProblems(ENTRIES, TUTORIALS);
+    expect(problems, problems.map((p) => `${p.rule} ${p.slug}: ${p.detail}`).join('\n')).toEqual([]);
+    for (const [k, why] of Object.entries(TUTORIAL_CLAIM_EXEMPT)) expect(why.trim(), k).not.toBe('');
+  });
+
+  it('reads the tutorial as rendered: emphasis, entities and code spans do not hide a claim', () => {
+    const text = tutorialReaderText('Open **Settings** &rarr; *MCP Servers*, then click **New** and choose `HTTP`.');
+    // Tags become spaces — the same rule as the row text and the canary — so a claim never
+    // straddles an emphasis boundary next to punctuation.
+    expect(text).toContain('Settings → MCP Servers');
+    expect(text).toContain('then click New and choose HTTP');
+    expect(text).not.toMatch(/[*`]|&rarr;/);
+  });
+
+  const row = fixtureRow({ slug: 'fixture', hasDedicatedPage: true });
+  const ok = new Map([['fixture', 'Run fixture add --flag in a shell.']]);
+
+  it('passes a tutorial that carries the claim', () => {
+    expect(r15([row], ok, {})).toEqual([]);
+  });
+
+  it('fires when the anchor moved and the tutorial did not (the ZCode shape)', () => {
+    const stale = new Map([['fixture', 'Run fixture add --other in a shell.']]);
+    expect(r15([row], stale, {})).toHaveLength(1);
+  });
+
+  it('fires on a dedicated-page row with no tutorial, and on a tutorial with no row', () => {
+    expect(r15([row], new Map(), {})).toHaveLength(1);
+    expect(r15([row], new Map([...ok, ['orphan', 'text']]), {})).toHaveLength(1);
+  });
+
+  it('honours a reasoned exemption, and fires when it goes stale or names nothing', () => {
+    const key = tutorialExemptKey('fixture', 'fixture add --flag');
+    const without = new Map([['fixture', 'no claim here']]);
+    expect(r15([row], without, { [key]: 'row-only copy' })).toEqual([]);
+    expect(r15([row], without, { [key]: '  ' })).toHaveLength(1);
+    expect(r15([row], ok, { [key]: 'row-only copy' })).toHaveLength(1);
+    expect(r15([row], ok, { 'fixture::gone': 'x' })).toHaveLength(1);
   });
 });
 

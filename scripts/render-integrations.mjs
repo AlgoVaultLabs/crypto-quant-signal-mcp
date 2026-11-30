@@ -25,7 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
-import MarkdownIt from 'markdown-it';
+import { tutorialMarkdown } from './lib/tutorial-markdown.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -203,7 +203,8 @@ function sourceModifiedDate(slug) {
 
 // html: true required so source MDs can include <span data-tr-field="..."> for
 // the live track-record proxy (see WEBSITE-REFRESH-W1 C1).
-const md = new MarkdownIt({ html: true, linkify: true, typographer: true });
+// The ONE tutorial markdown configuration, shared with rule R15's reader-text derivation.
+const md = tutorialMarkdown;
 
 function escapeHtml(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
