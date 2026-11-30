@@ -30,7 +30,8 @@
  *
  * Checks:
  *   1. FAIL — a retired vendor UI path in any rendered surface (Claude Desktop's Settings →
- *      Integrations, then Settings → Connectors; the live path is Customize → Connectors).
+ *      Integrations, then Settings → Connectors; the live path is Customize → Connectors.
+ *      ZCode's "New MCP Server" button; the live label is New).
  *   2. FAIL — a byo-model row whose copy calls itself an MCP client.
  *   9. FAIL — an unquoted URL carrying a glob character on a shell command line (C-SHELL-GLOB).
  *  10. FAIL — landing/index.html's #quickstart client grid differs from MCP_CLIENTS (C-LANDING-GRID-PARITY).
@@ -89,6 +90,15 @@ const RETIRED_PATHS = [
     label: 'Settings → Connectors (Claude Desktop; moved to Customize → Connectors)',
     replacement: 'Customize → Connectors → + → Add custom connector',
     re: /Settings(?:\s*<\/?(?:em|strong|b|i)>)*\s*(?:→|&rarr;|&#8594;|&#x2192;)\s*(?:<\/?(?:em|strong|b|i)>\s*)*Connectors/gi,
+  },
+  {
+    // LANDING-MCP-CLIENTS-CLAIMS-W2: ZCode renamed its MCP Servers list button from "New MCP Server"
+    // to "+ New" (zcode.z.ai/en/docs/mcp-services, contradicted 2026-11-30). Case-SENSITIVE: the form
+    // it opens is titled "New MCP server", which a page may still name. Measured 2026-11-30: no other
+    // client's copy in this repo carries the capitalised phrase.
+    label: 'New MCP Server (ZCode; the button is now New)',
+    replacement: 'Settings → MCP Servers → New → HTTP',
+    re: /New MCP Server/g,
   },
 ];
 
@@ -735,7 +745,12 @@ function selfTest() {
     '/fx/stale-conn-em.html': '<p>Open Claude Desktop &rarr; <em>Settings</em> &rarr; <em>Connectors</em> &rarr; <em>Add custom connector</em></p>',
     '/fx/stale-conn-hex.html': '<p>Settings &#x2192; Connectors</p>',
     // Another client's real "Settings → MCP Servers" path must stay legal.
-    '/fx/other-settings.html': '<p>Settings &rarr; MCP Servers &rarr; <em>New MCP Server</em></p>',
+    '/fx/other-settings.html': '<p>Settings &rarr; MCP Servers &rarr; <em>New</em></p>',
+    // LANDING-MCP-CLIENTS-CLAIMS-W2 — ZCode's retired button, in the <em> and markdown forms we shipped;
+    // the form's own lowercase title stays legal.
+    '/fx/stale-zcode-em.html': '<p>Settings &rarr; MCP Servers &rarr; <em>New MCP Server</em></p>',
+    '/fx/stale-zcode-md.md': 'Open **Settings** → **MCP Servers**, then click **New MCP Server** at the top right.',
+    '/fx/zcode-form-title.md': 'The New MCP server form opens with Form and JSON tabs.',
   };
   const readFixture = (p) => {
     if (!(p in fixtures)) throw new Error(`fixture missing: ${p}`);
@@ -750,12 +765,13 @@ function selfTest() {
   // CHECK 1, must-fire
   for (const f of ['/fx/stale-entity.html', '/fx/stale-arrow.md', '/fx/stale-numeric.html',
                    '/fx/stale-conn-entity.html', '/fx/stale-conn-arrow.md', '/fx/stale-conn-em.html',
-                   '/fx/stale-conn-hex.html']) {
+                   '/fx/stale-conn-hex.html', '/fx/stale-zcode-em.html', '/fx/stale-zcode-md.md']) {
     mustFire++;
     if (checkRetiredPaths([f], readFixture).length !== 1) fails.push(`check1 must fire on ${f}`);
   }
   // CHECK 1, must-NOT-fire (incl. the comment/blockquote carve-outs)
-  for (const f of ['/fx/clean.html', '/fx/comment-only.html', '/fx/blockquote-only.md', '/fx/other-settings.html']) {
+  for (const f of ['/fx/clean.html', '/fx/comment-only.html', '/fx/blockquote-only.md', '/fx/other-settings.html',
+                   '/fx/zcode-form-title.md']) {
     mustNotFire++;
     if (checkRetiredPaths([f], readFixture).length !== 0) fails.push(`check1 must NOT fire on ${f}`);
   }

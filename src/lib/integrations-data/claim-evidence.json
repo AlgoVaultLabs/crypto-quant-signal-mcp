@@ -216,14 +216,29 @@
     {
       "slug": "glm-zcode",
       "kind": "native",
-      "verifiedAt": "2026-08-05",
+      "verifiedAt": "2026-11-30",
       "source": "https://zcode.z.ai/en/docs/mcp-services",
       "evidence": [
         {
-          "claim": "New MCP Server",
+          "claim": "click New and choose HTTP",
           "source": "https://zcode.z.ai/en/docs/mcp-services",
           "expect": [
-            "New MCP Server",
+            "Click New"
+          ]
+        },
+        {
+          "claim": "Headers (optional)",
+          "source": "https://zcode.z.ai/en/docs/mcp-services",
+          "expect": [
+            "Headers (optional)",
+            "Entered as JSON"
+          ]
+        },
+        {
+          "claim": "the JSON tab and paste it into Full configuration",
+          "source": "https://zcode.z.ai/en/docs/mcp-services",
+          "expect": [
+            "JSON tab",
             "Full configuration"
           ]
         }

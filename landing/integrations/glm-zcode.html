@@ -11,7 +11,7 @@
 <meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with ZCode (GLM)&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://algovault.com/integrations/glm-zcode">
-<meta name="last-updated" content="2026-10-12">
+<meta name="last-updated" content="2026-11-30">
 <!-- BEGIN: AlgoVault canonical design loader -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,7 +26,7 @@
   "headline": "AlgoVault × ZCode (GLM) - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/glm-zcode",
   "datePublished": "2026-08-05T00:00:00+00:00",
-  "dateModified": "2026-08-09T15:00:00+00:00",
+  "dateModified": "2026-10-12T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -285,32 +285,33 @@ tailwind.config = {
     <div style="position:relative;z-index:1">
       <div class="placeholder-cap" style="margin-bottom:14px">· glm-zcode integration</div>
       <p class="quotable-fact" style="background: rgba(16,185,129,0.05); border-left: 3px solid #10b981; padding: 12px 16px; margin: 0 0 24px; border-radius: 0 4px 4px 0; color: #6ee7b7; font-size: 0.95em;" itemscope itemtype="https://schema.org/Claim">
-        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.6%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,027,879</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
+        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.4%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,570,758</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
       </p>
       <article>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to ZCode (GLM)</h1>
 <p>Add AlgoVault to <a href="http://Z.ai">Z.ai</a>’s GLM harness in four clicks. No file editing required.</p>
 <blockquote>
-<p><em>Config verified 2026-08-05 against <a href="https://zcode.z.ai/en/docs/mcp-services">https://zcode.z.ai/en/docs/mcp-services</a>.</em></p>
+<p><em>Config verified 2026-11-30 against <a href="https://zcode.z.ai/en/docs/mcp-services">https://zcode.z.ai/en/docs/mcp-services</a>.</em></p>
 </blockquote></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Setup</h2>
-<p>Open <strong>Settings</strong> → <strong>MCP Servers</strong>, then click <strong>New MCP Server</strong> at the top right.</p>
+<p>Open <strong>Settings</strong> → <strong>MCP Servers</strong>, then click <strong>New</strong> and choose <strong>HTTP</strong> as the type.</p>
 <ol>
-<li>Set the type to <strong>HTTP</strong>.</li>
 <li>Paste the service URL:</li>
 </ol>
 <pre><code>https://api.algovault.com/mcp?src=docs
 </code></pre>
-<ol start="3">
-<li>Expand <strong>Headers (optional)</strong> and add the tracking header:</li>
+<ol start="2">
+<li>Expand <strong>Headers (optional)</strong> and enter the tracking header as JSON:</li>
 </ol>
-<pre><code>X-AlgoVault-Track-Token: int-glm-zcode
+<pre><code class="language-json">{
+  &quot;X-AlgoVault-Track-Token&quot;: &quot;int-glm-zcode&quot;
+}
 </code></pre>
-<ol start="4">
-<li>On paid tier, add one more header: <code>Authorization: Bearer av_live_…</code>. Without a key you get 20 calls a month; a free key gives 200.</li>
+<ol start="3">
+<li>On paid tier, add one more key to the same object: <code>&quot;Authorization&quot;: &quot;Bearer av_live_…&quot;</code>. Without a key you get 20 calls a month; a free key gives 200.</li>
 </ol>
 <h3>Paste a config block instead</h3>
-<p>Switch to <strong>Full configuration</strong> and paste it directly. ZCode accepts both shapes:</p>
+<p>Switch to the <strong>JSON</strong> tab and paste it into <strong>Full configuration</strong>. ZCode accepts both shapes:</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
     &quot;algovault&quot;: {

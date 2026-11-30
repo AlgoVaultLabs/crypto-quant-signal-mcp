@@ -440,27 +440,40 @@ bearer_token_env_var = "AV_API_KEY"
       displayName: 'ZCode (GLM)',
       surfaceType: 'mcp-client',
       setupSummary:
-        'Settings &rarr; MCP Servers &rarr; <em>New MCP Server</em> &rarr; <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code>, then paste the URL',
+        'Settings &rarr; MCP Servers &rarr; <em>New</em> &rarr; <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code>, then paste the URL',
       whatYouGet:
         'Z.ai’s GLM harness. AlgoVault verdicts alongside the GLM model family.',
-      walkthroughHtml: `      <p>Open <em>Settings</em> &rarr; <em>MCP Servers</em>, then click <em>New MCP Server</em> at the top right. Choose <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code> as the type and enter:</p>
+      walkthroughHtml: `      <p>Open <em>Settings</em> &rarr; <em>MCP Servers</em>, then click <em>New</em> and choose <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code> as the type. Enter:</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">https://api.algovault.com/mcp?src=docs</code></pre>
       </div>
-      <p>For paid tier, expand <em>Headers (optional)</em> and add <code class="text-xs bg-navy-800 px-1 rounded">Authorization: Bearer av_live_&hellip;</code>. Free tier needs no header.</p>
-      <p>ZCode also accepts a pasted config block under <em>Full configuration</em>, in either the <code class="text-xs">{"mcpServers": {&hellip;}}</code> or the bare <code class="text-xs">{"server-name": {&hellip;}}</code> shape.</p>
+      <p>For paid tier, expand <em>Headers (optional)</em> and enter <code class="text-xs bg-navy-800 px-1 rounded">{"Authorization": "Bearer av_live_&hellip;"}</code>. Free tier needs no header.</p>
+      <p>ZCode also accepts a pasted config block: switch to the <em>JSON</em> tab and paste it into <em>Full configuration</em>, in either the <code class="text-xs">{"mcpServers": {&hellip;}}</code> or the bare <code class="text-xs">{"server-name": {&hellip;}}</code> shape.</p>
       <p><strong>Verify:</strong> ask ZCode <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
       fullTutorialUrl: '/integrations/glm-zcode',
       hasDedicatedPage: true,
       kind: 'native',
       source: 'https://zcode.z.ai/en/docs/mcp-services',
-      verifiedAt: '2026-08-05',
+      verifiedAt: '2026-11-30',
       sourceLabel: 'ZCode MCP docs',
       evidence: [
+        // LANDING-MCP-CLIENTS-CLAIMS-W2: ZCode renamed the list button "New MCP Server" to "New"
+        // (contradicted 2026-11-30). The claim is NOT a prefix of the retired text, so a tutorial
+        // still carrying "click New MCP Server" cannot satisfy R15 by accident.
         {
-          claim: 'New MCP Server',
+          claim: 'click New and choose HTTP',
           source: 'https://zcode.z.ai/en/docs/mcp-services',
-          expect: ['New MCP Server', 'Full configuration'],
+          expect: ['Click New'],
+        },
+        {
+          claim: 'Headers (optional)',
+          source: 'https://zcode.z.ai/en/docs/mcp-services',
+          expect: ['Headers (optional)', 'Entered as JSON'],
+        },
+        {
+          claim: 'the JSON tab and paste it into Full configuration',
+          source: 'https://zcode.z.ai/en/docs/mcp-services',
+          expect: ['JSON tab', 'Full configuration'],
         },
       ],
     },

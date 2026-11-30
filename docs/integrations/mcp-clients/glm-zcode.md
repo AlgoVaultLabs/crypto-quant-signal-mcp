@@ -2,30 +2,31 @@
 
 Add AlgoVault to Z.ai's GLM harness in four clicks. No file editing required.
 
-> *Config verified 2026-08-05 against <https://zcode.z.ai/en/docs/mcp-services>.*
+> *Config verified 2026-11-30 against <https://zcode.z.ai/en/docs/mcp-services>.*
 
 ## Setup
 
-Open **Settings** → **MCP Servers**, then click **New MCP Server** at the top right.
+Open **Settings** → **MCP Servers**, then click **New** and choose **HTTP** as the type.
 
-1. Set the type to **HTTP**.
-2. Paste the service URL:
+1. Paste the service URL:
 
 ```
 https://api.algovault.com/mcp?src=docs
 ```
 
-3. Expand **Headers (optional)** and add the tracking header:
+2. Expand **Headers (optional)** and enter the tracking header as JSON:
 
-```
-X-AlgoVault-Track-Token: int-glm-zcode
+```json
+{
+  "X-AlgoVault-Track-Token": "int-glm-zcode"
+}
 ```
 
-4. On paid tier, add one more header: `Authorization: Bearer av_live_…`. Without a key you get 20 calls a month; a free key gives 200.
+3. On paid tier, add one more key to the same object: `"Authorization": "Bearer av_live_…"`. Without a key you get 20 calls a month; a free key gives 200.
 
 ### Paste a config block instead
 
-Switch to **Full configuration** and paste it directly. ZCode accepts both shapes:
+Switch to the **JSON** tab and paste it into **Full configuration**. ZCode accepts both shapes:
 
 ```json
 {

@@ -358,7 +358,7 @@ tailwind.config = {
         </tr>
         <tr class="border-b border-white/10">
           <td class="text-white text-sm px-4 py-3 font-medium">ZCode (GLM)</td>
-          <td class="text-gray-300 text-sm px-4 py-3">Settings &rarr; MCP Servers &rarr; <em>New MCP Server</em> &rarr; <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code>, then paste the URL</td>
+          <td class="text-gray-300 text-sm px-4 py-3">Settings &rarr; MCP Servers &rarr; <em>New</em> &rarr; <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code>, then paste the URL</td>
           <td class="text-gray-400 text-sm px-4 py-3">Z.ai’s GLM harness. AlgoVault verdicts alongside the GLM model family.</td>
         </tr>
         <tr class="border-b border-white/10">
@@ -531,12 +531,12 @@ bearer_token_env_var = "AV_API_KEY"
   <details class="bg-navy-700 border border-line rounded-xl mb-3">
     <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">ZCode (GLM) &mdash; setup walkthrough</summary>
     <div class="px-5 pb-5 pt-2 text-sm text-gray-300 space-y-3">
-      <p>Open <em>Settings</em> &rarr; <em>MCP Servers</em>, then click <em>New MCP Server</em> at the top right. Choose <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code> as the type and enter:</p>
+      <p>Open <em>Settings</em> &rarr; <em>MCP Servers</em>, then click <em>New</em> and choose <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code> as the type. Enter:</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">https://api.algovault.com/mcp?src=docs</code></pre>
       </div>
-      <p>For paid tier, expand <em>Headers (optional)</em> and add <code class="text-xs bg-navy-800 px-1 rounded">Authorization: Bearer av_live_&hellip;</code>. Free tier needs no header.</p>
-      <p>ZCode also accepts a pasted config block under <em>Full configuration</em>, in either the <code class="text-xs">{"mcpServers": {&hellip;}}</code> or the bare <code class="text-xs">{"server-name": {&hellip;}}</code> shape.</p>
+      <p>For paid tier, expand <em>Headers (optional)</em> and enter <code class="text-xs bg-navy-800 px-1 rounded">{"Authorization": "Bearer av_live_&hellip;"}</code>. Free tier needs no header.</p>
+      <p>ZCode also accepts a pasted config block: switch to the <em>JSON</em> tab and paste it into <em>Full configuration</em>, in either the <code class="text-xs">{"mcpServers": {&hellip;}}</code> or the bare <code class="text-xs">{"server-name": {&hellip;}}</code> shape.</p>
       <p><strong>Verify:</strong> ask ZCode <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>
     </div>
   </details>
