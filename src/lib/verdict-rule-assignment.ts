@@ -46,11 +46,16 @@ export type VerdictRuleAssignment = {
  *   on window 2 (2026-10-20 → 2026-11-03) recommended SWITCH_TO (F,F) over the incumbent (M,M) for
  *   both: Holm-rejected, not vetoed. Approved by Mr.1 2026-11-09. Window 3's look (2026-11-30T12:43Z)
  *   is the first that can switch them back.
+ *
+ *   15m (F,F) — SIGNAL-VERDICT-RULE-SWITCH-15M-W1. The gate's look of 2026-11-30T12:43Z on window 3
+ *   (2026-11-10 → 2026-11-24) recommended SWITCH_TO (F,F) over the incumbent (M,M): Holm-rejected,
+ *   not vetoed. Approved by Mr.1 2026-11-30. Window 4's look (2026-12-21T12:43Z) is the first that
+ *   can switch it back.
  */
 export const VERDICT_RULE_ASSIGNMENT: VerdictRuleAssignment = {
   '3m': { TRENDING_UP: 'F', TRENDING_DOWN: 'F' },
   '5m': { TRENDING_UP: 'M', TRENDING_DOWN: 'M' },
-  '15m': { TRENDING_UP: 'M', TRENDING_DOWN: 'M' },
+  '15m': { TRENDING_UP: 'F', TRENDING_DOWN: 'F' },
   '30m': { TRENDING_UP: 'F', TRENDING_DOWN: 'F' },
   '1h': { TRENDING_UP: 'F', TRENDING_DOWN: 'F' },
   '2h': { TRENDING_UP: 'M', TRENDING_DOWN: 'M' },

@@ -79,7 +79,7 @@ const REPO_ROOT = join(__dirname, '..', '..');
  * the committed pin and the decisive / non-decisive / stamp cases. A later switch or switch-back is an
  * edit to `VERDICT_RULE_ASSIGNMENT` plus one row here.
  */
-const COMMITTED_F_TIMEFRAMES = ['3m', '30m', '1h'] as const;
+const COMMITTED_F_TIMEFRAMES = ['3m', '15m', '30m', '1h'] as const;
 
 /** Every cell set to one variant — a scratch assignment for the tests, never the committed one. */
 function uniform(v: RuleVariant): VerdictRuleAssignment {
