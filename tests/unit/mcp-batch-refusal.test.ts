@@ -17,8 +17,11 @@
  *
  * AC 1.4: run against a33cafb3 (the pre-fix handler + license) these cases are RED — the classifier
  * module does not exist there, the route has no refusal, and `resolveLicense` without a tool grants
- * x402 to any verified proof. The real-process proof of the same ACs, BASE vs HEAD, is the V1 loopback
- * harness recorded in the vault evidence file.
+ * x402 to any verified proof. The real-process proof is one loopback harness run twice, both records
+ * in the vault: BASE in audits/SECURITY-AUDIT-MONTHLY-W3/verdicts/V1.md (a33cafb3: an array took the
+ * unbound grant), HEAD in audits/OPS-AUDIT-REMEDIATION-HIGH-W3/evidence.md § "CH1 — V1 loopback at
+ * 528e2a71" (an array of 2 priced calls + a valid proof → HTTP 400 / -32600; 0 verify, 0 claim,
+ * 0 settle).
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
