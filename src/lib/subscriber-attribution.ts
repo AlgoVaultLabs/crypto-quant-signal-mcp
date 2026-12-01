@@ -21,6 +21,8 @@ import { PLANS, planMonthlyRateUsd, planPrepayMonthlyRateUsd, PREPAY_ANNUAL_MONT
 // Type-only: the pure resolver module is a LEAF (no I/O, no imports of its own), so this
 // cannot introduce a cycle. PAY-UNIONPAY-ATTRIBUTION-W1.
 import type { PaymentMethodAttribution } from './payment-method-attribution.js';
+// SEC-07 (OPS-AUDIT-REMEDIATION-HIGH-W3): the ONE escaper, injected into the admin page script.
+import { ESCAPE_HTML_CLIENT_SRC } from './html-escape.js';
 import {
   CHECKOUT_IMPLIED_STATUS, classifyStoredStatus, decideStatusWrite, STORED_STATUS_CLASS,
 } from './subscriber-status.js';
@@ -1344,15 +1346,17 @@ export function renderSubscribersAdminHtml(): string {
     "(function(){",
     "var KN='av_admin_key';",
     "function $(id){return document.getElementById(id);}",
-    "function esc(s){if(s==null)return '';return String(s).replace(/[&<>\"]/g,function(c){return ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'})[c];});}",
+    // The shared escaper (src/lib/html-escape.ts), never a local copy; it maps null to '' as the
+    // retired `esc` here did.
+    ESCAPE_HTML_CLIENT_SRC,
     "function gk(){try{return sessionStorage.getItem(KN)||'';}catch(e){return '';}}",
     "function sk(k){try{sessionStorage.setItem(KN,k);}catch(e){}}",
     "function ck(){try{sessionStorage.removeItem(KN);}catch(e){}}",
     "function showAuth(msg){$('auth').style.display='block';$('tbl').hidden=true;$('cards').innerHTML='';$('refresh').hidden=true;$('logout').hidden=true;$('err').textContent=msg||'';}",
     "function dur(s){if(s==null)return '-';s=Number(s);if(s<60)return s+'s';if(s<3600)return Math.round(s/60)+'m';return Math.round(s/3600)+'h';}",
-    "function money(a,c){if(a==null)return '-';return '$'+Number(a).toFixed(2)+(c&&c!=='usd'?(' '+String(c).toUpperCase()):'');}",
+    "function money(a,c){if(a==null)return '-';return '$'+Number(a).toFixed(2)+(c&&c!=='usd'?(' '+escapeHtml(String(c).toUpperCase())):'');}",
     "function coldCell(v){if(v===true)return '<span class=cold>cold</span>';if(v===false)return '<span class=warm>warm</span>';return '<span class=muted>?</span>';}",
-    "function kv(o){var out='';for(var k in o){out+=esc(k)+' '+o[k]+'  ';}return out||'-';}",
+    "function kv(o){var out='';for(var k in o){out+=k+' '+o[k]+'  ';}return out||'-';}",
     "function render(d){",
     "  var a=d.aggregates||{};",
     "  $('cards').innerHTML=",
@@ -1363,20 +1367,20 @@ export function renderSubscribersAdminHtml(): string {
     "  var tb=$('tbl').querySelector('tbody');tb.innerHTML='';",
     "  (d.subscribers||[]).forEach(function(s){",
     "    var tr=document.createElement('tr');",
-    "    tr.innerHTML='<td>'+esc(s.name)+'</td><td>'+esc(s.email)+'</td><td>'+esc(s.channel)+'</td>'+",
-    "      '<td>'+esc(s.country)+'</td><td>'+esc(s.tier)+'</td><td>'+esc(s.status)+'</td>'+",
+    "    tr.innerHTML='<td>'+escapeHtml(s.name)+'</td><td>'+escapeHtml(s.email)+'</td><td>'+escapeHtml(s.channel)+'</td>'+",
+    "      '<td>'+escapeHtml(s.country)+'</td><td>'+escapeHtml(s.tier)+'</td><td>'+escapeHtml(s.status)+'</td>'+",
     "      '<td>'+money(s.amount_usd,s.currency)+'</td><td>'+dur(s.latency_seconds)+'</td>'+",
-    "      '<td>'+coldCell(s.cold_subscribe)+'</td><td class=muted>'+esc(s.converted_at)+'</td>';",
+    "      '<td>'+coldCell(s.cold_subscribe)+'</td><td class=muted>'+escapeHtml(s.converted_at)+'</td>';",
     "    tb.appendChild(tr);",
     "  });",
     "  $('auth').style.display='none';$('tbl').hidden=false;$('refresh').hidden=false;$('logout').hidden=false;",
     "}",
-    "function card(n,l,b){return '<div class=card><div class=n>'+esc(n)+'</div><div class=l>'+esc(l)+'</div><div class=b>'+esc(b)+'</div></div>';}",
+    "function card(n,l,b){return '<div class=card><div class=n>'+escapeHtml(n)+'</div><div class=l>'+escapeHtml(l)+'</div><div class=b>'+escapeHtml(b)+'</div></div>';}",
     "function load(){",
     "  var key=gk();if(!key){showAuth();return;}",
     "  fetch('/api/admin/subscribers',{headers:{'Authorization':'Bearer '+key},cache:'no-store'})",
     "   .then(function(r){if(r.status===401){ck();showAuth('Invalid or missing key.');throw new Error('401');}return r.json();})",
-    "   .then(render).catch(function(e){if(String(e.message)!=='401')showAuth('Load failed: '+esc(e.message));});",
+    "   .then(render).catch(function(e){if(String(e.message)!=='401')showAuth('Load failed: '+e.message);});",
     "}",
     "$('load').addEventListener('click',function(){var k=$('key').value.trim();if(!k){$('err').textContent='Enter a key.';return;}sk(k);$('key').value='';load();});",
     "$('refresh').addEventListener('click',load);",

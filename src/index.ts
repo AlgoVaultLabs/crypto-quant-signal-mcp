@@ -15,6 +15,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 // OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity — every coin/asset param below is `.regex(COIN_RE)`.
 import { COIN_RE } from './lib/coin-identity.js';
+import { escapeHtml, ESCAPE_HTML_CLIENT_SRC } from './lib/html-escape.js';
 import type { ExchangeId, LicenseInfo } from './types.js';
 // AUTH-THREE-STATE-W1 CH2: the credential gate for /mcp. `decideRefusal` is the pure decision;
 // `credentialOutcomeOf` is the single projection every consumer reads.
@@ -4566,13 +4567,14 @@ export function getDashboardHtml(): string {
   <div class="refresh">Auto-refreshes every 30s &middot; <span id="updated"></span></div>
 </div>
 <script>
+${ESCAPE_HTML_CLIENT_SRC}
 function renderRows(id, obj, max) {
   const el = document.getElementById(id);
   const entries = Object.entries(obj);
   if (!entries.length) { el.innerHTML = '<tr><td colspan="3" style="color:#8b949e">No data yet</td></tr>'; return; }
   const m = max || Math.max(...entries.map(e => Number(e[1])));
   el.innerHTML = entries.map(([k, v]) =>
-    '<tr><td>' + k + '</td><td>' + v + '</td><td style="width:50%"><div class="bar" style="width:' + Math.round(Number(v)/m*100) + '%"></div></td></tr>'
+    '<tr><td>' + escapeHtml(k) + '</td><td>' + escapeHtml(v) + '</td><td style="width:50%"><div class="bar" style="width:' + Math.round(Number(v)/m*100) + '%"></div></td></tr>'
   ).join('');
 }
 function renderAssets(data) {
@@ -4580,7 +4582,7 @@ function renderAssets(data) {
   if (!data.length) { el.innerHTML = '<tr><td colspan="3" style="color:#8b949e">No data yet</td></tr>'; return; }
   const max = data[0]?.calls || 1;
   el.innerHTML = data.map(d =>
-    '<tr><td>' + d.asset + '</td><td>' + d.calls + '</td><td style="width:50%"><div class="bar" style="width:' + Math.round(d.calls/max*100) + '%"></div></td></tr>'
+    '<tr><td>' + escapeHtml(d.asset) + '</td><td>' + escapeHtml(d.calls) + '</td><td style="width:50%"><div class="bar" style="width:' + Math.round(d.calls/max*100) + '%"></div></td></tr>'
   ).join('');
 }
 // Canonical 20 Skill slugs — table renders all 20 even with zero invocations.
@@ -4592,11 +4594,10 @@ const SKILL_SLUGS = ['quick-btc-check','portfolio-scanner','regime-aware-trading
 // price-asc with x402 last (pay-per-call sits outside the subscription ladder).
 // Kept in sync with LicenseTier enum in src/types.ts.
 const LICENSE_TIERS = ['free','starter','pro','enterprise','x402'];
-function escSlug(s) { return String(s).replace(/[<>&]/g,''); }
 function fmtTs(s) {
   if (!s) return '<span style="color:#6e7681">never</span>';
   const t = new Date(s);
-  return isNaN(t.getTime()) ? s : t.toISOString().slice(0,16).replace('T',' ') + 'Z';
+  return isNaN(t.getTime()) ? escapeHtml(s) : t.toISOString().slice(0,16).replace('T',' ') + 'Z';
 }
 async function loadSkills() {
   try {
@@ -4607,10 +4608,10 @@ async function loadSkills() {
     const rows = SKILL_SLUGS.map(slug => {
       const x = bySlug.get(slug) || { calls_24h:0, calls_7d:0, calls_all_time:0, last_seen:null };
       return '<tr>'
-        + '<td><a style="color:#58a6ff;text-decoration:none" href="https://github.com/AlgoVaultLabs/algovault-skills/blob/main/skills/'+escSlug(slug)+'/SKILL.md"><code>'+escSlug(slug)+'</code></a></td>'
-        + '<td style="text-align:right;color:#3fb950;font-variant-numeric:tabular-nums">'+x.calls_24h+'</td>'
-        + '<td style="text-align:right;color:#bc8cff;font-variant-numeric:tabular-nums">'+x.calls_7d+'</td>'
-        + '<td style="text-align:right;color:#58a6ff;font-variant-numeric:tabular-nums">'+x.calls_all_time+'</td>'
+        + '<td><a style="color:#58a6ff;text-decoration:none" href="https://github.com/AlgoVaultLabs/algovault-skills/blob/main/skills/'+encodeURIComponent(slug)+'/SKILL.md"><code>'+escapeHtml(slug)+'</code></a></td>'
+        + '<td style="text-align:right;color:#3fb950;font-variant-numeric:tabular-nums">'+escapeHtml(x.calls_24h)+'</td>'
+        + '<td style="text-align:right;color:#bc8cff;font-variant-numeric:tabular-nums">'+escapeHtml(x.calls_7d)+'</td>'
+        + '<td style="text-align:right;color:#58a6ff;font-variant-numeric:tabular-nums">'+escapeHtml(x.calls_all_time)+'</td>'
         + '<td style="color:#8b949e">'+fmtTs(x.last_seen)+'</td>'
         + '</tr>';
     }).join('');
@@ -4619,7 +4620,7 @@ async function loadSkills() {
       d.totalInvocations + ' total invocations across ' + d.totalSlugs + '/20 active slugs';
   } catch (e) {
     document.getElementById('skills-rows').innerHTML =
-      '<tr><td colspan="5" style="color:#f85149">Failed to load skills analytics: ' + e.message + '</td></tr>';
+      '<tr><td colspan="5" style="color:#f85149">Failed to load skills analytics: ' + escapeHtml(e.message) + '</td></tr>';
   }
 }
 // PAY-RAIL-DASHBOARD-W1: renders ONLY what the API returns.
@@ -4633,36 +4634,19 @@ async function loadRails() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
     const rows = (d.rails || []).map(function (x) {
-      // A network renders its CAIP-2 id ALWAYS, with the human label alongside. The id is the
-      // authoritative value; the label is a convenience that may be missing for a new network.
-      const nets = (x.networks || []).length
-        ? x.networks.map(function (n) {
-          // isTestnet === null means NOT ESTABLISHED — never silently shown as mainnet.
-          const tag = n.isTestnet === true
-            ? '<span style="color:#d29922">testnet</span>'
-            : n.isTestnet === false
-              ? '<span style="color:#3fb950">mainnet</span>'
-              : '<span style="color:#8b949e">unverified</span>';
-          const label = escSlug(n.label) === escSlug(n.caip2) ? '' : escSlug(n.label) + ' ';
-          return label + '<code>' + escSlug(n.caip2) + '</code> ' + tag;
-        }).join('<br>')
-        : '<span style="color:#6e7681">n/a</span>';
-      const status = x.status === 'live'
-        ? '<span style="color:#3fb950">live</span>'
-        : '<span style="color:#8b949e">dark</span>' + (x.darkReason ? '<br><span style="color:#6e7681;font-size:11px">' + escSlug(x.darkReason) + '</span>' : '');
       return '<tr>'
-        + '<td>' + escSlug(x.rail) + '</td>'
-        + '<td>' + (x.scheme ? '<code>' + escSlug(x.scheme) + '</code>' : '<span style="color:#6e7681">&mdash;</span>') + '</td>'
-        + '<td>' + (x.facilitator ? escSlug(x.facilitator) : '<span style="color:#6e7681">&mdash;</span>') + '</td>'
-        + '<td>' + nets + '</td>'
-        + '<td>' + status + '</td>'
-        + '<td style="color:#6e7681;font-size:11px"><code>' + escSlug(x.source) + '</code></td>'
+        + '<td>' + escapeHtml(x.rail) + '</td>'
+        + '<td>' + (x.scheme ? '<code>' + escapeHtml(x.scheme) + '</code>' : '<span style="color:#6e7681">&mdash;</span>') + '</td>'
+        + '<td>' + (x.facilitator ? escapeHtml(x.facilitator) : '<span style="color:#6e7681">&mdash;</span>') + '</td>'
+        + '<td>' + railNetsHtml(x.networks) + '</td>'
+        + '<td>' + railStatusHtml(x) + '</td>'
+        + '<td style="color:#6e7681;font-size:11px"><code>' + escapeHtml(x.source) + '</code></td>'
         + '</tr>';
     }).join('');
     document.getElementById('rails-rows').innerHTML = rows
       || '<tr><td colspan="6" style="color:#8b949e">No rails resolved</td></tr>';
     document.getElementById('rails-summary').textContent =
-      (d.rails || []).length + ' rail rows &middot; topology probed ' + escSlug(d.topology_probed_at || '?');
+      (d.rails || []).length + ' rail rows &middot; topology probed ' + (d.topology_probed_at || '?');
 
     // ── Observed methods ──────────────────────────────────────────────────────────────
     // 🛑 The wording is load-bearing: these are brands that have TRANSACTED. The Payment
@@ -4674,7 +4658,7 @@ async function loadRails() {
       // Never zeros. A confident zero from an instrument that could not read its subject is
       // indistinguishable from a healthy reading.
       obs.innerHTML = '<span style="color:#d29922">&#9888; metrics unavailable &mdash; topology shown, volumes NOT read.</span> '
-        + '<span style="color:#6e7681">' + escSlug((d.metrics && d.metrics.reason) || 'unknown reason') + '</span>';
+        + '<span style="color:#6e7681">' + escapeHtml((d.metrics && d.metrics.reason) || 'unknown reason') + '</span>';
       document.getElementById('rails-calibration').innerHTML =
         '<span style="color:#d29922">calibration state unavailable (metrics not read)</span>';
       return;
@@ -4682,13 +4666,8 @@ async function loadRails() {
     const stripe = (d.rails || []).filter(function (x) { return x.observed; })[0];
     if (stripe && stripe.observed) {
       const o = stripe.observed;
-      const fmt = function (arr) {
-        return arr.length
-          ? arr.map(function (b) { return (b.name === null ? '(none recorded)' : escSlug(b.name)) + ' n=' + b.n; }).join(' &middot; ')
-          : 'no observed volume';
-      };
-      obs.innerHTML = '<b>Observed</b> (' + escSlug(o.window) + '): brands &mdash; ' + fmt(o.brands)
-        + ' &middot; method types &mdash; ' + fmt(o.methodTypes)
+      obs.innerHTML = '<b>Observed</b> (' + escapeHtml(o.window) + '): brands &mdash; ' + observedListHtml(o.brands)
+        + ' &middot; method types &mdash; ' + observedListHtml(o.methodTypes)
         + '<br><span style="color:#6e7681">Reflects OBSERVED transactions only. A brand absent here has no observed volume; it is NOT a statement that the brand is unconfigured.</span>';
     } else {
       obs.innerHTML = '<span style="color:#8b949e">no observed payment data yet</span>';
@@ -4698,16 +4677,41 @@ async function loadRails() {
     const c = d.calibration;
     const cal = document.getElementById('rails-calibration');
     if (!c) { cal.innerHTML = '<span style="color:#8b949e">calibration state unavailable</span>'; return; }
-    cal.innerHTML = '<b>Decline-rate calibration</b> (' + escSlug(c.window) + '): '
-      + '<b>' + c.n + ' / ' + c.threshold + '</b> observed payments &middot; state '
+    cal.innerHTML = '<b>Decline-rate calibration</b> (' + escapeHtml(c.window) + '): '
+      + '<b>' + escapeHtml(c.n) + ' / ' + escapeHtml(c.threshold) + '</b> observed payments &middot; state '
       + (c.state === 'ACTIVE' ? '<span style="color:#3fb950">ACTIVE</span>' : '<span style="color:#d29922">INERT</span>')
-      + ' &middot; ' + c.nToThreshold + ' to threshold'
-      + '<br><span style="color:#6e7681">Threshold source: ' + escSlug(c.thresholdSource) + '. ' + escSlug(c.canaryAttribution) + '</span>';
+      + ' &middot; ' + escapeHtml(c.nToThreshold) + ' to threshold'
+      + '<br><span style="color:#6e7681">Threshold source: ' + escapeHtml(c.thresholdSource) + '. ' + escapeHtml(c.canaryAttribution) + '</span>';
   } catch (e) {
     document.getElementById('rails-rows').innerHTML =
-      '<tr><td colspan="6" style="color:#f85149">Failed to load payment rails: ' + e.message + '</td></tr>';
+      '<tr><td colspan="6" style="color:#f85149">Failed to load payment rails: ' + escapeHtml(e.message) + '</td></tr>';
     document.getElementById('rails-summary').textContent = 'unavailable';
   }
+}
+// SEC-07 (OPS-AUDIT-REMEDIATION-HIGH-W3): the rails panel's three markup formatters. Each one escapes
+// every value it places and returns markup; scripts/check-landing-escaping.mjs trusts them BY NAME, in
+// this file only. They sit inside the loadRails..load span, so the AC7 no-literal guard covers them too.
+function railNetsHtml(networks) {
+  // A network renders its CAIP-2 id ALWAYS, with the human label alongside. The id is the
+  // authoritative value; the label is a convenience that may be missing for a new network.
+  // isTestnet === null means NOT ESTABLISHED — never silently shown as mainnet.
+  if (!networks || !networks.length) return '<span style="color:#6e7681">n/a</span>';
+  return networks.map(function (n) {
+    return (n.label === n.caip2 ? '' : escapeHtml(n.label) + ' ') + '<code>' + escapeHtml(n.caip2) + '</code> '
+      + (n.isTestnet === true ? '<span style="color:#d29922">testnet</span>'
+        : n.isTestnet === false ? '<span style="color:#3fb950">mainnet</span>'
+        : '<span style="color:#8b949e">unverified</span>');
+  }).join('<br>');
+}
+function railStatusHtml(x) {
+  if (x.status === 'live') return '<span style="color:#3fb950">live</span>';
+  return '<span style="color:#8b949e">dark</span>'
+    + (x.darkReason ? '<br><span style="color:#6e7681;font-size:11px">' + escapeHtml(x.darkReason) + '</span>' : '');
+}
+function observedListHtml(arr) {
+  return arr.length
+    ? arr.map(function (b) { return (b.name === null ? '(none recorded)' : escapeHtml(b.name)) + ' n=' + escapeHtml(b.n); }).join(' &middot; ')
+    : 'no observed volume';
 }
 async function load() {
   try {
@@ -4735,17 +4739,12 @@ async function load() {
       latencyEl.innerHTML = '<tr><td colspan="6" style="color:#8b949e">No data yet</td></tr>';
     } else {
       latencyEl.innerHTML = stats.map(function (s) {
-        var dim = s.insufficient_data ? ' style="color:#6e7681"' : '';
-        var p50 = s.insufficient_data ? '<span style="color:#6e7681">— <small>(n&lt;5)</small></span>' : (s.p50_ms + 'ms');
-        var p95 = s.insufficient_data ? '<span style="color:#6e7681">—</span>' : (s.p95_ms + 'ms');
-        var minMs = s.min_ms == null ? '—' : (s.min_ms + 'ms');
-        var maxMs = s.max_ms == null ? '—' : (s.max_ms + 'ms');
-        return '<tr' + dim + '><td>' + s.tool_name + '</td>'
-             + '<td style="text-align:right;font-variant-numeric:tabular-nums">' + s.n + '</td>'
-             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#3fb950">' + p50 + '</td>'
-             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#facc15">' + p95 + '</td>'
-             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#8b949e">' + minMs + '</td>'
-             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#8b949e">' + maxMs + '</td>'
+        return '<tr' + (s.insufficient_data ? ' style="color:#6e7681"' : '') + '><td>' + escapeHtml(s.tool_name) + '</td>'
+             + '<td style="text-align:right;font-variant-numeric:tabular-nums">' + escapeHtml(s.n) + '</td>'
+             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#3fb950">' + (s.insufficient_data ? '<span style="color:#6e7681">— <small>(n&lt;5)</small></span>' : escapeHtml(s.p50_ms) + 'ms') + '</td>'
+             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#facc15">' + (s.insufficient_data ? '<span style="color:#6e7681">—</span>' : escapeHtml(s.p95_ms) + 'ms') + '</td>'
+             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#8b949e">' + (s.min_ms == null ? '—' : escapeHtml(s.min_ms) + 'ms') + '</td>'
+             + '<td style="text-align:right;font-variant-numeric:tabular-nums;color:#8b949e">' + (s.max_ms == null ? '—' : escapeHtml(s.max_ms) + 'ms') + '</td>'
              + '</tr>';
       }).join('');
     }
@@ -4976,7 +4975,7 @@ ${renderSiteNav()}
          colour from the VENUE_BRAND_COLORS SoT (src/lib/venue-brand-colors.ts).
          The client-side re-render below (search "VENUE_BRAND_COLORS") projects
          from the SAME map, injected once — single derivation across both surfaces. -->
-    <span id="analyzing-chips">${EXCHANGES.map(e => '<span style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600;color:' + venueBrandColor(e.id) + '">' + e.label + '</span>').join('')}</span>
+    <span id="analyzing-chips">${EXCHANGES.map(e => '<span style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600;color:' + escapeHtml(venueBrandColor(e.id)) + '">' + escapeHtml(e.label) + '</span>').join('')}</span>
   </div>
   <!-- Cross-Venue Intelligence Callout -->
   <div style="background:rgba(88,166,255,0.06);border:1px solid rgba(88,166,255,0.15);border-radius:10px;padding:12px 18px;margin-bottom:16px;font-size:13px;color:#c9d1d9">
@@ -5168,6 +5167,7 @@ ${renderSiteNav()}
 var PERF_URL = '${perfEndpoint}';
 var CB_URL = '${cbEndpoint}';
 var MERKLE_URL = '/api/merkle-batches';
+${ESCAPE_HTML_CLIENT_SRC}
 var TF_ORDER = ['1m','3m','5m','15m','30m','1h','2h','4h','8h','12h','1d'];
 var TIER_COLORS = {1:'#58a6ff',2:'#3fb950',3:'#bc8cff',4:'#d29922'};
 var TIER_NAMES = {1:'Blue Chip',2:'Major Alts',3:'TradFi',4:'Meme & Micro'};
@@ -5181,8 +5181,8 @@ function wrClass(v) { return v != null ? (v >= 0.5 ? 'green' : v >= 0.3 ? 'gold'
 function pfeClass(v) { return v != null ? (v >= 0.6 ? 'green' : v >= 0.45 ? 'gold' : 'red') : 'muted'; }
 function pfClass(v) { return v != null ? (v >= 1.5 ? 'green' : v >= 1.0 ? 'gold' : 'red') : 'muted'; }
 function evClass(v) { return v != null ? (v > 0 ? 'green' : 'red') : 'muted'; }
-function badge(sig) { return '<span class="badge badge-' + sig.toLowerCase() + '">' + sig + '</span>'; }
-function tierBadge(t) { return '<span class="tier-badge" style="background:' + (TIER_COLORS[t]||'#8b949e') + '20;color:' + (TIER_COLORS[t]||'#8b949e') + '">T' + t + '</span>'; }
+function badge(sig) { return '<span class="badge badge-' + escapeHtml(sig.toLowerCase()) + '">' + escapeHtml(sig) + '</span>'; }
+function tierBadge(t) { return '<span class="tier-badge" style="background:' + escapeHtml(TIER_COLORS[t]||'#8b949e') + '20;color:' + escapeHtml(TIER_COLORS[t]||'#8b949e') + '">T' + escapeHtml(t) + '</span>'; }
 function timeAgo(ts) { var s=Math.floor(Date.now()/1000-ts); if(s<60) return s+'s ago'; if(s<3600) return Math.floor(s/60)+'m ago'; if(s<86400) return Math.floor(s/3600)+'h ago'; return Math.floor(s/86400)+'d ago'; }
 
 function tierMatch(tier) {
@@ -5309,7 +5309,7 @@ function lbRows() {
   } else if (LB_DIM === 'tier') {
     var bt = d.byTier || {};
     ['tier1','tier2','tier3','tier4'].forEach(function(k){ var t = bt[k]; if (!t) return;
-      rows.push({ label: (t.label || ('Tier ' + t.tier)) + ' &middot; ' + (t.name || ''), wr: t.pfeWinRate, n: t.count || 0, color: t.color }); });
+      rows.push({ label: (t.label || ('Tier ' + t.tier)) + ' \u00b7 ' + (t.name || ''), wr: t.pfeWinRate, n: t.count || 0, color: t.color }); });
   } else if (LB_DIM === 'timeframe') {
     var btf = d.byTimeframe || {};
     // Q-P1-8: TF set = byTimeframe minus HIDE_TFS (single-source; equals the set
@@ -5343,20 +5343,19 @@ function renderLeaderboard() {
   var total = all.length;
   var shown = lbSorted(all.filter(function(r){ return (r.n || 0) >= LB_MIN_N; })); // Q-P1-4: real filter
   if (!shown.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty">No segments at n &ge; ' + LB_MIN_N + '. Lower the min-sample filter.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">No segments at n &ge; ' + Number(LB_MIN_N) + '. Lower the min-sample filter.</td></tr>';
   } else {
     tbody.innerHTML = shown.map(function(r, i){
-      var wrTxt = r.wr != null ? (r.wr * 100).toFixed(1) + '%' : '—';
-      var wrW = r.wr != null ? (r.wr * 100).toFixed(1) : 0;
       var small = (r.n || 0) < LB_SMALL_N;
-      var dot = r.color ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + r.color + ';margin-right:8px;vertical-align:middle"></span>' : '';
-      var tierB = r.tier ? '<span class="tier-badge" style="background:' + (TIER_COLORS[r.tier] || '#8b949e') + '20;color:' + (TIER_COLORS[r.tier] || '#8b949e') + '">T' + r.tier + '</span> ' : '';
-      var tag = small ? ' <span class="lb-small-sample">small sample</span>' : '';
       return '<tr' + (small ? ' style="opacity:0.6"' : '') + '>'
         + '<td class="lb-rank">' + (i + 1) + '</td>'
-        + '<td style="text-align:left">' + dot + tierB + '<strong>' + r.label + '</strong>' + tag + '</td>'
-        + '<td style="text-align:left"><div style="display:flex;align-items:center;gap:10px"><div class="tf-bar-track" style="flex:1;max-width:170px"><div class="tf-bar-fill" style="width:' + wrW + '%"></div></div><span style="min-width:54px;font-weight:600;color:var(--fg)">' + wrTxt + '</span></div></td>'
-        + '<td style="text-align:right;font-variant-numeric:tabular-nums">' + (r.n || 0).toLocaleString() + '</td>'
+        + '<td style="text-align:left">'
+        + (r.color ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + escapeHtml(r.color) + ';margin-right:8px;vertical-align:middle"></span>' : '')
+        + (r.tier ? tierBadge(r.tier) + ' ' : '')
+        + '<strong>' + escapeHtml(r.label) + '</strong>'
+        + (small ? ' <span class="lb-small-sample">small sample</span>' : '') + '</td>'
+        + '<td style="text-align:left"><div style="display:flex;align-items:center;gap:10px"><div class="tf-bar-track" style="flex:1;max-width:170px"><div class="tf-bar-fill" style="width:' + (r.wr != null ? Number(r.wr * 100).toFixed(1) : 0) + '%"></div></div><span style="min-width:54px;font-weight:600;color:var(--fg)">' + (r.wr != null ? Number(r.wr * 100).toFixed(1) + '%' : '—') + '</span></div></td>'
+        + '<td style="text-align:right;font-variant-numeric:tabular-nums">' + Number(r.n || 0).toLocaleString() + '</td>'
         + '</tr>';
     }).join('');
   }
@@ -5439,8 +5438,8 @@ function renderAll() {
     var recent = getFilteredRecent().slice(0,20);
     if (recent.length) {
       // DESIGN-W11-FF3 (2026-05-14): Call + Confidence <td> cells REMOVED per Mr.1 Data Integrity directive. 6-col row: ID / Time / Tier / Asset / Timeframe / Exchange.
-      recentEl.innerHTML = recent.map(function(s){return '<tr><td><a href="/verify?signalId='+s.id+'" class="id-link">#'+s.id+'</a></td><td class="muted">'+timeAgo(s.created_at)+'</td><td>'+tierBadge(s.tier)+'</td><td><strong>'+s.coin+'</strong></td><td class="num">'+s.timeframe+'</td><td class="muted">'+(s.exchange||'HL')+'</td></tr>';}).join('');
-    } else { recentEl.innerHTML='<tr><td colspan="6" class="empty">No trade calls'+(activeTfFilter!=='all'?' for '+activeTfFilter:'')+' yet.</td></tr>'; }
+      recentEl.innerHTML = recent.map(function(s){return '<tr><td><a href="/verify?signalId='+encodeURIComponent(s.id)+'" class="id-link">#'+escapeHtml(s.id)+'</a></td><td class="muted">'+timeAgo(s.created_at)+'</td><td>'+tierBadge(s.tier)+'</td><td><strong>'+escapeHtml(s.coin)+'</strong></td><td class="num">'+escapeHtml(s.timeframe)+'</td><td class="muted">'+escapeHtml(s.exchange||'HL')+'</td></tr>';}).join('');
+    } else { recentEl.innerHTML='<tr><td colspan="6" class="empty">No trade calls'+(activeTfFilter!=='all'?' for '+escapeHtml(activeTfFilter):'')+' yet.</td></tr>'; }
   }
 }
 
@@ -5481,7 +5480,7 @@ async function load() {
       // T3 purple / T4 orange) — Q-CARDBG-1 RELAXATION because color encodes
       // tier semantically; mint-only would lose tier visual identity.
       var style = isActive ? 'border-color:'+t.color+';color:'+t.color : '';
-      return '<div class="tier-tab'+(isActive?' active':'')+'" data-tier="'+t.id+'" data-color="'+t.color+'" style="'+style+'" onclick="setTierFilter(\\''+t.id+'\\')">'+t.label+'</div>';
+      return '<div class="tier-tab'+(isActive?' active':'')+'" data-tier="'+escapeHtml(t.id)+'" data-color="'+escapeHtml(t.color)+'" style="'+escapeHtml(style)+'" onclick="setTierFilter(\\''+escapeHtml(t.id)+'\\')">'+escapeHtml(t.label)+'</div>';
     }).join('');
 
     // Exchange filter tabs
@@ -5495,7 +5494,7 @@ async function load() {
     // preserved via inline style ONLY for that single value.
     exTabs.innerHTML = exchanges.map(function(ex){
       var isActive = activeExchangeFilter === ex.id;
-      return '<div class="tab'+(isActive?' active':'')+'" data-ex="'+ex.id+'" style="font-size:13px" onclick="setExchangeFilter(\\''+ex.id+'\\')">'+ex.label+'</div>';
+      return '<div class="tab'+(isActive?' active':'')+'" data-ex="'+escapeHtml(ex.id)+'" style="font-size:13px" onclick="setExchangeFilter(\\''+escapeHtml(ex.id)+'\\')">'+escapeHtml(ex.label)+'</div>';
     }).join('');
 
     // OPS-VENUE-GO-LIVE Phase B (R3b-TR): Analyzing chip row — same LB_EX_ORDER SoT.
@@ -5508,7 +5507,7 @@ async function load() {
     // official brand colour while the leaderboard bars keep their chart-distinct palette.
     var chipsEl = document.getElementById('analyzing-chips');
     if (chipsEl) chipsEl.innerHTML = LB_EX_ORDER.map(function(ex){
-      return '<span style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600;color:'+(VENUE_BRAND_COLORS[ex]||'#c9d1d9')+'">'+(LB_EX_LABEL[ex]||ex)+'</span>';
+      return '<span style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600;color:'+escapeHtml(VENUE_BRAND_COLORS[ex]||'#c9d1d9')+'">'+escapeHtml(LB_EX_LABEL[ex]||ex)+'</span>';
     }).join('');
 
     // DESIGN-W8 / C4 (2026-05-11): #tf-tabs population REMOVED — DOM target
@@ -5537,7 +5536,7 @@ async function load() {
         var latest = md.batches[0];
         if (typeof md.batch_count === 'number' && typeof md.total_signals === 'number') {
           var batchCount = md.batch_count;
-          document.getElementById('merkle-stats').innerHTML = 'On-Chain Proof: ' + batchCount + ' batch' + (batchCount>1?'es':'') + ' published · ' + md.total_signals.toLocaleString() + ' calls verified · <a href="https://basescan.org/address/' + md.contractAddress + '" target="_blank" style="color:#58a6ff">View on Basescan →</a>';
+          document.getElementById('merkle-stats').innerHTML = 'On-Chain Proof: ' + Number(batchCount) + ' batch' + (batchCount>1?'es':'') + ' published · ' + Number(md.total_signals).toLocaleString() + ' calls verified · <a href="https://basescan.org/address/' + encodeURIComponent(md.contractAddress) + '" target="_blank" style="color:#58a6ff">View on Basescan →</a>';
         }
         // DESIGN-W8-FIX / C3 (2026-05-11): hydrate Verify card's latest batch
         // number + timestamp. Batch # from latest.batch_id; timestamp formatted
@@ -5669,7 +5668,7 @@ ${renderAnalyticsRegion()}
   <h1>AlgoVault Subscriptions</h1>
   <div class="subtitle">Free tier includes all assets and all 11 timeframes &mdash; capped at 200 calls/month and 100 per UTC day. Upgrade for higher limits and unlimited funding-arb results.</div>
   <div style="display:flex;justify-content:center;gap:12px;margin-bottom:24px;flex-wrap:wrap">
-    ${EXCHANGES.map(e => '<span style="color:#8b949e;font-size:12px;font-weight:600">' + e.label + '</span>').join('<span style="color:#6e7681">&middot;</span>')}
+    ${EXCHANGES.map(e => '<span style="color:#8b949e;font-size:12px;font-weight:600">' + escapeHtml(e.label) + '</span>').join('<span style="color:#6e7681">&middot;</span>')}
   </div>
   ${renderSignupFlowDark()}
   ${renderPlanCards()}

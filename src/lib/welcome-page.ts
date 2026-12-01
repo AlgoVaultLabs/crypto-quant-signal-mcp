@@ -27,6 +27,9 @@ import { renderAnalyticsRegion } from './analytics-snippet.js';
 import { WELCOME_BENEFIT_LINE, WELCOME_TRACK_TOKEN } from './lifecycle-copy.js';
 import { setupSnippet, SETUP_SLUGS, SETUP_HEADING, SETUP_LABELS, SETUP_DESKTOP_NOTE, SETUP_OTHER_CLIENTS_URL } from './client-setup.js';
 import type { KeyRevealOutcome } from './key-reveal.js';
+// SEC-07 (OPS-AUDIT-REMEDIATION-HIGH-W3): the ONE escaper — server function, and the same function
+// injected into each page script below that renders data.
+import { escapeHtml, ESCAPE_HTML_CLIENT_SRC } from './html-escape.js';
 
 /**
  * Sanitize a UTM-ish param to safe URL-injection-free chars. Anything outside
@@ -157,6 +160,7 @@ export function getWelcomePageHtml(
            <div style="text-align:center;color:#8b949e;margin:12px 0;font-size:12px">— or get your key by email —</div>
          </div>
          <script>
+         ${ESCAPE_HTML_CLIENT_SRC}
          function avStartFree(btn){btn.disabled=true;btn.textContent='Getting your signal…';
            fetch('/api/start-free',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
              .then(function(r){return r.json();}).then(function(d){
@@ -164,7 +168,7 @@ export function getWelcomePageHtml(
                if(!d.ok){el.textContent='Could not start — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';return;}
                window.__avEphemeralKey=d.key;
                var sig=d.signal?('BTC 1h: '+(d.signal.verdict||'—')+(d.signal.confidence!=null?(' · confidence '+d.signal.confidence):'')):'signal warming up';
-               el.innerHTML='<div style="color:#56d364;font-weight:600">'+sig+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+d.key+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
+               el.innerHTML='<div style="color:#56d364;font-weight:600">'+escapeHtml(sig)+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+escapeHtml(d.key)+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
                btn.style.display='none';
              }).catch(function(){var el=document.getElementById('startfree-result');el.style.display='block';el.textContent='Network error — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';});
          }
@@ -284,7 +288,7 @@ ${renderAnalyticsRegion()}
 <main class="page-main">
 <div class="container">
   <h1>Welcome to AlgoVault! &#x1f389;</h1>
-  <div class="subtitle">${tier ? tier.charAt(0).toUpperCase() + tier.slice(1) + ' plan activated' : isOrganicVisit ? WELCOME_SUBTITLE : opts.keyAlreadyShown ? '' : 'Setting up your account...'}</div>
+  <div class="subtitle">${tier ? escapeHtml(tier.charAt(0).toUpperCase() + tier.slice(1)) + ' plan activated' : isOrganicVisit ? WELCOME_SUBTITLE : opts.keyAlreadyShown ? '' : 'Setting up your account...'}</div>
   ${paywallCta}
   ${keyDisplay}
   ${tgConnect}
@@ -305,6 +309,7 @@ ${setupBlock}
 </div>
 </main>
 <script>
+  ${ESCAPE_HTML_CLIENT_SRC}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -333,7 +338,7 @@ ${setupBlock}
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'

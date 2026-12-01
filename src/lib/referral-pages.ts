@@ -24,6 +24,9 @@ import { renderBrandFooter } from './footer-content.js';
 // (/referral, /referral-terms, /join) are apex-served and were untagged, so a referral share
 // link — the whole point of the surface — produced no measurable visit.
 import { renderAnalyticsRegion } from './analytics-snippet.js';
+// SEC-07 (OPS-AUDIT-REMEDIATION-HIGH-W3): the ONE escaper. The page-local `esc` it replaces had the
+// same five-character map; it is retired so no page carries its own copy.
+import { escapeHtml } from './html-escape.js';
 
 const FTC_URL = 'https://www.ecfr.gov/current/title-16/chapter-I/subchapter-B/part-255';
 const TERMS_PATH = '/referral-terms';
@@ -36,9 +39,6 @@ function shareTextPrefix(): string {
   return `I'm using AlgoVault for verifiable crypto trade signals — composite BUY/SELL/HOLD across the top perp venues, on-chain track record. Grab ${bonusCallsLabel()} bonus calls free with my link: `;
 }
 
-function esc(s: string): string {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
-}
 
 // Minimal self-contained dark shell (mint accent) — matches the AlgoVault brand
 // without depending on the account-page chrome, so this stays a pure renderer.
@@ -49,11 +49,11 @@ function shell(title: string, body: string, opts?: { index?: boolean; descriptio
   const robots = opts?.index
     ? '<meta name="robots" content="index,follow">'
     : '<meta name="robots" content="noindex">';
-  const desc = opts?.description ? `\n<meta name="description" content="${esc(opts.description)}">` : '';
+  const desc = opts?.description ? `\n<meta name="description" content="${escapeHtml(opts.description)}">` : '';
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${robots}${desc}
-<title>${esc(title)}</title>
+<title>${escapeHtml(title)}</title>
 ${renderAnalyticsRegion()}
 <style>
   :root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--fg:#e6edf3;--fg-3:#8b949e;--mint:#3fb950}
@@ -123,7 +123,7 @@ export function renderReferralStatsPage(v: ReferralStatsView): string {
   const payoutFlash = v.savedFlash
     ? `<p style="color:var(--mint);font-weight:600;margin:0 0 10px">&#10003; Payout address saved.</p>`
     : v.addressError
-      ? `<p style="color:#f85149;font-weight:600;margin:0 0 10px">${esc(v.addressError)}</p>`
+      ? `<p style="color:#f85149;font-weight:600;margin:0 0 10px">${escapeHtml(v.addressError)}</p>`
       : '';
   const payoutHint = eligible && hasAddr
     ? `<p style="color:var(--mint);margin:0 0 10px">&#10003; You've reached ${usdcMinPayoutLabel()} and your address is set — you're in the next payout batch.</p>`
@@ -133,9 +133,9 @@ export function renderReferralStatsPage(v: ReferralStatsView): string {
   const inputStyle = 'width:100%;background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:11px 13px;color:var(--fg);font-family:ui-monospace,Menlo,monospace;font-size:13px;box-sizing:border-box';
   const addressForm = v.apiKey
     ? `<form method="post" action="/account/referrals/payout-address" style="margin-top:14px">
-        <input type="hidden" name="api_key" value="${esc(v.apiKey)}">
+        <input type="hidden" name="api_key" value="${escapeHtml(v.apiKey)}">
         <div class="l muted" style="margin-bottom:6px">BASE USDC PAYOUT ADDRESS</div>
-        <input type="text" name="payout_address" value="${esc(v.payoutAddress ?? '')}" placeholder="0x…" autocomplete="off" spellcheck="false" style="${inputStyle}">
+        <input type="text" name="payout_address" value="${escapeHtml(v.payoutAddress ?? '')}" placeholder="0x…" autocomplete="off" spellcheck="false" style="${inputStyle}">
         <label style="display:flex;gap:8px;align-items:flex-start;margin:12px 0;font-size:13px;color:var(--fg-3);cursor:pointer">
           <input type="checkbox" name="confirm" value="1" style="margin-top:2px">
           <span>I confirm this is my correct Base USDC address. Sends are <strong>irreversible</strong> — a wrong address means lost funds.</span>
@@ -149,10 +149,10 @@ export function renderReferralStatsPage(v: ReferralStatsView): string {
     <p class="sub">Refer, earn ${commissionPct()}. Friends get ${bonusCallsLabel()} one-time bonus calls (on top of their 200/mo free); you earn ${commissionPct()} of their subscription for ${commissionMonthsLabel()}.</p>
     <div class="card">
       <div class="l muted">YOUR CODE</div>
-      <div class="code mono">${esc(v.code)}</div>
+      <div class="code mono">${escapeHtml(v.code)}</div>
       <div style="margin-top:10px" class="l muted">SHARE LINK</div>
-      <a class="link mono" href="${esc(link)}">${esc(link)}</a>
-      <div id="av-stats-share" data-link="${esc(link)}" data-sharetext-prefix="${esc(shareTextPrefix())}" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+      <a class="link mono" href="${escapeHtml(link)}">${escapeHtml(link)}</a>
+      <div id="av-stats-share" data-link="${escapeHtml(link)}" data-sharetext-prefix="${escapeHtml(shareTextPrefix())}" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
         <button type="button" id="av-stats-copy" style="font-size:13px;font-weight:600;padding:8px 14px;border-radius:8px;border:1px solid var(--mint);background:transparent;color:var(--mint);cursor:pointer">Copy link</button>
         <button type="button" id="av-stats-share-btn" style="font-size:13px;font-weight:600;padding:8px 14px;border-radius:8px;border:1px solid var(--mint);background:var(--mint);color:var(--bg);cursor:pointer">Share &rarr;</button>
       </div>
@@ -286,12 +286,12 @@ export function renderReferralSignupForm(opts?: { ref?: string; source?: string;
   // ref/source go into data-attrs → esc (defensive; the values are already known-safe).
   const heading = opts?.heading ?? 'Get your referral link — free, no card.';
   const cta = opts?.cta ?? 'Create my link &rarr;';
-  const dataSource = ` data-source="${esc(opts?.source ?? 'referral-page')}"`;
-  const dataRef = opts?.ref ? ` data-ref="${esc(opts.ref)}"` : '';
+  const dataSource = ` data-source="${escapeHtml(opts?.source ?? 'referral-page')}"`;
+  const dataRef = opts?.ref ? ` data-ref="${escapeHtml(opts.ref)}"` : '';
   return `
     <div class="card">
       <h2 style="margin-top:0;text-transform:none;letter-spacing:0;font-size:20px;color:var(--fg)">${heading}</h2>
-      <form id="av-ref-form"${dataSource}${dataRef} data-sharetext-prefix="${esc(shareTextPrefix())}" style="margin:0">
+      <form id="av-ref-form"${dataSource}${dataRef} data-sharetext-prefix="${escapeHtml(shareTextPrefix())}" style="margin:0">
         <input type="email" id="av-ref-email" required autocomplete="email" placeholder="you@example.com"
           style="width:100%;box-sizing:border-box;padding:11px 13px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font-size:15px;margin:0 0 10px">
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg-3);margin:0 0 14px">
@@ -405,10 +405,10 @@ export interface AdminOverviewView {
 /** GET /admin/referrals — operator overview (admin-key-gated upstream). */
 export function renderAdminReferralsPage(v: AdminOverviewView): string {
   const top = v.topReferrers.length
-    ? v.topReferrers.map((r) => `<tr><td class="mono">${esc(r.code)}</td><td>${r.signups}</td><td>${r.conversions}</td><td>${formatUsdE2(r.accruedUsdE2)}</td></tr>`).join('')
+    ? v.topReferrers.map((r) => `<tr><td class="mono">${escapeHtml(r.code)}</td><td>${r.signups}</td><td>${r.conversions}</td><td>${formatUsdE2(r.accruedUsdE2)}</td></tr>`).join('')
     : `<tr><td colspan="4" class="muted">No referrers yet.</td></tr>`;
   const led = v.recentLedger.length
-    ? v.recentLedger.map((r) => `<tr><td>${r.id}</td><td class="mono">${esc(r.code)}</td><td>${formatUsdE2(r.commissionUsdE2)}</td><td><span class="pill">${esc(r.status)}</span></td><td class="muted">${esc(r.createdAt)}</td></tr>`).join('')
+    ? v.recentLedger.map((r) => `<tr><td>${r.id}</td><td class="mono">${escapeHtml(r.code)}</td><td>${formatUsdE2(r.commissionUsdE2)}</td><td><span class="pill">${escapeHtml(r.status)}</span></td><td class="muted">${escapeHtml(r.createdAt)}</td></tr>`).join('')
     : `<tr><td colspan="5" class="muted">No ledger entries yet.</td></tr>`;
   const body = `
     <h1>Referrals — admin</h1>
@@ -447,14 +447,14 @@ export function renderAdminPayoutsPage(v: AdminPayoutsView): string {
   const shortAddr = (a: string) => (a.length >= 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
   const rows = v.pending.length
     ? v.pending.map((p) => `<tr>
-        <td class="mono">${esc(p.code)}</td>
-        <td>${p.ownerEmail ? esc(maskEmail(p.ownerEmail)) : '<span class="muted">—</span>'}</td>
-        <td>${p.payoutAddress ? `<span class="mono">${esc(shortAddr(p.payoutAddress))}</span>` : '<span class="pill" style="color:#d29922">no address</span>'}</td>
+        <td class="mono">${escapeHtml(p.code)}</td>
+        <td>${p.ownerEmail ? escapeHtml(maskEmail(p.ownerEmail)) : '<span class="muted">—</span>'}</td>
+        <td>${p.payoutAddress ? `<span class="mono">${escapeHtml(shortAddr(p.payoutAddress))}</span>` : '<span class="pill" style="color:#d29922">no address</span>'}</td>
         <td>${formatUsdE2(p.pendingUsdE2)}</td>
         <td>${p.rowCount}</td>
         <td class="mono muted">${p.ledgerIds.join(', ')}</td>
       </tr>`).join('')
-    : `<tr><td colspan="6" class="muted">No payouts pending ≥ ${esc(usdcMinPayoutLabel())}.</td></tr>`;
+    : `<tr><td colspan="6" class="muted">No payouts pending ≥ ${escapeHtml(usdcMinPayoutLabel())}.</td></tr>`;
 
   let resultBlock = '';
   if (v.result) {
@@ -464,8 +464,8 @@ export function renderAdminPayoutsPage(v: AdminPayoutsView): string {
       ? '⚠ CDP wallet not configured — no USDC sent.'
       : `✓ Sent ${r.paidCount} payout(s) — ${formatUsdE2(r.totalPaidUsdE2)} total.`;
     const stubNote = stub ? '<p class="muted" style="margin:8px 0 0">Set <span class="mono">CDP_WALLET_SECRET</span> + fund the payout wallet, then Approve all again — or mark rows paid manually below.</p>' : '';
-    const skipped = r.skippedNoAddress.length ? `<p class="muted" style="margin:8px 0 0">Skipped (no address): ${esc(r.skippedNoAddress.join(', '))}</p>` : '';
-    const failed = r.failed.length ? `<p style="margin:8px 0 0;color:#f85149">Failed: ${esc(r.failed.map((f) => `${f.code} (${f.reason})`).join(', '))}</p>` : '';
+    const skipped = r.skippedNoAddress.length ? `<p class="muted" style="margin:8px 0 0">Skipped (no address): ${escapeHtml(r.skippedNoAddress.join(', '))}</p>` : '';
+    const failed = r.failed.length ? `<p style="margin:8px 0 0;color:#f85149">Failed: ${escapeHtml(r.failed.map((f) => `${f.code} (${f.reason})`).join(', '))}</p>` : '';
     resultBlock = `<div class="card" style="border-color:${stub ? '#d29922' : 'var(--mint)'}"><strong>${headline}</strong>${stubNote}${skipped}${failed}</div>`;
   }
 
