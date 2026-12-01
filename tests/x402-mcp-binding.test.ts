@@ -12,8 +12,9 @@
  * the GRANT-vs-DOWNGRADE decision deterministically (no facilitator, no DB):
  *   - cross-tool / premium-timeframe underpay → downgrade (no x402 grant, no settle)
  *   - correct exact / over-price proof → grant x402 + carry the claimed settlement
- *   - the omitted-tool path (HTTP route / webhook authz) keeps the prior flattened
- *     behavior (no claim, no downgrade field)
+ *   - the omitted-tool path (/api/chat, webhook authz) ignores the proof: no verify, no
+ *     claim, no grant (OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 deleted the unbound grant, SEC-01);
+ *     the REST route's `deferBind` verifies per tool and grants nothing
  *   - the downgrade carries the right `reason` (cross_tool vs insufficient)
  *
  * They FAIL against the pre-fix flattened code (which always granted x402 on any
@@ -36,12 +37,14 @@ const mockState = {
   claimOk: true,
   /** captured args for assertions */
   lastVerifyTool: undefined as string | undefined,
+  verifyCalls: 0,
   claimCalls: 0,
 };
 
 vi.mock('../src/lib/x402.js', () => ({
   isX402Configured: () => true,
   verifyX402Payment: async (_headers: unknown, tool?: string) => {
+    mockState.verifyCalls += 1;
     mockState.lastVerifyTool = tool;
     return mockState.verifyValid
       ? { valid: true, payer: '0xPAYER', _settlement: { paymentPayload: { payload: { authorization: { nonce: '0xNONCE' } } }, requirements: { amount: '20000', asset: 'A', network: 'N', payTo: 'P' } } }
@@ -84,6 +87,7 @@ beforeEach(async () => {
   mockState.classify = 'insufficient';
   mockState.claimOk = true;
   mockState.lastVerifyTool = undefined;
+  mockState.verifyCalls = 0;
   mockState.claimCalls = 0;
   vi.resetModules();
   license = await import('../src/lib/license.js');
@@ -101,13 +105,27 @@ describe('resolveLicense({tool}) — per-tool verify binding', () => {
     expect(mockState.lastVerifyTool).toBe('get_trade_signal');
   });
 
-  it('omitted tool → flattened verify (no tool arg), no claim, no downgrade field', async () => {
-    const res = await license.resolveLicense(HEADERS); // HTTP route / webhook authz path
-    expect(mockState.lastVerifyTool).toBeUndefined();
-    expect(mockState.claimCalls).toBe(0); // HTTP route does its OWN claim — no double-claim
+  // OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01): this asserted the UNBOUND grant — any verified
+  // proof, no tool named, tier x402, never claimed — which is what a JSON-RPC batch and /api/chat
+  // took. It is deleted: with no priced tool the proof is ignored.
+  it('omitted tool → the proof is ignored: no verify, no claim, no grant, no downgrade field', async () => {
+    const res = await license.resolveLicense(HEADERS); // /api/chat, webhook authz — no priced tool
+    expect(mockState.verifyCalls).toBe(0);
+    expect(mockState.claimCalls).toBe(0);
     expect(res.x402Downgrade).toBeUndefined();
-    expect(res.license.tier).toBe('x402'); // valid proof still grants x402 (unchanged)
+    expect(res.license.tier).not.toBe('x402');
+    expect(res.license.tier).toBe('free'); // the caller's ordinary tier (no auth header here)
+    expect(res.pendingSettlement).toBeUndefined(); // nothing for anyone to settle
+  });
+
+  it('deferBind (the REST route) → per-tool verify, no claim, no grant: the proof comes back unbound', async () => {
+    const res = await license.resolveLicense(HEADERS, { tool: 'get_trade_signal', deferBind: true });
+    expect(mockState.verifyCalls).toBe(1);
+    expect(mockState.lastVerifyTool).toBe('get_trade_signal');
+    expect(mockState.claimCalls).toBe(0); // the route claims through bindAndClaimX402 after validating
+    expect(res.license.tier).toBe('free');
     expect(res.pendingSettlement).toBeDefined();
+    expect(res.x402Downgrade).toBeUndefined();
   });
 });
 

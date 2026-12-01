@@ -133,11 +133,21 @@ const pendingOf = (reason: string) => _pendingRefusalsForTest().filter((r) => r.
 // ─────────────────────────────── the four call sites ───────────────────────────────
 
 describe('an enum refusal at the MCP seam counts — and its refusal text is byte-identical', () => {
-  it('scan_market_regimes 15m: one invalid_enum_value row with the request\'s caller; the text is the pre-wave text', async () => {
+  it('scan_market_regimes 15m: one invalid_enum_value row with the request\'s caller; the text renders the pre-wave issue unchanged', async () => {
     const r = await mcpCall('scan_market_regimes', { timeframe: '15m' });
     expect(r.isError).toBe(true);
-    // Captured from the server at the CH1 head, before the observer existed (audits evidence: refusal-text-before).
-    expect(r.content[0].text).toBe("MCP error -32602: Input validation error: Invalid arguments for tool scan_market_regimes: [\n  {\n    \"received\": \"15m\",\n    \"code\": \"invalid_enum_value\",\n    \"options\": [\n      \"1h\",\n      \"4h\",\n      \"1d\"\n    ],\n    \"path\": [\n      \"timeframe\"\n    ],\n    \"message\": \"Invalid enum value. Expected '1h' | '4h' | '1d', received '15m'\"\n  }\n]");
+    // The issue captured from the server at the CH1 head, before the observer existed (audits evidence:
+    // refusal-text-before). SDK 1.32.2 (OPS-AUDIT-REMEDIATION-HIGH-W3 CH1) renders an issue as
+    // "<message> at <path>" where 1.29 printed the JSON array. The issue itself — zod's DEFAULT message
+    // (options and received value inside it) and the same path — is unchanged, so the observer still
+    // alters nothing.
+    const PRE_WAVE_ISSUE = {
+      received: '15m', code: 'invalid_enum_value', options: ['1h', '4h', '1d'], path: ['timeframe'],
+      message: "Invalid enum value. Expected '1h' | '4h' | '1d', received '15m'",
+    };
+    expect(r.content[0].text).toBe(
+      `MCP error -32602: Input validation error: Invalid arguments for tool scan_market_regimes: ${PRE_WAVE_ISSUE.message} at ${PRE_WAVE_ISSUE.path.join('.')}`,
+    );
     expect(_pendingRefusalsForTest()).toEqual([
       { day: DAY, reason: 'invalid_enum_value', tool: 'scan_market_regimes', parameter: 'timeframe', value: '15m', keyed: false, callerKey: IP, count: 1 },
     ]);

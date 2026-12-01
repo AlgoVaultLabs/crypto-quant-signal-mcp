@@ -860,7 +860,14 @@ describe('unknown argument keys — refused on every channel, never billed (OPS-
     return { request_log: d.requestLog.length, agent_calls: d.agentCallCount, funnel: d.funnelCount, venue: syntheticVenue.calls.length, x402_settle: facilitatorFake.counts.settle, okx_settle: okxSettleCalls };
   };
   const settle = () => new Promise((r) => setTimeout(r, 300)); // async settlement is fire-and-forget
-  const issuesOf = (text: string): Array<{ code: string; keys?: string[]; message: string }> => JSON.parse(text.slice(text.indexOf('[')));
+  // SDK 1.32.2 (OPS-AUDIT-REMEDIATION-HIGH-W3 CH1) renders the zod issues of a -32602 refusal as one
+  // "<message>[ at <path>]" line each, where 1.29 printed a JSON array. The meaning is unchanged: one
+  // line per issue, our own message verbatim. A refusal with no issue list throws here, never passes.
+  const issuesOf = (text: string): string[] => {
+    const m = /^MCP error -32602: Input validation error: Invalid arguments for tool [^:]+: ([\s\S]+)$/.exec(text);
+    if (!m) throw new Error(`not a -32602 input-validation refusal: ${text.slice(0, 160)}`);
+    return m[1].split('\n');
+  };
 
   beforeAll(async () => {
     listed = (await mcpClient.listTools()).tools as unknown as Listed[];
@@ -878,7 +885,9 @@ describe('unknown argument keys — refused on every channel, never billed (OPS-
         const text = r.content[0].text;
         expect(r.isError, `${t.name} served an unknown key`).toBe(true);
         expect(text).toContain(`Unknown parameter(s): ${unknownKey}. Valid parameters: ${Object.keys(t.inputSchema.properties ?? {}).join(', ')}.`);
-        expect(issuesOf(text).map((i) => i.code), `${t.name}: the unknown key must be the call's only defect`).toEqual(['unrecognized_keys']);
+        expect(issuesOf(text), `${t.name}: the unknown key must be the call's only defect`).toEqual([
+          `Unknown parameter(s): ${unknownKey}. Valid parameters: ${Object.keys(t.inputSchema.properties ?? {}).join(', ')}.`,
+        ]);
         expect(logSpy.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[tool-args]'))).toEqual([`[tool-args] refused tool=${t.name} unknown=${unknownKey} keyed=n`]);
         expect(meters(), `${t.name}: a refused call wrote or dispatched something`).toEqual(before);
       }
@@ -890,9 +899,9 @@ describe('unknown argument keys — refused on every channel, never billed (OPS-
   it('MCP (AC): scan_market_regimes {"venue":"BINANCE","limit":1} names venue and lists exchange, timeframe, regime, minConfidence', async () => {
     const r = await license.requestContext.run(ctxFor() as never, () => mcpClient.callTool({ name: 'scan_market_regimes', arguments: { venue: 'BINANCE', limit: 1 } })) as { content: Array<{ text: string }>; isError?: boolean };
     expect(r.isError).toBe(true);
-    const [issue] = issuesOf(r.content[0].text);
-    expect(issue.keys).toEqual(['venue']);
-    expect(issue.message).toMatch(/^Unknown parameter\(s\): venue\. Valid parameters: exchange, timeframe, regime, minConfidence, /);
+    const issues = issuesOf(r.content[0].text);
+    expect(issues, 'venue is the only defect').toHaveLength(1);
+    expect(issues[0]).toMatch(/^Unknown parameter\(s\): venue\. Valid parameters: exchange, timeframe, regime, minConfidence, /);
   });
 
   it('MCP: the free-tier quota meter and request_log do not move on an unknown-key call, and do on a valid one', async () => {

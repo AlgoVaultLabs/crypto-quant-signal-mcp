@@ -115,10 +115,20 @@ describe('railForRequirement — NEVER GUESSES (unknown beats a plausible defaul
 describe('no claim site may reintroduce a hardcoded rail literal', () => {
   // The generator-level guard: the bug was not a wrong constant, it was a CONSTANT AT ALL.
   const ROOT = join(__dirname, '..');
-  const CLAIM_SITES = ['src/lib/x402-http-routes.ts', 'src/lib/license.ts'];
+  // OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01): ONE claim site. The REST route used to take the
+  // (deleted) unbound grant and then claim on its own; it now claims only through
+  // `bindAndClaimX402`, so the binder in license.ts is the only `tryClaimPayment` caller.
+  const CLAIM_SITES = ['src/lib/license.ts'];
+  const stripComments = (src: string) => src.replace(/(^|[^:])\/\/[^\n]*/g, '$1 ').replace(/\/\*[\s\S]*?\*\//g, ' ');
 
-  it('both claim sites pass a derived rail, never RAIL_BASE_USDC', () => {
-    expect(CLAIM_SITES.length).toBe(2); // vacuity guard
+  it('the REST route has no claim of its own — it claims through the shared binder', () => {
+    const code = stripComments(readFileSync(join(ROOT, 'src/lib/x402-http-routes.ts'), 'utf8'));
+    expect(code.match(/tryClaimPayment\(/g) ?? [], 'a second claim site').toEqual([]);
+    expect(code).toContain('await bindAndClaimX402(');
+  });
+
+  it('the one claim site passes a derived rail, never RAIL_BASE_USDC', () => {
+    expect(CLAIM_SITES.length).toBe(1); // vacuity guard
     for (const rel of CLAIM_SITES) {
       const src = readFileSync(join(ROOT, rel), 'utf8');
       // Strip comments — the historical note at the HTTP site names the retired constant, and a

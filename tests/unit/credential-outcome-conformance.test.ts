@@ -208,9 +208,14 @@ describe('every consumer branches on the outcome', () => {
 });
 
 describe('x402 is unaffected — checked, not assumed', () => {
-  it('the /x402/* paywall still gates on the TIER and never consults the outcome', () => {
+  // OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01): the route used to gate on `license.tier !== 'x402'`
+  // from the unbound grant, which is deleted. It now gates on the binder's grant — still the
+  // payment, never the credential outcome.
+  it('the /x402/* paywall gates on the binder\'s x402 grant and never consults the outcome', () => {
     const s = strip(src('src/lib/x402-http-routes.ts'));
-    expect(s).toContain("license.tier !== 'x402'");
+    expect(s).toContain('await bindAndClaimX402(');
+    expect(s).toContain('if (!bound.granted)');
+    expect(s, 'the route mints no tier of its own').not.toMatch(/tier: *'x402'/);
     expect(s).not.toContain('credentialOutcomeOf');
     expect(s).not.toContain('refuseCredential');
     expect(s).not.toContain('decideRefusal');
@@ -218,8 +223,14 @@ describe('x402 is unaffected — checked, not assumed', () => {
 
   it('an x402 grant is stamped RESOLVED, so the refusal can never reach a paying rail', () => {
     const s = strip(src('src/lib/license.ts'));
-    // Both grants — unbound (HTTP/webhook authz) and tool-bound.
-    expect((s.match(/\{ tier: 'x402', key: null, outcome: 'RESOLVED' \}/g) ?? []).length).toBe(2);
+    // ONE grant, the tool-bound one (OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 deleted the unbound grant
+    // that HTTP/webhook authz used to take), and it lives in `bindAndClaimX402`.
+    const grants = s.match(/\{ tier: 'x402', key: null, outcome: 'RESOLVED' \}/g) ?? [];
+    expect(grants.length).toBe(1);
+    const binder = s.slice(s.indexOf('export async function bindAndClaimX402('));
+    expect(binder.slice(0, binder.indexOf('\nexport ')), 'the grant sits inside the binder').toMatch(
+      /\{ tier: 'x402', key: null, outcome: 'RESOLVED' \}/,
+    );
   });
 
   it('so do the OTHER paid rails — the inheritors this wave was meant to cover', () => {

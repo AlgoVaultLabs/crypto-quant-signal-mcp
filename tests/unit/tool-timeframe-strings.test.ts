@@ -362,9 +362,14 @@ describe('AC2 — 15m to a snapshot tool is refused before dispatch, naming 1h, 
   it('x402 HTTP twin: that refusal is unbilled — the route validates before it claims or settles a payment', () => {
     const s = read('src/lib/x402-http-routes.ts');
     const gate = s.indexOf('const gate = validateToolInput(tool, req.body');
-    const claim = s.indexOf('await tryClaimPayment(');
+    // OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01): the route's claim is the shared binder's — tier
+    // x402 comes only from `bindAndClaimX402`, which claims the nonce — so the order is pinned on it.
+    const claim = s.indexOf('await bindAndClaimX402(');
+    const settle = s.indexOf('settleX402Async(pendingSettlement)');
     expect(gate).toBeGreaterThan(-1);
     expect(claim).toBeGreaterThan(gate);
+    expect(settle).toBeGreaterThan(claim);
+    expect(s, 'the route claims only through the binder').not.toContain('await tryClaimPayment(');
   });
 
   it('scan_market_regimes has no x402 HTTP twin to refuse on (httpX402: false) — MCP is its only rail', () => {

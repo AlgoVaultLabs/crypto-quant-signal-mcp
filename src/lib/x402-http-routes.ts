@@ -325,7 +325,8 @@ export function mountX402HttpRoutes(app: Express): string[] {
             `reason=${JSON.stringify(rej.reason)}`,
           );
           // Never a schema error here — the body never reached the validator. No settlement is
-          // attempted: this precedes tryClaimPayment and settleX402Async, so the caller is not charged.
+          // attempted: this precedes the claim (`bindAndClaimX402`) and settleX402Async, so the caller
+          // is not charged.
           return res.status(400).json({
             error: 'invalid_content_type',
             code: 'X402_HTTP_INVALID_CONTENT_TYPE',
