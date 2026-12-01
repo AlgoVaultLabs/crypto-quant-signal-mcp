@@ -22,6 +22,9 @@ import { SUBSCRIPTION_TIERS, X402_TIERS } from './payment-rail.js';
 // GENERATED from FEATURE_REGISTRY's quota model, so the digest's idea of "billable" cannot
 // drift from the runtime meter.
 import { billablePredicate, freeHoldPredicate, unmeteredPredicate } from './call-class.js';
+// OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity. A non-coin asset is stored as the
+// fixed token `<invalid>`, so no caller string reaches request_log.asset (and the dashboards) as markup.
+import { assetForLog } from './coin-identity.js';
 
 // ── Table creation ──
 
@@ -590,7 +593,7 @@ export function logRequest(entry: LogEntry): void {
       new Date().toISOString(),
       entry.sessionId || null,
       entry.toolName,
-      entry.asset || null,
+      assetForLog(entry.asset),
       entry.timeframe || null,
       entry.licenseTier,
       entry.responseTimeMs,

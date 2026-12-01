@@ -13,6 +13,8 @@ import { McpServer, ResourceTemplate, type ToolCallback } from '@modelcontextpro
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+// OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity — every coin/asset param below is `.regex(COIN_RE)`.
+import { COIN_RE } from './lib/coin-identity.js';
 import type { ExchangeId, LicenseInfo } from './types.js';
 // AUTH-THREE-STATE-W1 CH2: the credential gate for /mcp. `decideRefusal` is the pure decision;
 // `credentialOutcomeOf` is the single projection every consumer reads.
@@ -588,7 +590,7 @@ function createServer(): McpServer {
   // 15m / BINANCE — the defaults are applied by resolveMarketRoute — so existing
   // callers are unaffected at runtime. `assetClass` forces the engine.
   const TRADE_CALL_SCHEMA = {
-    coin: z.string().max(20).describe(PARAM_DESC_TRADE_CALL_COIN),
+    coin: z.string().max(20).regex(COIN_RE).describe(PARAM_DESC_TRADE_CALL_COIN),
     timeframe: z.enum(['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '8h', '12h', '1d']).optional().describe(PARAM_DESC_TRADE_CALL_TIMEFRAME),
     includeReasoning: z.boolean().default(true).describe(PARAM_DESC_TRADE_CALL_INCLUDE_REASONING),
     exchange: z.enum(PUBLIC_VENUE_ENUM).optional().describe(PARAM_DESC_TRADE_CALL_EXCHANGE),
@@ -636,7 +638,7 @@ function createServer(): McpServer {
     'get_market_regime',
     GET_MARKET_REGIME_DESCRIPTION,
     {
-      coin: z.string().max(20).describe(PARAM_DESC_REGIME_COIN),
+      coin: z.string().max(20).regex(COIN_RE).describe(PARAM_DESC_REGIME_COIN),
       timeframe: z.enum(REGIME_TIMEFRAMES).default(REGIME_TIMEFRAME_DEFAULT).describe(PARAM_DESC_REGIME_TIMEFRAME),
       exchange: z.enum(PUBLIC_VENUE_ENUM).default(REGIME_EXCHANGE_DEFAULT).describe(PARAM_DESC_REGIME_EXCHANGE),
     },
@@ -654,7 +656,7 @@ function createServer(): McpServer {
     'get_equity_call',
     GET_EQUITY_CALL_DESCRIPTION,
     {
-      symbol: z.string().max(12).describe('US equity/ETF ticker, e.g. AAPL, SPY, BRK.B (BRK-B also accepted).'),
+      symbol: z.string().max(12).regex(COIN_RE).describe('US equity/ETF ticker, e.g. AAPL, SPY, BRK.B (BRK-B also accepted).'),
       // TRADE-CALL-ROUTING-RESOLVER-W1: additive optional routing params. Symbol-only
       // callers behave exactly as today (daily-bar equity). Naming a crypto venue or a
       // timeframe routes to the perpetual-futures engine via the shared resolver.
@@ -667,7 +669,7 @@ function createServer(): McpServer {
   register(
     'get_equity_regime',
     GET_EQUITY_REGIME_DESCRIPTION,
-    { symbol: z.string().max(12).optional().describe('US equity/ETF ticker; defaults to SPY.') },
+    { symbol: z.string().max(12).regex(COIN_RE).optional().describe('US equity/ETF ticker; defaults to SPY.') },
     { title: 'Equity Market Regime', ...PUBLIC_READONLY_TOOL_ANNOTATIONS },
     mcpHandler('get_equity_regime'),
   );
@@ -764,7 +766,7 @@ function createServer(): McpServer {
     'get_support_resistance_zones',
     GET_SR_ZONES_DESCRIPTION,
     {
-      coin: z.string().min(1).max(20).describe(PARAM_DESC_SR_ZONES_COIN),
+      coin: z.string().min(1).max(20).regex(COIN_RE).describe(PARAM_DESC_SR_ZONES_COIN),
       timeframes: z.array(z.enum(SR_ZONES_TIMEFRAMES)).min(1).max(3).describe(PARAM_DESC_SR_ZONES_TIMEFRAMES),
       venue: z.enum(SR_ZONES_VENUES).optional().describe(PARAM_DESC_SR_ZONES_VENUE),
     },

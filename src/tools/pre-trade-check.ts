@@ -47,6 +47,8 @@
 // keyed call decides exactly as before; `saved_rules` says whether one was applied.
 
 import { z } from 'zod';
+// OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity.
+import { COIN_RE } from '../lib/coin-identity.js';
 import {
   rankVenues,
   decide,
@@ -188,7 +190,7 @@ const PRE_TRADE_RULES_ZOD = z.object(Object.fromEntries(
  * expressible in Zod's JSON Schema; the handler refuses a repeat as `invalid_parameter`.
  */
 export const PRE_TRADE_CHECK_SCHEMA = {
-  coin: z.string().min(D.coin.minLength).max(D.coin.maxLength).describe(PARAM_DESC_PRE_TRADE_COIN),
+  coin: z.string().min(D.coin.minLength).max(D.coin.maxLength).regex(COIN_RE).describe(PARAM_DESC_PRE_TRADE_COIN),
   side: z.enum(PRE_TRADE_SIDES).describe(PARAM_DESC_PRE_TRADE_SIDE),
   sizeUsd: z.number().gt(D.sizeUsd.exclusiveMinimum).max(D.sizeUsd.maximum).describe(PARAM_DESC_PRE_TRADE_SIZE_USD),
   holdHours: z.number().min(D.holdHours.minimum).max(D.holdHours.maximum).default(D.holdHours.default)

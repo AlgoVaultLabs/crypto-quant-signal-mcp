@@ -50,6 +50,8 @@ import { resolveRankBy, rankByTokens } from '../lib/rank-constants.js';
 import { withAuthState } from '../lib/tier-warning.js';
 import { PKG_VERSION } from '../lib/pkg-version.js';
 import { z } from 'zod';
+// OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity.
+import { COIN_RE } from '../lib/coin-identity.js';
 import {
   PUBLIC_VENUE_ENUM,
   REGIME_LABELS,
@@ -103,7 +105,7 @@ export const SCAN_MARKET_REGIMES_SCHEMA = {
   maxRegimeAgeBars: z.number().int().min(1).max(500).optional().describe(PARAM_DESC_REGIME_SCAN_MAX_REGIME_AGE_BARS),
   assetClass: z.enum(REGIME_SCAN_ASSET_CLASSES).default(E.assetClass.default).describe(PARAM_DESC_REGIME_SCAN_ASSET_CLASS),
   minLiquidityUsd: z.number().min(0).optional().describe(PARAM_DESC_SCAN_MIN_LIQUIDITY_USD),
-  coins: z.array(z.string().min(1).max(32)).min(1).max(200).optional().describe(PARAM_DESC_REGIME_SCAN_COINS),
+  coins: z.array(z.string().min(1).max(32).regex(COIN_RE)).min(1).max(200).optional().describe(PARAM_DESC_REGIME_SCAN_COINS),
   rankBy: z.string().max(32).optional().describe(PARAM_DESC_REGIME_SCAN_RANK_BY),
   topN: z.number().int().min(1).max(1000).optional().describe(PARAM_DESC_REGIME_SCAN_TOP_N),
   oiChangeWindow: z.enum(OI_CHANGE_WINDOWS).default(E.oiChangeWindow.default).describe(PARAM_DESC_SCAN_OI_CHANGE_WINDOW),

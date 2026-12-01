@@ -33,6 +33,8 @@ import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
 import { PROMOTED_VENUE_IDS } from './capabilities.js';
 import { PUBLIC_VENUE_IDS, PRE_TRADE_CHECK_PARAM_DECL, SR_ZONES_TIMEFRAMES, SR_ZONES_VENUES, REGIME_TIMEFRAMES } from './tool-param-schema.js';
 import { servedDescription } from './feature-registry.js';
+// OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity, stamped on every REST twin below.
+import { COIN_PATTERN } from './coin-identity.js';
 import {
   PARAM_DESC_PRE_TRADE_COIN,
   PARAM_DESC_PRE_TRADE_SIDE,
@@ -151,10 +153,33 @@ const PRE_TRADE_CHECK_PARAM_DESC: Readonly<Record<keyof typeof PRE_TRADE_CHECK_P
   rules: PARAM_DESC_PRE_TRADE_RULES,
 };
 
+/** The parameter names that carry a coin identity on any twin (scan's `coins` is an array of them). */
+const COIN_PARAM_NAMES: ReadonlySet<string> = new Set(['coin', 'coins', 'symbol', 'asset']);
+
+/**
+ * OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): every coin/asset property of every REST twin carries the
+ * ONE coin identity as its JSON-Schema `pattern` — the same `pattern` the SDK serves on tools/list for
+ * the zod `.regex(COIN_RE)`. This schema is also the REST input validator (`validatorFor` compiles it with
+ * Ajv), so the pattern is enforced on `/x402/<tool>`, not merely advertised. It is stamped by NAME in this
+ * one place, so a twin added later, hand-written or projected from a declaration (`pre_trade_check`),
+ * cannot miss it. Returns the same object.
+ */
+function stampCoinPatterns<T extends Record<string, BazaarRouteSpec>>(routes: T): T {
+  for (const spec of Object.values(routes)) {
+    const props = (spec.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    for (const [name, prop] of Object.entries(props)) {
+      if (!COIN_PARAM_NAMES.has(name)) continue;
+      const target = prop.type === 'array' ? (prop.items as Record<string, unknown> | undefined) : prop;
+      if (target && target.type === 'string') target.pattern = COIN_PATTERN;
+    }
+  }
+  return routes;
+}
+
 /**
  * The paid, discoverable tools. Keys MUST match TOOL_PRICING in x402.ts.
  */
-export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = {
+export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns({
   get_trade_signal: {
     toolName: 'get_trade_signal',
     description:
@@ -472,7 +497,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = {
       },
     },
   },
-};
+});
 
 /**
  * Throws if any forbidden internal token leaks into a public Bazaar payload.
