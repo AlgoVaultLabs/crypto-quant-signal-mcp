@@ -8,7 +8,7 @@
     "algovault-editorial",
     "algovault-skills"
   ],
-  "rotation_slot": 1,
+  "rotation_slot": 2,
   "audits": [
     {
       "wave_id": "SECURITY-AUDIT-FULL-W1",
@@ -46,6 +46,16 @@
       "head_sha": "6943e778e38d6bff66f6416a6ce8b2832e45e676",
       "scope": [
         "crypto-quant-signal-mcp"
+      ]
+    },
+    {
+      "wave_id": "SECURITY-AUDIT-MONTHLY-W3",
+      "completed_utc": "2026-12-01T09:54:27Z",
+      "baseline_sha": "6943e778e38d6bff66f6416a6ce8b2832e45e676",
+      "head_sha": "a33cafb336e752ccd4aa132039c209457c735ff0",
+      "scope": [
+        "crypto-quant-signal-mcp",
+        "algovault-editorial"
       ]
     }
   ]
