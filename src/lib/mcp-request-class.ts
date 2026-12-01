@@ -13,9 +13,11 @@
  *   - `invalid` — nothing to classify (GET/DELETE, or a POST body that is not an object or an array).
  *     It is handed to the SDK unchanged, which answers it with its own error or its 405.
  * The route REFUSES `batch` before it resolves a license (`refuseMcpBatch`), so from that line on one
- * HTTP request is one JSON-RPC message by construction. The license, the x402 challenge, the two
- * `/mcp` limiters (which count HTTP requests) and the settle decision therefore all describe the same
- * single call, and each projects from this value instead of re-reading the body.
+ * HTTP request is one JSON-RPC message by construction. Only the payment path projects from this value
+ * instead of re-reading the body: the license, the x402 PAYMENT_REQUIRED result and the settle
+ * decision. The two `/mcp` limiters never see it: they are `rateLimit` middleware mounted on `/mcp` in
+ * `src/index.ts`, they run before the route and count HTTP requests, so one request counts as one
+ * message (a refused batch counts once).
  *
  * WHY REFUSE, NOT SPLIT. MCP 2025-06-18 removed JSON-RPC batching from the protocol, and the SDK still
  * accepts arrays of up to 100 messages (`MAX_BATCH_SIZE`, 1.32.2), so its cap does not close the class.
