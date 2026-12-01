@@ -4487,7 +4487,7 @@ async function startHttp() {
 
 // ── Dashboard HTML ──
 
-function getDashboardHtml(): string {
+export function getDashboardHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -4766,7 +4766,7 @@ setInterval(load, 30000);
 </html>`;
 }
 
-function getPerformanceDashboardHtml(opts?: { isPublic?: boolean }): string {
+export function getPerformanceDashboardHtml(opts?: { isPublic?: boolean }): string {
   const isPublic = opts?.isPublic ?? false;
   const perfEndpoint = isPublic ? '/api/performance-public' : '/performance';
   const cbEndpoint = isPublic ? '/api/confidence-bands-public' : '/api/confidence-bands';
@@ -5632,7 +5632,7 @@ export function createSandboxServer() {
 
 // ── Signup Page HTML ──
 
-function getSignupPageHtml(): string {
+export function getSignupPageHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
