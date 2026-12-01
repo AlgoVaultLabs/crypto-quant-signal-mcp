@@ -36,6 +36,7 @@ vi.mock('../../src/lib/performance-db.js', async (orig) => ({
 import { COIN_RE, INVALID_ASSET, assetForLog } from '../../src/lib/coin-identity.js';
 import { logRequest } from '../../src/lib/analytics.js';
 import { BAZAAR_ROUTES } from '../../src/lib/x402-bazaar.js';
+import { validateToolInput, type HttpTool } from '../../src/lib/x402-http-routes.js';
 
 const ROOT = resolve(__dirname, '../..');
 const MARKUP_COIN = '<img src onerror=a>'; // 19 chars: inside the pre-wave max(20), so only the pattern refuses it
@@ -158,6 +159,30 @@ describe('every coin/asset parameter carries the pattern — MCP tools/list and 
     const params = coinParams(twins);
     expect(params.length, 'the coin/symbol twins were found').toBeGreaterThanOrEqual(6);
     expect(params.filter(([, , pat]) => pat !== COIN_RE.source)).toEqual([]);
+  });
+
+  it('AC 2.1 REST half: the shared REST validator refuses an <img onerror> coin on every twin AT the coin path, by pattern, and accepts BTC there', () => {
+    // validateToolInput is the ONE input gate of /x402/<tool> and /a2mcp/<tool> (x402-http-routes.ts). The
+    // loopback harness cannot reach the twins (they mount only with the x402 rail flags), so this is where
+    // the REST half is exercised. Ajv runs with allErrors, so a missing sibling never hides the coin error.
+    type AjvError = { instancePath: string; keyword: string };
+    const atPath = (r: ReturnType<typeof validateToolInput>, path: string): string[] =>
+      r.ok || r.rejection.kind !== 'invalid_input' ? [] : (r.rejection.errors as AjvError[]).filter((e) => e.instancePath === path).map((e) => e.keyword);
+    let checked = 0;
+    for (const [tool, route] of Object.entries(BAZAAR_ROUTES)) {
+      for (const [, param] of coinParams([{ name: tool, inputSchema: route.inputSchema as Schema }])) {
+        const isArray = (route.inputSchema as Schema).properties?.[param]?.type === 'array';
+        const path = isArray ? `/${param}/0` : `/${param}`;
+        const markup = validateToolInput(tool as HttpTool, { [param]: isArray ? [MARKUP_COIN] : MARKUP_COIN }, { 'content-type': 'application/json' });
+        const coin = validateToolInput(tool as HttpTool, { [param]: isArray ? ['BTC'] : 'BTC' }, { 'content-type': 'application/json' });
+        expect(markup.ok, `${tool}.${param} refuses markup`).toBe(false);
+        // `pattern` must be among the refusals there (a short twin, e.g. an equity `symbol`, adds maxLength).
+        expect(atPath(markup, path), `${tool}.${param} refused at ${path} by pattern`).toContain('pattern');
+        expect(atPath(coin, path), `${tool}.${param} accepts BTC at ${path}`).toEqual([]);
+        checked++;
+      }
+    }
+    expect(checked, 'the coin/symbol twin parameters were exercised').toBeGreaterThanOrEqual(6);
   });
 
   it('AC 2.1 in process: an anonymous get_market_regime with an <img onerror> coin is refused as invalid params, and no request_log row is written', async () => {
