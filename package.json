@@ -142,7 +142,7 @@
     "@circle-fin/x402-batching": "^3.2.0",
     "@coinbase/cdp-sdk": "1.51.0",
     "@coinbase/x402": "^2.1.0",
-    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@okxweb3/x402-core": "0.1.0",
     "@okxweb3/x402-evm": "0.2.1",
     "@okxweb3/x402-express": "0.1.1",

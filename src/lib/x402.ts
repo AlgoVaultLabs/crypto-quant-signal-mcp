@@ -514,9 +514,11 @@ export async function verifyX402Payment(
     // match the proof against ONLY that tool's pre-built requirement — never the
     // flattened cross-tool pool. This binds the proof to the requested route's
     // price/asset/network/payTo so a $0.01 proof can't deep-equal a $0.02 route's
-    // requirement. Callers that pass no toolName (e.g. the shared `resolveLicense`
-    // gate) still match against the flattened pool, but the HTTP route then
-    // re-asserts the binding via `paymentMatchesToolRoute` (defense-in-depth).
+    // requirement. Since OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01) every production
+    // caller names the tool — `resolveLicense` verifies only for a priced `tool` (`/mcp`
+    // tools/call and the REST `/x402/<tool>` route) — and `bindAndClaimX402` then re-asserts
+    // the binding via `paymentMatchesToolRoute` (defense-in-depth). The flattened branch
+    // remains for a caller that names none; no production path does.
     const candidateReqs = toolName
       ? (toolRequirements.get(toolName) ?? [])
       : Array.from(toolRequirements.values()).flat();

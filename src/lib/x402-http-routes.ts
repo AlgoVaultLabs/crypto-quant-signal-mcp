@@ -17,9 +17,11 @@
  * production defaults (`legacy` / `false`) `mountX402HttpRoutes` registers nothing →
  * the routes 404 → production is byte-identical; flip = instant rollback.
  *
- * Paywall (R2): reuses `resolveLicense` (x402 → API key → free). Unpaid (`tier!=='x402'`)
- * → 402 carrying the HTTP resource URL + bazaar extension (the listing channel). Paid →
- * run the core fn, then settle fire-and-forget — every SERVED verdict settles, HOLD included
+ * Paywall (R2): `resolveLicense({tool, deferBind})` verifies the proof against THIS tool's
+ * requirement; no verified proof → 402 carrying the HTTP resource URL + bazaar extension (the
+ * listing channel). A verified proof is bound, price-checked and nonce-claimed by the ONE binder
+ * `bindAndClaimX402` (shared with `/mcp`; the only source of tier `x402`) after the body validates.
+ * Granted → run the core fn, then settle fire-and-forget — every SERVED verdict settles, HOLD included
  * (PRICING-FLAT-CALL-BILLING-AND-6MONTH-W1 R-A); a refusal or a throw after the claim is marked
  * unserved and never settles (DECISION-CALL-V1-W3). One decision, `x402SettlementAction`, matching MCP.
  *
@@ -35,15 +37,15 @@
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import Ajv, { type ValidateFunction } from 'ajv';
 import { encodePaymentRequiredHeader } from '@x402/core/http';
-import { resolveLicense } from './license.js';
+import { resolveLicense, bindAndClaimX402 } from './license.js';
 import { hashIp } from './analytics.js';
 import { clientIp } from './client-ip.js';
 import { resolveSessionIdentity } from './track-token.js';
 // OPS-ANALYTICS-GENUINE-VS-AUTOMATED-SPLIT-W1 (Q2=A): classify EVERY external path,
 // including paid x402/a2mcp, via the ONE canonical classifier — no second isbot impl.
 import { classifyTraffic } from './traffic-classifier.js';
-import { generate402Response, settleX402Async, markX402Unserved, x402SettlementAction, paymentMatchesToolRoute } from './x402.js';
-import { tryClaimPayment, extractPaymentNonce, extractPayerWallet, railForRequirement } from './x402-idempotency-store.js';
+import { generate402Response, settleX402Async, markX402Unserved, x402SettlementAction } from './x402.js';
+import { extractPayerWallet } from './x402-idempotency-store.js';
 import { BAZAAR_ROUTES, bazaarResourceUrl, bazaarRouteDescription } from './x402-bazaar.js';
 import { resolveFacilitatorFromEnv } from './x402-facilitator.js';
 import { callTool, type ValidatedToolInput } from './tool-call-pipeline.js';
@@ -286,14 +288,20 @@ export function mountX402HttpRoutes(app: Express): string[] {
 
     app.post(routePath, logCrawl, tolerantJson, async (req: Request, res: Response) => {
       const startMs = Date.now();
-      // 3-tier gate; x402 verification hits the CDP facilitator.
-      const { license, pendingSettlement } = await resolveLicense(
+      // OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01) — verify only; NO grant here. The proof is
+      // verified against THIS tool's requirement (the facilitator call) and handed back UNBOUND
+      // (`deferBind`). Tier `x402` comes only from `bindAndClaimX402` below, after the body has
+      // validated, so a refused body never burns the buyer's nonce. Until 2026-12 this call took
+      // the unbound grant — `tier:'x402'` for any verified proof, from the flattened cross-tool
+      // pool — and the route re-bound it by hand; that grant is deleted.
+      const { pendingSettlement: verified } = await resolveLicense(
         req.headers as Record<string, string | undefined>,
+        { tool, deferBind: true },
       );
 
-      // Paywall: require a settled-capable x402 payment. No payment → 402 carrying
+      // Paywall: require a verified x402 payment. No payment → 402 carrying
       // the HTTP resource URL + bazaar extension (the channel that earns the listing).
-      if (license.tier !== 'x402' || !pendingSettlement) {
+      if (!verified) {
         send402(res, tool, send402Opts);
         return;
       }
@@ -345,81 +353,63 @@ export function mountX402HttpRoutes(app: Express): string[] {
       }
       const input = gate.input;
 
-      // X402-01 / X402-03 — per-route price binding (the chokepoint the audit
-      // flagged). `verifyX402Payment` (called inside resolveLicense) matched the
-      // proof against the FLATTENED cross-tool pool, so a $0.01 scan_funding_arb
-      // proof would satisfy this $0.02 route. Re-assert here that the matched
-      // requirement belongs to THIS tool's route AND covers its effective
-      // (timeframe-aware) price. Mismatch (cross-tool downgrade OR premium-timeframe
-      // underpay) → 402, do NOT serve, do NOT settle.
+      // X402-01 / X402-02 / X402-03 — ONE binder, shared with `/mcp` (OPS-AUDIT-REMEDIATION-HIGH-W3
+      // CH1). `bindAndClaimX402` re-asserts that the proof belongs to THIS tool's route and covers its
+      // effective (timeframe-aware) price, then claims the ERC-3009 nonce BEFORE serving (verify is
+      // stateless + settle is fire-and-forget, so the same proof replayed inside the settle window
+      // would otherwise unlock N resources for ONE on-chain charge), and only then grants tier `x402`.
+      // The claim's rail is derived from the matched requirement inside the binder
+      // (OPS-X402-RAIL-DERIVE-FROM-NETWORK-W1), never a literal.
+      //
+      // Its refusals stay DIFFERENT ON THE WIRE, matched by the binder's outcome NAME — never a
+      // truthy test, which would re-collapse three claim outcomes into two (OPS-ZERO-VS-UNKNOWN-W3):
+      //   `UNBOUND`         → the 402 challenge again     — wrong tool / underpaid proof, no claim made
+      //   `ALREADY_CLAIMED` → 402 `X402_PAYMENT_REPLAY`    — terminal; do NOT retry
+      //   `INDETERMINATE`   → 402 `X402_CLAIM_UNAVAILABLE`
+      //                         + `retryable: true`        — transient; DO retry
+      // A client that cannot tell the last two apart converts our database blip into their
+      // permanent failure.
       const timeframe = typeof input.timeframe === 'string' ? (input.timeframe as string) : undefined;
-      if (!paymentMatchesToolRoute(pendingSettlement, tool, timeframe)) {
+      const bound = await bindAndClaimX402(verified, tool, timeframe);
+      if (!bound.granted) {
+        const { outcome } = bound;
+        if (outcome === 'INDETERMINATE') {
+          // We could not determine claim state, so we refuse — never double-settle. But we say SO,
+          // because the client's retry decision depends on it: "already used" is terminal and a
+          // well-built client will not retry, which would convert a transient fault into a
+          // permanent failure. Static message + a stable machine-readable code (SEC-50 precedent);
+          // the underlying error is logged server-side only, never on the wire.
+          console.error(`[x402-route] claim INDETERMINATE for ${routePath} — refusing (payment NOT settled, proof still spendable)`);
+          res.status(402).json({
+            x402Version: 2,
+            error: 'Payment Required',
+            code: 'X402_CLAIM_UNAVAILABLE',
+            message: 'Could not verify payment state right now. Your payment proof was NOT consumed — retry shortly.',
+            retryable: true,
+          });
+          return;
+        }
+        if (outcome === 'ALREADY_CLAIMED') {
+          console.warn(`[x402-route] payment-replay REJECT for ${routePath} (nonce already claimed)`);
+          res.status(402).json({
+            x402Version: 2,
+            error: 'Payment Required',
+            code: 'X402_PAYMENT_REPLAY',
+            message: 'This payment proof has already been used; submit a fresh payment.',
+          });
+          return;
+        }
+        // `UNBOUND` — and the default for any outcome added later: the challenge again, never a
+        // serve.
         console.warn(`[x402-route] payment-binding REJECT for ${routePath} (cross-tool or underpaid proof)`);
         send402(res, tool, send402Opts);
         return;
       }
-
-      // X402-02 — bounded single-use claim BEFORE serving, to close the pre-settle
-      // replay window (verify is stateless + settle is fire-and-forget, so the same
-      // proof replayed concurrently within the ~2s settle window would unlock N
-      // resources for ONE on-chain charge). Claim the ERC-3009 nonce; a replay
-      // (already-claimed nonce) → 402 without serving/settling. Fail-safe on DB error too, per
-      // default-deny on the paid path — but the two refusals are DIFFERENT ON THE WIRE, which is
-      // the whole reason the outcome is a union and not a boolean:
-      //   `'ALREADY_CLAIMED'` → 402 `X402_PAYMENT_REPLAY`     — terminal; do NOT retry (:460-468)
-      //   `'INDETERMINATE'`   → 402 `X402_CLAIM_UNAVAILABLE`
-      //                              + `retryable: true`      — transient; DO retry (:444-458)
-      // A client that cannot tell them apart converts our database blip into their permanent
-      // failure. _(Corrected REVENUE-METER-TRUTH-W6 CH7 — this said "tryClaimPayment returns
-      // false → reject", a boolean retired by OPS-ZERO-VS-UNKNOWN-W3, sitting 13 lines above the
-      // comment at :441-442 that explicitly forbids the two-state reading.)_
-      const settlementReq = (pendingSettlement.requirements ?? {}) as { amount?: unknown };
-      const paidAmount = typeof settlementReq.amount === 'string'
-        ? settlementReq.amount
-        : settlementReq.amount != null ? String(settlementReq.amount) : '';
-      const nonce = extractPaymentNonce(pendingSettlement.paymentPayload);
-      // OPS-X402-WALLET-ATTRIBUTION-W1: capture the ERC-3009 payer wallet additively (fail-open —
-      // undefined → the EMPTY STRING, never affects the claim decision). Base/USDC rail (HTTP /x402).
-      // _(Corrected 2026-08-04 REVENUE-METER-TRUTH-W1 CH1 — this said "NULL column". The store writes
-      // `payerWallet ?? ''` (x402-idempotency-store.ts:113) and the column is `NOT NULL DEFAULT ''`
-      // per SEC-49, so the NULL described here has never existed. Read-side filters written against
-      // that phantom NULL let 4 unattributable rows count as a paying wallet.)_
+      // Bound, price-checked and nonce-claimed: the binder's grant is this call's license.
+      const { license, pendingSettlement } = bound;
+      // OPS-X402-WALLET-ATTRIBUTION-W1: the ERC-3009 payer wallet, additive and fail-open (undefined
+      // → the EMPTY STRING in the store), for the pre_trade_check log's caller_ref below.
       const payerWallet = extractPayerWallet(pendingSettlement.paymentPayload);
-      // OPS-ZERO-VS-UNKNOWN-W3: THREE outcomes. A truthy/falsy test here would silently
-      // reintroduce the exact conflation this wave removes, so the outcome is matched by name.
-      // OPS-X402-RAIL-DERIVE-FROM-NETWORK-W1: the rail is DERIVED from the matched requirement
-      // (network + EIP-712 domain), never a hardcoded literal. This site passed RAIL_BASE_USDC
-      // unconditionally, so the first Circle Gateway payment — OP Mainnet, 2026-08-10 13:03Z —
-      // was recorded as Base. Unrecognised pair ⇒ RAIL_UNKNOWN; the claim decision is unaffected
-      // either way, exactly like `payerWallet` above.
-      const rail = railForRequirement(pendingSettlement.requirements);
-      const outcome = await tryClaimPayment(nonce ?? '', tool, paidAmount, payerWallet, rail);
-      if (outcome === 'INDETERMINATE') {
-        // We could not determine claim state, so we refuse — never double-settle. But we say SO,
-        // because the client's retry decision depends on it: "already used" is terminal and a
-        // well-built client will not retry, which would convert a transient fault into a
-        // permanent failure. Static message + a stable machine-readable code (SEC-50 precedent);
-        // the underlying error is logged server-side only, never on the wire.
-        console.error(`[x402-route] claim INDETERMINATE for ${routePath} — refusing (payment NOT settled, proof still spendable)`);
-        res.status(402).json({
-          x402Version: 2,
-          error: 'Payment Required',
-          code: 'X402_CLAIM_UNAVAILABLE',
-          message: 'Could not verify payment state right now. Your payment proof was NOT consumed — retry shortly.',
-          retryable: true,
-        });
-        return;
-      }
-      if (outcome === 'ALREADY_CLAIMED') {
-        console.warn(`[x402-route] payment-replay REJECT for ${routePath} (nonce already claimed)`);
-        res.status(402).json({
-          x402Version: 2,
-          error: 'Payment Required',
-          code: 'X402_PAYMENT_REPLAY',
-          message: 'This payment proof has already been used; submit a fresh payment.',
-        });
-        return;
-      }
 
       const ipHash = clientIpHash(req);
       // TG-DIGEST-INTERNAL-ROW-AND-PAID-SESSION-W1 (2026-08-11) — resolve the session id from

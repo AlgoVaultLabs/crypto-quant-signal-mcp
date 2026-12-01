@@ -74,6 +74,7 @@ import { callTool, toMcpToolResult, type ValidatedToolInput } from './lib/tool-c
 import { getKnowledgeSearch, getChatStack, chatTierFor, ALLOWED_CHAT_MODELS } from './tools/knowledge-tools.js';
 import { initX402, settleX402Async, markX402Unserved, x402SettlementAction, buildX402PaymentRequiredResult } from './lib/x402.js';
 import { mountX402HttpRoutes, HTTP_TOOLS } from './lib/x402-http-routes.js';
+import { classifyMcpRequest, refuseMcpBatch } from './lib/mcp-request-class.js';
 import { mountOkxA2mcpRoutes } from './lib/okx-a2mcp.js';
 import { startAcpSellerWorker } from './channels/acp/seller-worker.js';
 import { PUBLIC_READONLY_TOOL_ANNOTATIONS } from './tool-annotations.js';
@@ -3916,23 +3917,26 @@ async function startHttp() {
   else await mountOAuth(app, oauthMode);
 
   app.all('/mcp', express.json(), async (req, res) => {
+    // OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01) — ONE classification of the body, and the batch
+    // refusal on the very next line: BEFORE the license, so a JSON-RPC array is never verified,
+    // claimed, dispatched, metered or settled. Payment used to be classified per HTTP request while
+    // the SDK dispatched per JSON-RPC message, and an array read as "no tool" and took the unbound
+    // x402 grant (one $0.01 proof → 1,014 priced results). From here on one request is one message,
+    // so the license, the x402 challenge below, both `/mcp` limiters (which count requests) and the
+    // settle decision describe the same single call — and every consumer below projects from `rc`
+    // instead of re-reading the body. `req.body` is handed on only to the transport.
+    const rc = classifyMcpRequest(req.method, req.body);
+    if (refuseMcpBatch(rc, res)) return;
+
     // OPS-X402-MCP-PRICE-BINDING-W1: for a priced `tools/call` POST, bind the x402
-    // grant/settle to the CALLED tool's effective price. Parse the tool name (+ its
-    // timeframe arg) so `resolveLicense` matches the proof against ONLY this tool's
-    // requirement, enforces the per-tool floor, and claims the nonce BEFORE settle.
-    // A cross-tool / underpaid / replayed proof → no x402 grant, no settle, and an
-    // `x402Downgrade.reason` we use below. Non-priced or non-tools/call requests pass
-    // no tool → the prior flattened behavior is unchanged.
-    const mcpBody = (req.method === 'POST' && req.body && typeof req.body === 'object')
-      ? (req.body as { method?: string; params?: { name?: string; arguments?: { timeframe?: unknown; exchange?: unknown } } })
-      : undefined;
-    const callTool = (mcpBody?.method === 'tools/call' && typeof mcpBody.params?.name === 'string')
-      ? mcpBody.params.name
-      : undefined;
+    // grant/settle to the CALLED tool's effective price, so `resolveLicense` matches the
+    // proof against ONLY this tool's requirement, enforces the per-tool floor, and claims
+    // the nonce BEFORE settle. A cross-tool / underpaid / replayed proof → no x402 grant,
+    // no settle, and an `x402Downgrade.reason` we use below. Non-priced or non-tools/call
+    // requests pass no tool → the proof is ignored and never settled (CH1 above).
+    const callTool = rc.tool ?? undefined;
     const isPricedTool = !!callTool && (HTTP_TOOLS as readonly string[]).includes(callTool);
-    const callTimeframe = typeof mcpBody?.params?.arguments?.timeframe === 'string'
-      ? (mcpBody.params.arguments.timeframe as string)
-      : undefined;
+    const callTimeframe = rc.timeframe ?? undefined;
 
     // Resolve license per-request using 3-tier gate: x402 → API key → free
     // Async because x402 verification hits the Facilitator
@@ -4004,14 +4008,14 @@ async function startHttp() {
     // implement elicitation, and does not change a byte of what the SDK returns. Fire-and-forget
     // and internally guarded, because a measurement must never be able to fail a tool call.
     try {
-      const cap = capabilityFromInitialize(req.body);
+      const cap = capabilityFromInitialize(rc.message);
       if (cap) recordHandshake(sessionId, cap);
     } catch { /* telemetry only */ }
 
     const requestAuthenticity = classifyTraffic({
       ua: req.headers['user-agent'] as string | undefined,
       ip: clientIp(req),
-      hadRealToolCall: (req.body as { method?: string } | undefined)?.method === 'tools/call',
+      hadRealToolCall: rc.method === 'tools/call',
       isInternalTier: license.tier === 'internal',
     });
 
@@ -4028,14 +4032,12 @@ async function startHttp() {
     // with the read-side filter on getSkillInvocationStats() + the
     // is_bot_internal column on skill_invocations (belt + suspenders defense).
     const skillSlugHeader = (req.headers['x-algovault-skill-slug'] as string | undefined)?.trim();
-    if (skillSlugHeader && req.method === 'POST' && req.body && typeof req.body === 'object' && license.tier !== 'internal') {
-      const body = req.body as { method?: string; params?: { name?: string } };
-      if (body.method === 'tools/call' && typeof body.params?.name === 'string') {
-        // Fire-and-forget; never blocks the request.
-        try {
-          logSkillInvocation(skillSlugHeader, body.params.name, sessionId, req.headers['user-agent'] as string | undefined, false);
-        } catch { /* best-effort */ }
-      }
+    // `callTool` is set only for a POST single `tools/call` with a string tool name (`rc`).
+    if (skillSlugHeader && callTool && license.tier !== 'internal') {
+      // Fire-and-forget; never blocks the request.
+      try {
+        logSkillInvocation(skillSlugHeader, callTool, sessionId, req.headers['user-agent'] as string | undefined, false);
+      } catch { /* best-effort */ }
     }
 
     // TG-BROADCAST-STACK-W1 CH6 (2026-05-28): track-token capture, BORN as the
@@ -4047,24 +4049,21 @@ async function startHttp() {
     // Idempotent per (session_id, token); first tools/call emits one
     // funnel_events row, subsequent calls suppressed. The bot's */10 cron
     // polls funnel_events for matching tokens. Fire-and-forget; non-blocking.
-    if (req.method === 'POST' && req.body && typeof req.body === 'object' && license.tier !== 'internal') {
-      const body = req.body as { method?: string; params?: { name?: string } };
-      if (body.method === 'tools/call' && typeof body.params?.name === 'string') {
-        const trackToken = resolveTrackTokenForRequest(req.headers as Record<string, unknown>);
-        if (trackToken && shouldEmitForRequest(sessionId ?? null, trackToken)) {
-          try {
-            recordFunnelEvent({
-              eventType: 'first_tool_call_with_track_token',
-              sessionId: sessionId ?? null,
-              licenseTier: license.tier,
-              meta: {
-                track_token: trackToken,
-                tool_name: body.params.name,
-                source: (req.headers['x-algovault-track-token'] ? 'header' : 'argv'),
-              },
-            });
-          } catch { /* best-effort; never blocks request */ }
-        }
+    if (callTool && license.tier !== 'internal') {
+      const trackToken = resolveTrackTokenForRequest(req.headers as Record<string, unknown>);
+      if (trackToken && shouldEmitForRequest(sessionId ?? null, trackToken)) {
+        try {
+          recordFunnelEvent({
+            eventType: 'first_tool_call_with_track_token',
+            sessionId: sessionId ?? null,
+            licenseTier: license.tier,
+            meta: {
+              track_token: trackToken,
+              tool_name: callTool,
+              source: (req.headers['x-algovault-track-token'] ? 'header' : 'argv'),
+            },
+          });
+        } catch { /* best-effort; never blocks request */ }
       }
     }
 
@@ -4124,12 +4123,9 @@ async function startHttp() {
     // fail-open; internal-tier excluded; the tools/list RESPONSE is byte-identical
     // (side-effect emit only — nothing here touches `res` or the envelope).
     if (
-      req.method === 'POST' &&
+      rc.method === 'tools/list' &&   // a POST single message (`rc`)
       sessionId &&
-      license.tier !== 'internal' &&
-      req.body &&
-      typeof req.body === 'object' &&
-      (req.body as { method?: string }).method === 'tools/list'
+      license.tier !== 'internal'
     ) {
       // GROWTH-AGENT-SIGNIN-OAUTH-W4-R2 CH1: + the UA, so a directory scanner's family is measurable.
       recordMcpToolsListEvent({ sessionId, licenseTier: license.tier, identityTier, userAgent: req.headers['user-agent'] ?? null });
@@ -4170,8 +4166,8 @@ async function startHttp() {
       // Narrowing the public `exchange` enum 17 -> 15 breaks any caller passing EDGEX/WEEX, and
       // `request_log` has no `exchange` column, so we could not count them. This is the ONLY seam
       // that sees the value: Zod validation runs inside the SDK's tool wrapper, so the tool handler
-      // never executes on a rejected call and cannot report it. The request body is already parsed
-      // (`mcpBody`, for the x402 price binding above), so this reads it and adds no work.
+      // never executes on a rejected call and cannot report it. The request body is already
+      // classified (`rc`, for the x402 price binding above), so this reads it and adds no work.
       //
       // Position is deliberate: BELOW the credential gate, so a refused caller is not counted —
       // consistent with 'a refusal claims nothing'. Observation only; it never blocks, and the SDK
@@ -4180,7 +4176,7 @@ async function startHttp() {
       // between the two points returns early), so the count also carries the request's own caller —
       // `recordNonPublicVenue` reads `keyed` and request_log's `ip_hash` from this scope.
       if (callTool) {
-        const venueArg = mcpBody?.params?.arguments?.exchange;
+        const venueArg = rc.exchange;
         if (typeof venueArg === 'string') recordNonPublicVenue(venueArg, callTool, license.tier);
       }
       try {
@@ -4203,7 +4199,7 @@ async function startHttp() {
             // (built from the CALLED tool's requirements), as a short-circuit (do NOT
             // dispatch to the transport). Shared builder so the envelope shape stays
             // identical to what the test asserts (no drift).
-            res.json(buildX402PaymentRequiredResult(callTool, x402Downgrade.reason, (req.body as { id?: unknown })?.id));
+            res.json(buildX402PaymentRequiredResult(callTool, x402Downgrade.reason, rc.id));
             return;
           }
           // Quota remains → serve free below (no x402 grant, no settle). Optional

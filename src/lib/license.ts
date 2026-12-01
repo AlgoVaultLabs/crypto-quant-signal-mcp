@@ -398,13 +398,25 @@ export interface X402Downgrade {
   reason: 'cross_tool' | 'insufficient' | 'replayed' | 'unavailable';
 }
 
-/** Optional binding context for `resolveLicense` — the priced MCP `tools/call` path
- * passes the called tool (+ its timeframe arg) so the x402 grant/settle binds to
- * THAT tool's price. Omitted (HTTP route, webhook authz, non-tools/call) → the
- * pre-binding flattened behavior is preserved byte-for-byte. */
+/** Optional binding context for `resolveLicense`.
+ *
+ * `tool` is the PRICED tool being called (the `/mcp` `tools/call` path and the REST `/x402/<tool>`
+ * route). It is the only thing that makes `resolveLicense` consult an x402 proof at all: with no
+ * tool the proof is ignored — never verified, never claimed, never settled — and the caller runs
+ * under their ordinary tier (OPS-AUDIT-REMEDIATION-HIGH-W3 CH1, SEC-01). `timeframe` carries the
+ * call's timeframe for the per-timeframe price floor. */
 export interface ResolveLicenseOpts {
   tool?: string;
   timeframe?: string;
+  /**
+   * OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 — set ONLY by the REST `/x402/<tool>` route, which must not
+   * claim the buyer's nonce before it has validated the body (a refused body leaves the proof
+   * spendable, so the buyer can fix the body and retry with it). With `tool`, the proof is verified
+   * against that tool's requirement and handed back UNBOUND as `pendingSettlement`, beside the
+   * caller's ordinary license: NO grant. The route then calls `bindAndClaimX402` itself, and only
+   * its grant carries tier `x402`.
+   */
+  deferBind?: boolean;
   /**
    * GROWTH-AGENT-SIGNIN-OAUTH-W1 R2.12 — set ONLY by the `/mcp` route. An OAuth access token
    * (`OAUTH_ACCESS_SHAPE`) resolves to its person's current credential there; on any other route
@@ -481,11 +493,14 @@ export function checkInternalBypass(
  * `X402_PAYMENT_REQUIRED` error keyed on THIS tool. A correct exact/over-price
  * proof for the called tool grants `tier:'x402'` + a claimed settlement (unchanged).
  *
- * When `opts.tool` is omitted (HTTP route — which keeps its OWN post-binding +
- * claim — webhook authz, or any non-tools/call request) the behavior is the prior
- * flattened verify: no per-tool bind, no claim, no downgrade field. This keeps the
- * single chokepoint (`verifyX402Payment` is reached only here) while leaving the
- * already-bound HTTP path untouched (it passes no tool → no double-claim).
+ * When `opts.tool` is omitted — every non-priced or non-tools/call `/mcp` request, `/api/chat`,
+ * webhook authz, the account and OAuth lookups — the x402 proof is IGNORED: not verified, not
+ * claimed, never settled, and the caller resolves to their ordinary tier. OPS-AUDIT-REMEDIATION-HIGH-W3
+ * CH1 deleted the unbound grant that used to live here (SEC-01: it granted `tier:'x402'` to any
+ * verified proof with no price floor and no claim, so a JSON-RPC array or an unpriced tool rode one
+ * proof, and `/api/chat` honoured a proof that was never claimed or settled). Tier `x402` now comes
+ * only from `bindAndClaimX402`. `opts.deferBind` (REST route only) verifies without binding; see
+ * `ResolveLicenseOpts`. `verifyX402Payment` is still reached only here.
  */
 export async function resolveLicense(
   headers: Record<string, string | undefined>,
@@ -499,45 +514,37 @@ export async function resolveLicense(
   // predicate can never see an unstamped license on the highest-trust path in the system.
   if (bypass) return { license: bypass };
 
-  // Tier 1: x402 payment proof (only if configured)
-  if (isX402Configured()) {
-    // Per-tool-bound path (priced MCP tools/call): verify against ONLY this tool's
-    // requirement so a cross-tool proof can't deep-equal a higher-priced route.
-    const x402Result = opts?.tool
-      ? await verifyX402Payment(headers, opts.tool)
-      : await verifyX402Payment(headers);
+  const authHeader = headers['authorization'] || headers['Authorization'];
+
+  // Tier 1: x402 payment proof — only for a PRICED tool, and only if x402 is configured.
+  if (opts?.tool && isX402Configured()) {
+    // Verify against ONLY this tool's requirement, so a cross-tool proof can't deep-equal a
+    // higher-priced route.
+    const x402Result = await verifyX402Payment(headers, opts.tool);
 
     if (x402Result.valid) {
       const pendingSettlement = x402Result._settlement
         ? { paymentPayload: x402Result._settlement.paymentPayload, requirements: x402Result._settlement.requirements }
         : undefined;
 
-      // Unbound callers (HTTP route / webhook authz) keep the prior behavior: grant
-      // x402 here; the HTTP route then re-asserts binding + claims the nonce itself.
-      if (!opts?.tool) {
-        // AUTH-THREE-STATE-W1 CH1: the payment proof IS the credential and it verified — RESOLVED.
-        // The API key is never consulted on this rail, which is why `/x402/*` is unaffected by the
-        // refusal (asserted in CH3 rather than assumed).
-        return { license: { tier: 'x402', key: null, outcome: 'RESOLVED' }, pendingSettlement };
+      // REST route: verified, NOT bound, NOT granted — it binds after validating the body.
+      if (opts.deferBind) {
+        const license = await resolveBearerAsync(authHeader, opts);
+        return { license, pendingSettlement };
       }
 
-      // Bound caller: enforce the effective-price floor for THIS tool (+ timeframe
-      // premium) AND claim the nonce BEFORE granting. Any failure → downgrade.
-      const downgrade = await bindAndClaimX402(pendingSettlement, opts.tool, opts.timeframe);
-      if (!downgrade) {
-        // Bound, price-checked and nonce-claimed — same RESOLVED reasoning as the unbound path.
-        return { license: { tier: 'x402', key: null, outcome: 'RESOLVED' }, pendingSettlement };
-      }
+      // Enforce the effective-price floor for THIS tool (+ timeframe premium) AND claim the
+      // nonce BEFORE granting. Any failure → downgrade.
+      const bound = await bindAndClaimX402(pendingSettlement, opts.tool, opts.timeframe);
+      if (bound.granted) return { license: bound.license, pendingSettlement: bound.pendingSettlement };
       // Fall through to API-key/free with the reason; pendingSettlement cleared
       // (no settle/charge) by NOT returning it below.
-      const authHeader = headers['authorization'] || headers['Authorization'];
       const license = await resolveBearerAsync(authHeader, opts);
-      return { license, x402Downgrade: downgrade };
+      return { license, x402Downgrade: bound.downgrade };
     }
   }
 
   // Tier 2: API key (env var or Authorization header) — validated via Stripe
-  const authHeader = headers['authorization'] || headers['Authorization'];
   const license = await resolveBearerAsync(authHeader, opts);
   return { license };
 }
@@ -559,18 +566,40 @@ async function resolveBearerAsync(authHeader: string | undefined, opts?: Resolve
 }
 
 /**
- * Bind a verified settlement to `tool`'s effective price and claim its nonce.
- * Returns `undefined` when the proof is a VALID, single-use payment for this tool
- * (→ caller grants x402 + settles); returns an `X402Downgrade` when it must NOT be
- * honored (cross-tool / underpay / replay / DB-error / empty nonce → caller
- * downgrades to free, no settle). Claim happens AFTER the binding check passes and
- * BEFORE the grant, so a replayed/wrong-tool proof never burns a claim it shouldn't.
+ * Why `bindAndClaimX402` refused, by NAME — a caller branches on these, never on truthiness
+ * (OPS-ZERO-VS-UNKNOWN-W3: a `!claimed` test re-collapses three claim states into two).
+ *   `UNBOUND`         — the proof is not a payment for THIS tool at its effective price; no claim
+ *                       was attempted.
+ *   `ALREADY_CLAIMED` — `tryClaimPayment`: the nonce is already spent (or absent). Terminal.
+ *   `INDETERMINATE`   — `tryClaimPayment`: the claim could not be evaluated (database fault). The
+ *                       buyer's nonce is unspent, so a retry is correct.
  */
-async function bindAndClaimX402(
+export type X402BindRefusal = 'UNBOUND' | 'ALREADY_CLAIMED' | 'INDETERMINATE';
+
+/**
+ * The result of `bindAndClaimX402`: a grant (the ONLY place tier `x402` is minted for the x402
+ * proof rail) or the refusal — its `outcome` by name, plus the `/mcp` downgrade reason, both set
+ * here and only here.
+ */
+export type X402Binding =
+  | { granted: true; license: LicenseInfo; pendingSettlement: PendingSettlement }
+  | { granted: false; outcome: X402BindRefusal; downgrade: X402Downgrade };
+
+/**
+ * Bind a verified settlement to `tool`'s effective price and claim its nonce — the ONE source of
+ * tier `x402` for an x402 proof (OPS-AUDIT-REMEDIATION-HIGH-W3 CH1: `/mcp` reaches it through
+ * `resolveLicense({tool})`, the REST `/x402/<tool>` route calls it directly after validating the
+ * body). Grants when the proof is a VALID, single-use payment for this one tool at its price
+ * (→ the caller serves, then settles); otherwise returns the downgrade reason (cross-tool / underpay /
+ * replay / DB-error / empty nonce → the caller serves nothing paid and settles nothing). Claim
+ * happens AFTER the binding check passes and BEFORE the grant, so a replayed/wrong-tool proof never
+ * burns a claim it shouldn't.
+ */
+export async function bindAndClaimX402(
   pendingSettlement: PendingSettlement | undefined,
   tool: string,
   timeframe?: string,
-): Promise<X402Downgrade | undefined> {
+): Promise<X402Binding> {
   // (1) Effective-price + identity floor for THIS tool (asset/network/payTo +
   // amount ≥ effective(tool, timeframe)). Rejects the cross-tool downgrade and the
   // premium-timeframe underpay. paymentMatchesToolRoute default-denies on a missing
@@ -578,9 +607,9 @@ async function bindAndClaimX402(
   // matching reason (identity mismatch → cross_tool; amount underpay → insufficient)
   // so the handler advertises the right `reason`. The two stay in lockstep
   // (`classify === 'ok'` iff `paymentMatchesToolRoute === true`).
-  if (!paymentMatchesToolRoute(pendingSettlement, tool, timeframe)) {
+  if (!paymentMatchesToolRoute(pendingSettlement, tool, timeframe) || !pendingSettlement) {
     const cls = classifyToolRouteMismatch(pendingSettlement, tool, timeframe);
-    return { reason: cls === 'insufficient' ? 'insufficient' : 'cross_tool' };
+    return { granted: false, outcome: 'UNBOUND', downgrade: { reason: cls === 'insufficient' ? 'insufficient' : 'cross_tool' } };
   }
 
   // (2) Single-use claim BEFORE the grant — close the pre-settle replay window.
@@ -619,10 +648,13 @@ async function bindAndClaimX402(
   // contract and out of this wave's scope to change.
   const rail = railForRequirement(pendingSettlement?.requirements);
   const outcome = await tryClaimPayment(nonce ?? '', tool, amount, payerWallet, rail);
-  if (outcome === 'INDETERMINATE') return { reason: 'unavailable' };
-  if (outcome === 'ALREADY_CLAIMED') return { reason: 'replayed' };
+  if (outcome === 'INDETERMINATE') return { granted: false, outcome, downgrade: { reason: 'unavailable' } };
+  if (outcome === 'ALREADY_CLAIMED') return { granted: false, outcome, downgrade: { reason: 'replayed' } };
 
-  return undefined; // valid, single-use payment for this tool → grant + settle
+  // Valid, single-use payment for this tool → grant + settle. AUTH-THREE-STATE-W1 CH1: the payment
+  // proof IS the credential and it verified, bound and claimed — RESOLVED. The API key is never
+  // consulted for the grant, which is why `/x402/*` is unaffected by the credential refusal.
+  return { granted: true, license: { tier: 'x402', key: null, outcome: 'RESOLVED' }, pendingSettlement };
 }
 
 /**
