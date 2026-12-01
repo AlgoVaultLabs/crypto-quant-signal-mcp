@@ -400,21 +400,23 @@ function main() {
   const missing = REQUIRED_RENDERERS.filter((name) => !corpus.some(({ src }) => new RegExp(String.raw`function\s+${name}\s*\(`).test(src)));
   if (missing.length) emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: the corpus lacks ${missing.join(', ')} — refusing a vacuous pass`]);
 
+  // Both FAIL causes are reported together, so a stale TRUSTED entry never hides the findings.
   const stale = staleTrusted(read);
-  if (stale.length) emit(VERDICT, 'FAIL', 1, ['✖ escape-lint: TRUSTED entries that no longer resolve to a definition (re-review or remove them):', ...stale.map((x) => '   - ' + x)]);
-
   const offenders = [];
   for (const { f, src } of corpus) {
     for (const h of findInterpolations(src, f)) offenders.push(`${f}:${h.line}  ${h.expr}  →  ${h.text}`);
   }
   const pages = corpus.filter(({ f }) => f.startsWith('landing/')).length;
   const scope = `${corpus.length} file(s): ${pages} landing page(s) + ${corpus.length - pages} function-rendered src file(s)`;
-  if (offenders.length) {
+  if (stale.length || offenders.length) {
     emit(VERDICT, 'FAIL', 1, [
-      `✖ escape-lint: ${offenders.length} unescaped interpolation(s) into an HTML sink across ${scope}:`,
-      ...offenders.map((o) => '   - ' + o),
-      '',
-      '  Wrap the value in escapeHtml(...) — src/lib/html-escape.ts (server) / ESCAPE_HTML_CLIENT_SRC (client script).',
+      ...(stale.length ? ['✖ escape-lint: TRUSTED entries that no longer resolve to a definition (re-review or remove them):', ...stale.map((x) => '   - ' + x)] : []),
+      ...(offenders.length ? [
+        `✖ escape-lint: ${offenders.length} unescaped interpolation(s) into an HTML sink across ${scope}:`,
+        ...offenders.map((o) => '   - ' + o),
+        '',
+        '  Wrap the value in escapeHtml(...) — src/lib/html-escape.ts (server) / ESCAPE_HTML_CLIENT_SRC (client script).',
+      ] : []),
     ]);
   }
   console.log(`✓ escape-lint: no unescaped interpolation into an HTML sink across ${scope}.`);
