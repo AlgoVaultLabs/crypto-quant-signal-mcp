@@ -409,15 +409,6 @@ export interface ResolveLicenseOpts {
   tool?: string;
   timeframe?: string;
   /**
-   * OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 — set ONLY by the REST `/x402/<tool>` route, which must not
-   * claim the buyer's nonce before it has validated the body (a refused body leaves the proof
-   * spendable, so the buyer can fix the body and retry with it). With `tool`, the proof is verified
-   * against that tool's requirement and handed back UNBOUND as `pendingSettlement`, beside the
-   * caller's ordinary license: NO grant. The route then calls `bindAndClaimX402` itself, and only
-   * its grant carries tier `x402`.
-   */
-  deferBind?: boolean;
-  /**
    * GROWTH-AGENT-SIGNIN-OAUTH-W1 R2.12 — set ONLY by the `/mcp` route. An OAuth access token
    * (`OAUTH_ACCESS_SHAPE`) resolves to its person's current credential there; on any other route
    * (no `oauth`) the same token is TOKEN_INVALID. With `MCP_OAUTH` off it is MALFORMED and served,
@@ -425,6 +416,17 @@ export interface ResolveLicenseOpts {
    */
   oauth?: boolean;
 }
+
+/**
+ * The verify-only form of `resolveLicense` — used ONLY by the REST `/x402/<tool>` route
+ * (OPS-AUDIT-REMEDIATION-HIGH-W3 CH1). That route must not claim the buyer's nonce before it has
+ * validated the body (a refused body leaves the proof spendable, so the buyer can fix the body and
+ * retry with it), so it asks for the verified settlement of `tool`'s proof and NOTHING else: no bind,
+ * no claim, no grant, and no bearer lookup (review 1 F2 — the route used to resolve the caller's key,
+ * a Stripe validation or a free-key DB read, and throw the license away). It then binds through
+ * `bindAndClaimX402`, whose grant is the only source of tier `x402`.
+ */
+export type ResolveVerifyOnlyOpts = ResolveLicenseOpts & { tool: string; deferBind: true };
 
 /**
  * Internal-bypass check (BOT-W1 / D1-C, 2026-05-08).
@@ -499,13 +501,24 @@ export function checkInternalBypass(
  * CH1 deleted the unbound grant that used to live here (SEC-01: it granted `tier:'x402'` to any
  * verified proof with no price floor and no claim, so a JSON-RPC array or an unpriced tool rode one
  * proof, and `/api/chat` honoured a proof that was never claimed or settled). Tier `x402` now comes
- * only from `bindAndClaimX402`. `opts.deferBind` (REST route only) verifies without binding; see
- * `ResolveLicenseOpts`. `verifyX402Payment` is still reached only here.
+ * only from `bindAndClaimX402`.
+ *
+ * The verify-only form (`ResolveVerifyOnlyOpts`, the REST route) returns `{ pendingSettlement }` and
+ * nothing else — see `verifyX402Settlement`. `verifyX402Payment` is reached only through
+ * `verifyProofForTool`, its one call site.
  */
-export async function resolveLicense(
+export function resolveLicense(
+  headers: Record<string, string | undefined>,
+  opts: ResolveVerifyOnlyOpts,
+): Promise<{ pendingSettlement?: PendingSettlement }>;
+export function resolveLicense(
   headers: Record<string, string | undefined>,
   opts?: ResolveLicenseOpts,
-): Promise<{ license: LicenseInfo; pendingSettlement?: PendingSettlement; x402Downgrade?: X402Downgrade }> {
+): Promise<{ license: LicenseInfo; pendingSettlement?: PendingSettlement; x402Downgrade?: X402Downgrade }>;
+export async function resolveLicense(
+  headers: Record<string, string | undefined>,
+  opts?: ResolveLicenseOpts & { deferBind?: true },
+): Promise<{ license?: LicenseInfo; pendingSettlement?: PendingSettlement; x402Downgrade?: X402Downgrade }> {
   // Tier 0 (BOT-W1 / D1-C): internal bypass for AlgoVault Telegram bot
   const bypass = checkInternalBypass(headers);
   // AUTH-THREE-STATE-W1 CH1: a bypass caller IS an established principal — the bypass header is the
@@ -514,28 +527,22 @@ export async function resolveLicense(
   // predicate can never see an unstamped license on the highest-trust path in the system.
   if (bypass) return { license: bypass };
 
+  // Verify-only (the REST route): the verified settlement and NOTHING else — no bind, no claim, no
+  // grant, no bearer lookup (OPS-AUDIT-REMEDIATION-HIGH-W3 review 1 F2).
+  if (opts?.deferBind && opts.tool) return { pendingSettlement: await verifyX402Settlement(headers, opts.tool) };
+
   const authHeader = headers['authorization'] || headers['Authorization'];
 
   // Tier 1: x402 payment proof — only for a PRICED tool, and only if x402 is configured.
   if (opts?.tool && isX402Configured()) {
     // Verify against ONLY this tool's requirement, so a cross-tool proof can't deep-equal a
     // higher-priced route.
-    const x402Result = await verifyX402Payment(headers, opts.tool);
+    const proof = await verifyProofForTool(headers, opts.tool);
 
-    if (x402Result.valid) {
-      const pendingSettlement = x402Result._settlement
-        ? { paymentPayload: x402Result._settlement.paymentPayload, requirements: x402Result._settlement.requirements }
-        : undefined;
-
-      // REST route: verified, NOT bound, NOT granted — it binds after validating the body.
-      if (opts.deferBind) {
-        const license = await resolveBearerAsync(authHeader, opts);
-        return { license, pendingSettlement };
-      }
-
+    if (proof.valid) {
       // Enforce the effective-price floor for THIS tool (+ timeframe premium) AND claim the
       // nonce BEFORE granting. Any failure → downgrade.
-      const bound = await bindAndClaimX402(pendingSettlement, opts.tool, opts.timeframe);
+      const bound = await bindAndClaimX402(proof.pendingSettlement, opts.tool, opts.timeframe);
       if (bound.granted) return { license: bound.license, pendingSettlement: bound.pendingSettlement };
       // Fall through to API-key/free with the reason; pendingSettlement cleared
       // (no settle/charge) by NOT returning it below.
@@ -547,6 +554,39 @@ export async function resolveLicense(
   // Tier 2: API key (env var or Authorization header) — validated via Stripe
   const license = await resolveBearerAsync(authHeader, opts);
   return { license };
+}
+
+/**
+ * Verify an x402 proof against `tool`'s requirement and return ONLY the verified settlement: no bind,
+ * no claim, no grant, no bearer lookup. `undefined` when x402 is off, no proof verifies, or the
+ * verified proof carries no settlement — each of which the REST route answers with the 402 challenge.
+ * (OPS-AUDIT-REMEDIATION-HIGH-W3 review 1 F2; reached by the route through `resolveLicense`'s
+ * verify-only form.)
+ */
+export async function verifyX402Settlement(
+  headers: Record<string, string | undefined>,
+  tool: string,
+): Promise<PendingSettlement | undefined> {
+  if (!isX402Configured()) return undefined;
+  return (await verifyProofForTool(headers, tool)).pendingSettlement;
+}
+
+/**
+ * The ONE `verifyX402Payment` call site in `src/**` (pinned by tests/x402-mcp-binding.test.ts): the
+ * proof is matched against `tool`'s own requirement, never the flattened cross-tool pool.
+ */
+async function verifyProofForTool(
+  headers: Record<string, string | undefined>,
+  tool: string,
+): Promise<{ valid: boolean; pendingSettlement?: PendingSettlement }> {
+  const x402Result = await verifyX402Payment(headers, tool);
+  if (!x402Result.valid) return { valid: false };
+  return {
+    valid: true,
+    pendingSettlement: x402Result._settlement
+      ? { paymentPayload: x402Result._settlement.paymentPayload, requirements: x402Result._settlement.requirements }
+      : undefined,
+  };
 }
 
 /**

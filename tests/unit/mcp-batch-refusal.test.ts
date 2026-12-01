@@ -245,7 +245,7 @@ describe('AC 1.3 — a single priced call with a valid bound proof: 1 bind, 1 cl
 
 // ── the route's wiring, pinned against the source ────────────────────────────────
 
-describe('src/index.ts — the /mcp route classifies once, refuses a batch first, and never re-reads the body', () => {
+describe('src/index.ts — the /mcp route classifies once, refuses a batch first, and its payment path never re-reads the body', () => {
   const src = readFileSync(resolve(ROOT, 'src', 'index.ts'), 'utf8');
   const start = src.indexOf("app.all('/mcp', express.json()");
   const end = src.indexOf('mountX402HttpRoutes(app)', start);
@@ -269,7 +269,12 @@ describe('src/index.ts — the /mcp route classifies once, refuses a batch first
     }
   });
 
-  it('after the classification, req.body is handed only to the transport — no consumer re-reads it', () => {
+  // Scope (review 1 F3): this pins the route's OWN text. Two helpers it calls read `req.body`
+  // themselves — `applyCredentialRefusal` (src/index.ts) and the OAuth `applyChallenge`
+  // (src/lib/oauth/challenge.ts) — which this scan cannot see; after the refusal they only ever
+  // receive a single object, so they read the message `rc` describes. The claim here is the payment
+  // path: license, x402 PAYMENT_REQUIRED and settle.
+  it('the payment path (license, x402 PAYMENT_REQUIRED, settle) projects from rc — the route text hands req.body only to the transport', () => {
     const at = route.indexOf('if (refuseMcpBatch(rc, res)) return;');
     expect(at).toBeGreaterThan(0); // the anchor exists, or the scan below would read nothing and pass
     const after = route.slice(at);
@@ -283,6 +288,7 @@ describe('src/index.ts — the /mcp route classifies once, refuses a batch first
     expect(route).toContain('const callTimeframe = rc.timeframe ?? undefined;');
     expect(route).toContain('const isPricedTool = !!callTool && (HTTP_TOOLS as readonly string[]).includes(callTool);');
     expect(route).toContain('{ tool: callTool, timeframe: callTimeframe, oauth: true }');
+    expect(route).toContain('buildX402PaymentRequiredResult(callTool, x402Downgrade.reason, rc.id)');
     expect(route).not.toMatch(/\bmcpBody\b/); // the second parse of the body is gone
   });
 });

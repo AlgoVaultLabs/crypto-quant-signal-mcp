@@ -290,10 +290,11 @@ export function mountX402HttpRoutes(app: Express): string[] {
       const startMs = Date.now();
       // OPS-AUDIT-REMEDIATION-HIGH-W3 CH1 (SEC-01) — verify only; NO grant here. The proof is
       // verified against THIS tool's requirement (the facilitator call) and handed back UNBOUND
-      // (`deferBind`). Tier `x402` comes only from `bindAndClaimX402` below, after the body has
-      // validated, so a refused body never burns the buyer's nonce. Until 2026-12 this call took
-      // the unbound grant — `tier:'x402'` for any verified proof, from the flattened cross-tool
-      // pool — and the route re-bound it by hand; that grant is deleted.
+      // (`deferBind`) — the settlement alone: no license, so no bearer lookup either (review 1 F2).
+      // Tier `x402` comes only from `bindAndClaimX402` below, after the body has validated, so a
+      // refused body never burns the buyer's nonce. Until 2026-12 this call took the unbound grant —
+      // `tier:'x402'` for any verified proof, from the flattened cross-tool pool — and the route
+      // re-bound it by hand; that grant is deleted.
       const { pendingSettlement: verified } = await resolveLicense(
         req.headers as Record<string, string | undefined>,
         { tool, deferBind: true },

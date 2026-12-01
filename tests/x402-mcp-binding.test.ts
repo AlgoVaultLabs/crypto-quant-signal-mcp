@@ -21,6 +21,11 @@
  * valid proof and never produced an `x402Downgrade`).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const ROOT = join(__dirname, '..');
 
 // ── Controllable mocks for the x402 primitives + idempotency store ──
 // resolveLicense calls: isX402Configured(), verifyX402Payment(headers, tool?),
@@ -39,6 +44,8 @@ const mockState = {
   lastVerifyTool: undefined as string | undefined,
   verifyCalls: 0,
   claimCalls: 0,
+  /** Stripe validations + free-key store reads: every way a bearer can be resolved */
+  bearerLookups: 0,
 };
 
 vi.mock('../src/lib/x402.js', () => ({
@@ -76,7 +83,18 @@ vi.mock('../src/lib/x402-idempotency-store.js', async (importOriginal) => ({
 // Stripe must not be hit on the downgrade-to-free path (no auth header → no call),
 // but mock it defensively so an accidental call can't reach the network.
 vi.mock('../src/lib/stripe.js', () => ({
-  validateApiKey: async () => ({ valid: false }),
+  validateApiKey: async () => {
+    mockState.bearerLookups += 1;
+    return { valid: false };
+  },
+}));
+// The other way a bearer resolves: an `av_free_` key reads the free-key store (a DB round trip).
+vi.mock('../src/lib/free-keys-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lib/free-keys-store.js')>()),
+  lookupFreeKey: async () => {
+    mockState.bearerLookups += 1;
+    return null;
+  },
 }));
 
 let license: typeof import('../src/lib/license.js');
@@ -89,6 +107,7 @@ beforeEach(async () => {
   mockState.lastVerifyTool = undefined;
   mockState.verifyCalls = 0;
   mockState.claimCalls = 0;
+  mockState.bearerLookups = 0;
   vi.resetModules();
   license = await import('../src/lib/license.js');
 });
@@ -123,9 +142,47 @@ describe('resolveLicense({tool}) — per-tool verify binding', () => {
     expect(mockState.verifyCalls).toBe(1);
     expect(mockState.lastVerifyTool).toBe('get_trade_signal');
     expect(mockState.claimCalls).toBe(0); // the route claims through bindAndClaimX402 after validating
-    expect(res.license.tier).toBe('free');
     expect(res.pendingSettlement).toBeDefined();
-    expect(res.x402Downgrade).toBeUndefined();
+    expect('license' in res, 'a verify-only call returns no license to serve under').toBe(false);
+    expect('x402Downgrade' in res).toBe(false);
+  });
+});
+
+// OPS-AUDIT-REMEDIATION-HIGH-W3 review 1 F2: the verify-only call resolved the caller's bearer — a
+// Stripe validation or a free-key DB read, possibly an INDETERMINATE event — for a license the REST
+// route threw away. It now returns the verified settlement and nothing else.
+describe('the verify-only path never resolves the bearer', () => {
+  for (const key of ['av_live_' + 'a'.repeat(24), 'av_free_' + 'b'.repeat(24)]) {
+    it(`x-payment + authorization (${key.slice(0, 8)}…) with {tool, deferBind:true} → 0 bearer lookups`, async () => {
+      const res = await license.resolveLicense(
+        { 'x-payment': 'present', authorization: `Bearer ${key}` },
+        { tool: 'get_trade_signal', deferBind: true },
+      );
+      expect(mockState.bearerLookups).toBe(0);
+      expect(mockState.verifyCalls).toBe(1);
+      expect(mockState.claimCalls).toBe(0);
+      expect(res.pendingSettlement).toBeDefined();
+    });
+  }
+
+  it('the counter is live: the same headers on the binding path DO resolve the bearer when the proof is refused', async () => {
+    mockState.bindOk = false;
+    const res = await license.resolveLicense(
+      { 'x-payment': 'present', authorization: `Bearer av_live_${'a'.repeat(24)}` },
+      { tool: 'get_trade_signal', timeframe: '4h' },
+    );
+    expect(res.x402Downgrade).toBeDefined();
+    expect(mockState.bearerLookups).toBe(1);
+  });
+
+  it('verifyX402Payment keeps ONE call site in src/**', () => {
+    const files = execFileSync('git', ['ls-files', 'src'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((f) => f.endsWith('.ts'));
+    expect(files.length).toBeGreaterThan(100); // the corpus is the real tree, not an empty listing
+    const sites = files.flatMap((f) => {
+      const code = readFileSync(join(ROOT, f), 'utf8').replace(/(^|[^:])\/\/[^\n]*/g, '$1 ').replace(/\/\*[\s\S]*?\*\//g, ' ');
+      return (code.match(/(?<!function )verifyX402Payment\(/g) ?? []).map(() => f);
+    });
+    expect(sites).toEqual(['src/lib/license.ts']);
   });
 });
 

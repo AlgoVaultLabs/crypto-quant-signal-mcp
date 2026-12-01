@@ -3921,10 +3921,12 @@ async function startHttp() {
     // refusal on the very next line: BEFORE the license, so a JSON-RPC array is never verified,
     // claimed, dispatched, metered or settled. Payment used to be classified per HTTP request while
     // the SDK dispatched per JSON-RPC message, and an array read as "no tool" and took the unbound
-    // x402 grant (one $0.01 proof → 1,014 priced results). From here on one request is one message,
-    // so the license, the x402 challenge below, both `/mcp` limiters (which count requests) and the
-    // settle decision describe the same single call — and every consumer below projects from `rc`
-    // instead of re-reading the body. `req.body` is handed on only to the transport.
+    // x402 grant (one $0.01 proof → 1,014 priced results). From here on one request is one message
+    // (the `/mcp` limiters, which run before this route, count it once). The PAYMENT path projects
+    // from `rc` and never re-reads the body: the license (`callTool`, `callTimeframe`), the x402
+    // PAYMENT_REQUIRED result (`rc.id`) and the settle decision. Two helpers below still read
+    // `req.body` themselves — `applyCredentialRefusal` and the OAuth `applyChallenge` — and after the
+    // refusal only a single object can reach them, so they read the same message `rc` describes.
     const rc = classifyMcpRequest(req.method, req.body);
     if (refuseMcpBatch(rc, res)) return;
 
