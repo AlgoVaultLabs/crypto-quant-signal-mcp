@@ -9,7 +9,9 @@
  *
  * HOW. Each inline snapshot was captured by this wave with `vitest -u` against the PRE-change
  * renderers (the tree at ee0c3fb0 plus `export` on three src/index.ts renderers, nothing else), then
- * the renderers were changed and the snapshots were left alone. `dom` hashes the whole document with
+ * the renderers were changed and the snapshots were left alone. The sign-in card's snapshot was
+ * captured the same way later, at 6ec2716d, where src/lib/signin-component.ts was still byte-identical
+ * to ee0c3fb0 (an empty `git diff`). `dom` hashes the whole document with
  * every <script> and <style> removed (each element, attribute and text node); `text` hashes its
  * whitespace-normalised text. The capture log is in the vault record
  * (audits/OPS-AUDIT-REMEDIATION-HIGH-W3/evidence.md § CH2). A later wave that changes one of these
@@ -605,6 +607,53 @@ describe('/welcome (getWelcomePageHtml) — renders the same document', () => {
         "chars": 2108,
         "dom": "113a083f9bd88135",
         "text": "fca908a35c5114a5",
+      }
+    `);
+  });
+});
+
+// ── the shared sign-in card ──────────────────────────────────────────────────────────────────
+
+describe('the shared sign-in card (renderSigninComponent, on /welcome, /account and /referral) — renders the same document', () => {
+  it('start-free reveal, then the email form', async () => {
+    const { renderSigninComponent } = await import('../../src/lib/signin-component.js');
+    const html = '<!doctype html><html><head><title>sign-in card</title></head><body>'
+      + renderSigninComponent({ page: 'welcome', oauthProviders: { google: true, github: true }, newSignupEnabled: true, src: 'fixture_src' })
+      + '</body></html>';
+    const p = boot(html, '/welcome', {
+      '/api/start-free': { ok: true, key: 'av_free_fixture0123456789', signal: { verdict: 'BUY', confidence: 72 } },
+      '/api/signup-email': { ok: true },
+    });
+    const d = p.doc;
+    const states: Record<string, unknown> = { load: fingerprint(d) };
+    (d.querySelector('.avsi-startfree') as HTMLButtonElement).click();
+    await waitFor(() => (d.querySelector('.avsi-startfree-result')?.innerHTML ?? '') !== '', 'sign-in start-free');
+    expect(textOf(d, '.avsi-startfree-result')).toContain('BTC 1h: BUY · confidence 72');
+    expect(textOf(d, '.avsi-startfree-result')).toContain('av_free_fixture0123456789');
+    states.startFree = fingerprint(d);
+    (d.querySelector('.avsi-email-input') as HTMLInputElement).value = 'ada@example.com';
+    d.querySelector('.avsi-email-form')!.dispatchEvent(new p.window.Event('submit', { cancelable: true }));
+    await waitFor(() => (d.querySelector('.avsi-email-msg')?.textContent ?? '').includes('Check your email'), 'sign-in email');
+    states.email = fingerprint(d);
+    expect(p.fetched).toEqual(['/api/start-free', '/api/signup-email']);
+    expect(p.errors).toEqual([]);
+    expect(states).toMatchInlineSnapshot(`
+      {
+        "email": {
+          "chars": 466,
+          "dom": "033904f95fd7fd9a",
+          "text": "d6a178b1fa69d84c",
+        },
+        "load": {
+          "chars": 311,
+          "dom": "e994357e4cb2b1b3",
+          "text": "e601335e6ff82ebf",
+        },
+        "startFree": {
+          "chars": 420,
+          "dom": "b89797815042fd54",
+          "text": "f331f7aa9232e386",
+        },
       }
     `);
   });
