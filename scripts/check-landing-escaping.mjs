@@ -1,22 +1,35 @@
 #!/usr/bin/env node
 // @ts-check
 /**
- * check-landing-escaping.mjs — escape-lint for static landing pages.
+ * check-landing-escaping.mjs — escape-lint for every page we render: the static landing pages AND the
+ * function-rendered HTML of src/**.
  *
- * AUTHORED by OPS-AUDIT-REMEDIATION-CRITICAL-W1 as the generator-level fix for SEC-01: a
- * reflected DOM XSS on https://algovault.com/verify. `landing/verify.html` read `?signalId=` /
- * `?id=` / `?hash=`, auto-invoked the lookup on page load, and concatenated the RAW parameter
- * into an `innerHTML` string. `landing/index.html` already had an `escapeHtml` helper (17 call
- * sites); `verify.html` had ZERO. That asymmetry is exactly what this canary makes impossible.
+ * HISTORY. AUTHORED by OPS-AUDIT-REMEDIATION-CRITICAL-W1 for a reflected DOM XSS on /verify:
+ * `landing/verify.html` concatenated a raw URL parameter into an `innerHTML` string. It scanned
+ * `landing/**.html` only. OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02 + SEC-07) found the same class one
+ * layer over, where this lint could not see it: an anonymous `get_market_regime` coin stored in
+ * request_log ran in the admin `/dashboard` (`'<td>' + d.asset`), and `/track-record` concatenated
+ * caller/venue strings into `innerHTML`. 151 hits across 6 function-rendered pages. The corpus is now
+ * CONSTRUCTED from every tracked file that emits HTML, so a new renderer is covered the day it lands.
  *
- * RULE: in any landing page, a value interpolated into an `innerHTML` / `insertAdjacentHTML` /
- * `document.write` string must be a literal, a local style/config constant, or wrapped in an
- * escaping helper. An unwrapped identifier fails the gate.
+ * RULE: a value placed into an HTML string — concatenated next to an HTML-building string literal, in a
+ * ternary / `||` branch of one, or interpolated into an `innerHTML` / `insertAdjacentHTML` /
+ * `document.write` template — must be a literal, a local style constant, an inert numeric wrapper, or
+ * wrapped in the ONE escaping helper `escapeHtml(...)` (src/lib/html-escape.ts; landing pages carry their
+ * own). Per-page escapers (`esc`, `escSlug`, …) are not accepted: one definition, injected once.
+ * A formatter that returns markup (and escapes its own inputs), a numeric-only formatter and a
+ * page-constant CSS/JS string are accepted only by NAME, per FILE, from the TRUSTED list below, and every
+ * entry must resolve to a definition in its file.
  *
  * Usage:
- *   node scripts/check-landing-escaping.mjs             # lint landing/**.html
- *   node scripts/check-landing-escaping.mjs --self-test # prove the detector both fires and doesn't
- * Exit: 0 = clean · 1 = unescaped interpolation found (or self-test failed).
+ *   node scripts/check-landing-escaping.mjs             # lint the constructed corpus
+ *   node scripts/check-landing-escaping.mjs --self-test # prove the detector fires and stays silent
+ * Tokens (callers gate on the TOKEN, never the exit code):
+ *   LANDING_ESCAPING_VERDICT=PASS|FAIL|INDETERMINATE     exit 0 | 1 | 3
+ *   LANDING_ESCAPING_SELFTEST=PASS|FAIL                   exit 0 | 1   (--self-test)
+ * INDETERMINATE: the corpus could not be read or listed, it lacks the /dashboard or /track-record
+ * renderer (vacuity guard: a corpus that misses the pages this gate exists for proves nothing), or the
+ * built-in self-test failed (a detector that cannot fire cannot pass anything).
  */
 
 import { readFileSync, existsSync } from 'node:fs';
@@ -26,37 +39,143 @@ import { dirname, join, resolve } from 'node:path';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
+const VERDICT = 'LANDING_ESCAPING_VERDICT';
+const SELFTEST = 'LANDING_ESCAPING_SELFTEST';
 
-/** Wrappers that render a value inert. Anything else interpolated is a finding. */
-const SAFE_WRAPPERS = /^(escapeHtml|safeUrl|encodeURIComponent|encodeURI|Number|parseInt|parseFloat|String\(\s*Number)\s*\(/;
+/** Inert wrappers: the escaping helper and URL encoders. Must wrap the WHOLE operand. */
+const ESCAPERS = new Set(['escapeHtml', 'safeUrl', 'encodeURIComponent', 'encodeURI']);
+/** Numeric coercions; their result may be formatted further (NUMERIC_TAIL), nothing else may follow. */
+const NUMERIC = /^(Number|parseInt|parseFloat|Math\.[a-z][A-Za-z]*)$/;
+const NUMERIC_TAIL = /^(?:\.(?:toFixed|toLocaleString|toPrecision)\([^()]*\))*$/;
 
-/** Local presentation constants — not data, never attacker-controlled. */
+/** Local presentation constants of the landing pages — not data, never attacker-controlled. */
 const SAFE_IDENTIFIERS = /^(rowStyle|labelStyle|valueStyle|cardStyle|style|cls|className|API_BASE|BASE|TZ)$/;
 
 /**
+ * TRUSTED, by NAME and FILE. Each entry is a formatter or constant whose output is safe by construction;
+ * the reason says why. An entry trusts only `name` or `name(...)` as the whole operand, only in its own
+ * file, and the gate refuses an entry that no longer resolves to a definition there.
+ * @type {Record<string, Record<string, string>>}
+ */
+export const TRUSTED = {
+  'src/index.ts': {
+    fmtTs: 'markup formatter (/dashboard): a fixed <span> for "never", else the ISO minute or escapeHtml(input)',
+    railNetsHtml: 'markup formatter (/dashboard rails): escapeHtml on every label and CAIP-2 id, fixed tags',
+    railStatusHtml: 'markup formatter (/dashboard rails): fixed spans, escapeHtml(darkReason)',
+    observedListHtml: 'markup formatter (/dashboard rails): escapeHtml(name), escapeHtml(n)',
+    badge: 'markup formatter (/track-record): escapeHtml(sig) in the class and the text',
+    tierBadge: 'markup formatter (/track-record): constant colours, escapeHtml(tier)',
+    timeAgo: 'numeric-only output (/track-record): Math.floor(...) + a fixed unit',
+  },
+  'src/lib/funnel-dashboard-html.ts': {
+    f: 'numeric-only output: Math.round(n).toLocaleString(), or a fixed dash',
+    pct: 'numeric-only output: (x*100).toFixed(1)+"%", or a fixed dash',
+  },
+  'src/lib/subscriber-attribution.ts': {
+    money: 'text formatter: Number(a).toFixed(2), escapeHtml(currency)',
+    card: 'markup formatter: escapeHtml on its count, label and breakdown',
+    dur: 'numeric-only output: Number(s) and a fixed unit',
+    css: 'page-constant CSS of renderSubscribersAdminHtml (must not be escaped)',
+    js: 'page-constant client script of renderSubscribersAdminHtml (must not be escaped)',
+  },
+};
+
+/** The renderers this gate exists for: the corpus must contain both, or the verdict is INDETERMINATE. */
+const REQUIRED_RENDERERS = ['getDashboardHtml', 'getPerformanceDashboardHtml'];
+
+/** A src file emits HTML when it carries a document, or touches an HTML sink. */
+const EMITS_HTML = /<!doctype html|<html[\s>]|innerHTML|insertAdjacentHTML|document\.write/i;
+
+/** Call arguments: one nested level of parentheses. */
+const ARGS = String.raw`\((?:[^()]|\([^()]*\))*\)`;
+/**
+ * One operand: an identifier (not itself a property, so `x.toFixed(1)` is never read as `toFixed(1)`),
+ * then any chain of `.x`, `?.x`, `[i]` and `(args)` — or a parenthesised expression with a method chain,
+ * `(r.wr * 100).toFixed(1)`, which only a numeric wrapper makes provably inert.
+ */
+const OPERAND = String.raw`(?<![\w$.])[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*|\[[^\[\]]*\]|${ARGS})*|${ARGS}(?:\.[A-Za-z_$][\w$]*${ARGS})+`;
+const Q = String.raw`['"\x60]`;
+const BOTH_RE = new RegExp(String.raw`${Q}\s*\+\s*(${OPERAND})\s*\+\s*${Q}`, 'g');
+const LEFT_RE = new RegExp(String.raw`${Q}\s*\+\s*(${OPERAND})`, 'g');
+const RIGHT_RE = new RegExp(String.raw`(${OPERAND})\s*\+\s*${Q}`, 'g');
+/** A literal branch: quoted (naive: no escaped quote inside) or numeric — so `x ? d.asset : 0` is still read. */
+const LIT = String.raw`'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?`;
+/** Both branches of one `cond ? a : b` (a CSS `prop: value` has no `?`, so it never matches). */
+const TERNARY_RE = new RegExp(String.raw`\?\s*(${OPERAND}|${LIT})\s*:\s*(${OPERAND}|${LIT})`, 'g');
+const OR_LEFT_RE = new RegExp(String.raw`\(\s*(${OPERAND})\s*\|\|`, 'g');
+const OR_RIGHT_RE = new RegExp(String.raw`\|\|\s*(${OPERAND})\s*\)`, 'g');
+/** Operands of a concatenation, checked on the whole line. */
+const CONCAT_RULES = [BOTH_RE, LEFT_RE, RIGHT_RE];
+/** Branches, checked only inside a parenthesised group that is itself concatenated next to a literal. */
+const BRANCH_RULES = [TERNARY_RE, OR_LEFT_RE, OR_RIGHT_RE];
+/** Calls whose arguments render inert: their argument text is masked before any rule runs. */
+const WRAPPER_CALL = /(?<![\w$.])(escapeHtml|safeUrl|encodeURIComponent|encodeURI|Number|parseInt|parseFloat|Math\.[a-z][A-Za-z]*|[A-Za-z_$][\w$]*)\s*\(/g;
+
+/** Index of the parenthesis closing the one opened at `open`, or -1 (quoted text is skipped). */
+function closeParen(s, open) {
+  let depth = 0;
+  let q = '';
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === '\\') i++;
+      else if (c === q) q = '';
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') q = c;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Blank the argument text of every escaper / numeric / trusted call: what they wrap renders inert. */
+function maskSafeArgs(line, ctx) {
+  let out = line;
+  WRAPPER_CALL.lastIndex = 0;
+  let m;
+  while ((m = WRAPPER_CALL.exec(line)) !== null) {
+    const name = m[1];
+    if (!(ESCAPERS.has(name) || NUMERIC.test(name) || ctx.trusted.has(name))) continue;
+    const open = m.index + m[0].length - 1;
+    const close = closeParen(line, open);
+    if (close > open + 1) out = out.slice(0, open + 1) + ' '.repeat(close - open - 1) + out.slice(close);
+  }
+  return out;
+}
+
+/** [start, text] of each parenthesised group concatenated next to a string literal on `line`. */
+function concatGroups(line) {
+  const groups = [];
+  const closer = new Map();
+  for (let i = 0; i < line.length; i++) if (line[i] === '(') { const c = closeParen(line, i); if (c > i) closer.set(c, i); }
+  let m;
+  const LEFT = /['"`]\s*\+\s*\(/g;
+  while ((m = LEFT.exec(line)) !== null) {
+    const open = m.index + m[0].length - 1;
+    const close = closeParen(line, open);
+    if (close > open) groups.push([open, line.slice(open, close + 1)]);
+  }
+  const RIGHT = /\)\s*\+\s*['"`]/g;
+  while ((m = RIGHT.exec(line)) !== null) {
+    const open = closer.get(m.index);
+    if (open !== undefined) groups.push([open, line.slice(open, m.index + 1)]);
+  }
+  return groups;
+}
+
+/**
  * Intra-file dataflow, deliberately shallow but sound:
- *
- *  (a) a variable assigned from a safe wrapper — `var sym = escapeHtml(r.slug)` — is itself safe
- *      wherever it is later interpolated. landing/index.html escapes at ASSIGNMENT and
- *      interpolates the bare name, which is correct and must not be flagged.
- *  (b) a function whose every `return` is a string LITERAL — `dirColor`, `callClass` — can only
- *      ever yield a fixed value, so its call is safe.
- *
- * Anything the two rules cannot prove safe is reported. Under-approximating here is deliberate:
- * a false hit is resolved by wrapping the value, which is never wrong.
+ *  (a) a variable assigned from the escaper — `var sym = escapeHtml(r.slug)` — is safe wherever it is
+ *      later interpolated (landing/index.html escapes at ASSIGNMENT and interpolates the bare name);
+ *  (b) a function whose every `return` is a string LITERAL can only yield a fixed value.
+ * Anything these cannot prove safe is reported; a false hit is fixed by wrapping, which is never wrong.
  */
 function safeNames(src) {
   const vars = new Set();
   const ASSIGN = /(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(escapeHtml|safeUrl|encodeURIComponent|encodeURI)\s*\(/g;
   let m;
   while ((m = ASSIGN.exec(src)) !== null) vars.add(m[1]);
-
-  // Brace-count the body rather than regex it: a lazy `…}` stops at the first NESTED brace
-  // (`if (x) { return 'a'; } return 'b';`) and a `\n\s*}` anchor misses single-line functions.
-  // Both mistakes silently drop a helper from the safe set and produce false positives.
-  // Both forms occur in landing/: `function dirColor(d){…}` and `var dirColor = function(d){…}`
-  // (and the arrow equivalent). Matching only the declaration form misses the latter, which is
-  // what landing/index.html:386 actually uses.
   const fns = new Set();
   const FN_HEAD = /(?:function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)|(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:function\s*\([^)]*\)|\([^)]*\)\s*=>))\s*\{/g;
   while ((m = FN_HEAD.exec(src)) !== null) {
@@ -74,104 +193,232 @@ function safeNames(src) {
   return { vars, fns };
 }
 
+/** Is `expr` (one whole operand) safe where `ctx` says it was found? */
+function operandSafe(expr, ctx) {
+  const e = expr.replace(/\s+/g, '');
+  if (SAFE_IDENTIFIERS.test(e) || ctx.vars.has(e)) return true;
+  const head = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\(/.exec(e);
+  if (head) {
+    const close = closeParen(e, head[1].length);
+    const tail = close === -1 ? null : e.slice(close + 1);
+    if (tail === '' && (ESCAPERS.has(head[1]) || ctx.fns.has(head[1]) || ctx.trusted.has(head[1]))) return true;
+    if (tail !== null && NUMERIC.test(head[1]) && NUMERIC_TAIL.test(tail)) return true;
+    if (tail === '' && /^String\((Number|parseInt|parseFloat)\(/.test(e)) return true;
+    return false;
+  }
+  return ctx.trusted.has(e);
+}
+
+/** Blank the right-hand side of `.textContent =` / `.innerText =` (text sinks) up to the statement's `;`. */
+function maskTextSinks(line, state) {
+  if (state.inText) {
+    const end = line.indexOf(';');
+    if (end === -1) return ' '.repeat(line.length);
+    state.inText = false;
+    line = ' '.repeat(end + 1) + line.slice(end + 1);
+  }
+  const TEXT = /\.(?:textContent|innerText)\s*=(?!=)/g;
+  let m;
+  while ((m = TEXT.exec(line)) !== null) {
+    const from = m.index + m[0].length;
+    const end = line.indexOf(';', from);
+    if (end === -1) { state.inText = true; return line.slice(0, from) + ' '.repeat(line.length - from); }
+    line = line.slice(0, from) + ' '.repeat(end - from) + line.slice(end);
+    TEXT.lastIndex = end;
+  }
+  return line;
+}
+
+/** A line ends a statement: `…;` (optionally `// …`), a leading `}`, or an embedded client line `"  stmt;",`. */
+function endsStatement(line) {
+  const t = line.trimEnd();
+  return /;\s*(?:\/\/[^'"`]*)?$/.test(t) || /^\s*\}/.test(t) || /[;}]["'`]\s*,?\s*$/.test(t);
+}
+
 /**
- * Extract the right-hand side of every `X.innerHTML = …` / `insertAdjacentHTML(…)` /
- * `document.write(…)` assignment, plus any string-concatenation expression passed to a
- * function whose body assigns innerHTML (the `setAll(...)` shape that carried SEC-01).
+ * Every unescaped interpolation into an HTML sink in `src`. `file` (repo-relative) selects the TRUSTED
+ * entries; templates escaped for embedding in a server template literal (\` and \${) are unescaped first.
  */
-function findInterpolations(src) {
+export function findInterpolations(src, file = '') {
   const findings = [];
-  const lines = src.split('\n');
-  const { vars: SAFE_VARS, fns: LITERAL_FNS } = safeNames(src);
+  const { vars, fns } = safeNames(src);
+  const ctx = { vars, fns, trusted: new Set(Object.keys(TRUSTED[file] || {})) };
+  const report = (line, expr, text) => {
+    if (!operandSafe(expr, ctx)) findings.push({ line, expr: expr.trim(), text: text.trim().slice(0, 140) });
+  };
 
-  // A concatenation fragment: `' + expr + '`. We only care about ones inside a line that is
-  // part of an HTML-string build — i.e. the line also contains an HTML tag fragment or is
-  // inside a setAll/innerHTML expression. Being generous here is fine: a false hit is fixed
-  // by wrapping the value, which is always correct.
-  const CONCAT = /['"`]\s*\+\s*([A-Za-z_$][\w$.]*(?:\([^()]*\))?)\s*\+\s*['"`]/g;
-
+  // (1) Concatenation operands on HTML-building lines; ternary / `||` branches inside concatenated groups.
+  const state = { inText: false };
   let inHtmlBuild = false;
-  lines.forEach((line, i) => {
-    if (/(innerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(|setAll\s*\()/.test(line)) inHtmlBuild = true;
-    // A build expression ends at a line that closes the call/assignment.
-    const looksHtml = /<\/?[a-z]|&middot;|&nbsp;|style="/.test(line);
-    if (!inHtmlBuild && !looksHtml) return;
-
-    let m;
-    CONCAT.lastIndex = 0;
-    while ((m = CONCAT.exec(line)) !== null) {
-      const expr = m[1];
-      if (SAFE_WRAPPERS.test(expr)) continue;
-      if (SAFE_IDENTIFIERS.test(expr)) continue;
-      if (SAFE_VARS.has(expr)) continue;                                  // escaped at assignment
-      const call = /^([A-Za-z_$][\w$]*)\s*\(/.exec(expr);
-      if (call && LITERAL_FNS.has(call[1])) continue;                     // returns only literals
-      findings.push({ line: i + 1, expr, text: line.trim().slice(0, 120) });
+  src.split('\n').forEach((raw, i) => {
+    const line = maskSafeArgs(maskTextSinks(raw, state), ctx);
+    if (/(innerHTML\s*\+?=|outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(|setAll\s*\()/.test(line)) inHtmlBuild = true;
+    const looksHtml = /<\/?[a-z]|&middot;|&nbsp;|&mdash;|style="/.test(line);
+    if (inHtmlBuild || looksHtml) {
+      const seen = new Set();
+      const scan = (text, base, rules) => {
+        for (const RE of rules) {
+          RE.lastIndex = 0;
+          let m;
+          while ((m = RE.exec(text)) !== null) {
+            let from = m.index;
+            for (const g of m.slice(1)) {
+              if (g === undefined) continue;
+              const at = text.indexOf(g, from);
+              from = at + g.length;
+              if (/^(?:['"]|-?\d)/.test(g) || seen.has(base + at)) continue;
+              seen.add(base + at);
+              report(i + 1, g, raw);
+            }
+          }
+        }
+      };
+      scan(line, 0, CONCAT_RULES);
+      for (const [start, group] of concatGroups(line)) scan(group, start, BRANCH_RULES);
     }
-    if (/\);\s*$|^\s*\}/.test(line)) inHtmlBuild = false;
+    if (endsStatement(line)) inHtmlBuild = false;
   });
+
+  // (2) Template literals assigned to an HTML sink: every ${...} must be safe.
+  const unescaped = src.replace(/\\`/g, '`').replace(/\\\$\{/g, '${');
+  const SINK_TPL = /(?:innerHTML\s*\+?=|outerHTML\s*=|insertAdjacentHTML\s*\([^,]*,|document\.write\s*\()\s*`/g;
+  let s;
+  while ((s = SINK_TPL.exec(unescaped)) !== null) {
+    for (let i = SINK_TPL.lastIndex; i < unescaped.length && unescaped[i] !== '`'; i++) {
+      if (unescaped[i] === '\\') { i++; continue; }
+      if (unescaped[i] !== '$' || unescaped[i + 1] !== '{') continue;
+      let depth = 1;
+      let j = i + 2;
+      for (; j < unescaped.length && depth > 0; j++) {
+        if (unescaped[j] === '{') depth++;
+        else if (unescaped[j] === '}') depth--;
+      }
+      const line = unescaped.slice(0, i).split('\n').length;
+      report(line, unescaped.slice(i + 2, j - 1), unescaped.split('\n')[line - 1] || '');
+      i = j - 1;
+    }
+  }
   return findings;
 }
 
-const VULNERABLE_FIXTURE = `
-  var id = params.get('signalId');
-  function setAll(c){ mount.innerHTML = c; }
-  setAll('<p>No call with ID ' + id + ' exists.</p>');
-`;
-const SAFE_FIXTURE = `
-  var id = params.get('signalId');
-  function setAll(c){ mount.innerHTML = c; }
-  setAll('<p>No call with ID ' + escapeHtml(id) + ' exists.</p>');
-`;
-// Real shapes from landing/index.html that MUST NOT be flagged: escaped at assignment, and a
-// helper whose every return is a string literal.
-const SAFE_ASSIGNMENT_FIXTURE = `
-  var dirColor = function(d){ if (d === 'BUY') { return 'oklch(0.8 0.1 150)'; } return 'oklch(0.78 0.005 265)'; };
-  var sym = escapeHtml(r.slug || '');
-  el.innerHTML = '<span style="color:' + dirColor(d) + '">' + sym + '</span>';
-`;
+/** Self-test rows: [label, source, file, mustFire]. */
+const ROWS = [
+  ['must-fire: raw cell, trailing operand', "el.innerHTML = '<td>' + d.asset;", 'src/x.ts', true],
+  ['must-fire: raw cell, both sides', "el.innerHTML = '<tr><td>' + d.asset + '</td></tr>';", 'src/x.ts', true],
+  ['must-fire: raw operand first', "el.innerHTML = d.asset + '</td>';", 'src/x.ts', true],
+  ['must-fire: innerHTML template interpolating s.coin', 'el.innerHTML = `<td>${s.coin}</td>`;', 'src/x.ts', true],
+  ['must-fire: the same template embedded in a server template literal', 'el.innerHTML = \\`<td>\\${s.coin}</td>\\`;', 'src/x.ts', true],
+  ['must-fire: a raw ternary branch', "el.innerHTML = '<td>' + (x ? d.asset : '') + '</td>';", 'src/x.ts', true],
+  ['must-fire: a raw || default', "el.innerHTML = '<td>' + (d.asset || '-') + '</td>';", 'src/x.ts', true],
+  ['must-fire: a raw branch beside a numeric literal', "el.innerHTML = '<td>' + (x ? d.asset : 0) + '</td>';", 'src/x.ts', true],
+  ['must-fire: a retired per-page escaper', "el.innerHTML = '<td>' + esc(d.asset) + '</td>';", 'src/x.ts', true],
+  ['must-fire: anything after the escaper', "el.innerHTML = '<td>' + escapeHtml(d.asset).replace(/&lt;/g, '<') + '</td>';", 'src/x.ts', true],
+  ['must-fire: a trusted name outside its own file', "el.innerHTML = '<td>' + fmtTs(d.asset) + '</td>';", 'src/lib/other.ts', true],
+  ['must-fire: the original /verify shape', "var id = params.get('signalId');\nfunction setAll(c){ mount.innerHTML = c; }\nsetAll('<p>No call with ID ' + id + ' exists.</p>');", 'landing/verify.html', true],
+  ['silent: escaped trailing operand', "el.innerHTML = '<td>' + escapeHtml(d.asset);", 'src/x.ts', false],
+  ['silent: escaped both sides', "el.innerHTML = '<tr><td>' + escapeHtml(d.asset) + '</td></tr>';", 'src/x.ts', false],
+  ['silent: escaped template', 'el.innerHTML = `<td>${escapeHtml(s.coin)}</td>`;', 'src/x.ts', false],
+  ['silent: escaped ternary branch', "el.innerHTML = '<td>' + (x ? escapeHtml(d.asset) : '') + '</td>';", 'src/x.ts', false],
+  ['silent: numeric wrappers', "el.innerHTML = '<td>' + Number(d.n).toFixed(1) + '</td><td>' + Math.round(d.n) + '</td>';", 'src/x.ts', false],
+  ['silent: a text sink', "el.textContent = 'n=' + d.asset + ' rows';", 'src/x.ts', false],
+  ['silent: a trusted formatter in its own file', "el.innerHTML = '<td>' + fmtTs(x.last_seen) + '</td>';", 'src/index.ts', false],
+  ['silent: a branch inside an encoder is inert (landing/verify.html shape)', "el.innerHTML = '<a href=\"/a/' + encodeURIComponent(String(d.c == null ? '' : d.c)) + '\">x</a>';", 'src/x.ts', false],
+  ['silent: server-side template interpolation is outside this class (declared boundary)', 'const row = `<td>${x ? n(x).toFixed(1) : y}%</td>`;', 'src/x.ts', false],
+  ['silent: escaped at assignment, literal-returning helper', "var dirColor = function(d){ if (d === 'BUY') { return 'oklch(0.8 0.1 150)'; } return 'oklch(0.78 0.005 265)'; };\nvar sym = escapeHtml(r.slug || '');\nel.innerHTML = '<span style=\"color:' + dirColor(d) + '\">' + sym + '</span>';", 'landing/index.html', false],
+];
 
-function selfTest() {
+/** @returns {string[]} the failures; empty means the detector both fires and stays silent as declared. */
+export function selfTest() {
   const fails = [];
-  const vuln = findInterpolations(VULNERABLE_FIXTURE);
-  if (!vuln.some((f) => f.expr === 'id')) fails.push('MISSED the synthetic vulnerable snippet (raw `id` into innerHTML)');
-  const safe = findInterpolations(SAFE_FIXTURE);
-  if (safe.length) fails.push(`FALSE POSITIVE on the escaped snippet: ${safe.map((f) => f.expr).join(', ')}`);
-  const safe2 = findInterpolations(SAFE_ASSIGNMENT_FIXTURE);
-  if (safe2.length) fails.push(`FALSE POSITIVE on escaped-at-assignment / literal-return: ${safe2.map((f) => f.expr).join(', ')}`);
+  for (const [label, src, file, mustFire] of ROWS) {
+    const hits = findInterpolations(String(src), String(file));
+    if (mustFire && !hits.length) fails.push(`MISSED — ${label}`);
+    if (!mustFire && hits.length) fails.push(`FALSE POSITIVE — ${label}: ${hits.map((h) => h.expr).join(', ')}`);
+  }
+  // Every TRUSTED entry is accepted where it lives and refused everywhere else.
+  for (const [file, names] of Object.entries(TRUSTED)) {
+    for (const name of Object.keys(names)) {
+      const call = `el.innerHTML = '<td>' + ${name}(v) + '</td>';`;
+      if (findInterpolations(call, file).length) fails.push(`TRUSTED ${name} refused in its own file ${file}`);
+      if (!findInterpolations(call, 'src/elsewhere.ts').length) fails.push(`TRUSTED ${name} accepted outside ${file}`);
+    }
+  }
   return fails;
 }
 
-if (argv.includes('--self-test')) {
-  const fails = selfTest();
-  if (fails.length) { console.error('✖ escape-lint self-test FAILED:'); fails.forEach((f) => console.error('   - ' + f)); process.exit(1); }
-  console.log('✓ escape-lint self-test passed (fires on raw param → innerHTML; silent on escapeHtml())');
-  process.exit(0);
+/** Each TRUSTED entry must resolve to a definition in its file. */
+function staleTrusted(read) {
+  const stale = [];
+  for (const [file, names] of Object.entries(TRUSTED)) {
+    const src = read(file);
+    for (const name of Object.keys(names)) {
+      const def = new RegExp(String.raw`(?:function\s+${name}\s*\(|(?:var|let|const)\s+${name}\s*=)`);
+      if (src === null || !def.test(src)) stale.push(`${file}: ${name}`);
+    }
+  }
+  return stale;
 }
 
-// Fail closed if the detector itself is broken — a vacuous lint is worse than none.
-const stFails = selfTest();
-if (stFails.length) { console.error('✖ escape-lint self-test FAILED — refusing to report a vacuous pass:'); stFails.forEach((f) => console.error('   - ' + f)); process.exit(1); }
-
-const files = execFileSync('git', ['ls-files', 'landing'], { cwd: ROOT, encoding: 'utf8' })
-  .split('\n').filter((f) => f.endsWith('.html'));
-
-let total = 0;
-const offenders = [];
-for (const f of files) {
-  const abs = join(ROOT, f);
-  if (!existsSync(abs)) continue;
-  total++;
-  const hits = findInterpolations(readFileSync(abs, 'utf8'));
-  hits.forEach((h) => offenders.push(`${f}:${h.line}  ${h.expr}  →  ${h.text}`));
+function emit(token, value, code, lines = []) {
+  for (const l of lines) console.error(l);
+  console.log(`${token}=${value}`);
+  process.exit(code);
 }
 
-if (offenders.length) {
-  console.error(`✖ escape-lint: ${offenders.length} unescaped interpolation(s) into an HTML sink across ${total} landing page(s):`);
-  offenders.forEach((o) => console.error('   - ' + o));
-  console.error('\n  Wrap the value in escapeHtml(...) (or safeUrl(...) for an href).');
-  console.error('  See landing/index.html:338 for the canonical helper.');
-  process.exit(1);
+function main() {
+  if (argv.includes('--self-test')) {
+    const fails = selfTest();
+    if (fails.length) emit(SELFTEST, 'FAIL', 1, ['✖ escape-lint self-test FAILED:', ...fails.map((f) => '   - ' + f)]);
+    const scoped = Object.values(TRUSTED).reduce((n, t) => n + Object.keys(t).length, 0);
+    console.log(`✓ escape-lint self-test: ${ROWS.length} rows + ${scoped} trusted-scope checks`);
+    emit(SELFTEST, 'PASS', 0);
+  }
+
+  const stFails = selfTest();
+  if (stFails.length) emit(VERDICT, 'INDETERMINATE', 3, ['✖ escape-lint: the built-in self-test failed — a detector that cannot fire cannot pass anything:', ...stFails.map((f) => '   - ' + f)]);
+
+  /** @type {string[]} */
+  let tracked = [];
+  try {
+    tracked = execFileSync('git', ['ls-files', '-z', 'landing', 'src'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
+  } catch (e) {
+    emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: could not list the corpus (git ls-files): ${e instanceof Error ? e.message : e}`]);
+  }
+  const read = (f) => { const abs = join(ROOT, f); try { return existsSync(abs) ? readFileSync(abs, 'utf8') : null; } catch { return null; } };
+
+  const corpus = [];
+  const unreadable = [];
+  for (const f of tracked) {
+    const page = f.startsWith('landing/') && f.endsWith('.html');
+    const fn = f.startsWith('src/') && f.endsWith('.ts') && !f.endsWith('.d.ts');
+    if (!page && !fn) continue;
+    const src = read(f);
+    if (src === null) { unreadable.push(f); continue; }
+    if (page || EMITS_HTML.test(src)) corpus.push({ f, src });
+  }
+  if (unreadable.length) emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: ${unreadable.length} tracked file(s) unreadable: ${unreadable.join(', ')}`]);
+  const missing = REQUIRED_RENDERERS.filter((name) => !corpus.some(({ src }) => new RegExp(String.raw`function\s+${name}\s*\(`).test(src)));
+  if (missing.length) emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: the corpus lacks ${missing.join(', ')} — refusing a vacuous pass`]);
+
+  const stale = staleTrusted(read);
+  if (stale.length) emit(VERDICT, 'FAIL', 1, ['✖ escape-lint: TRUSTED entries that no longer resolve to a definition (re-review or remove them):', ...stale.map((x) => '   - ' + x)]);
+
+  const offenders = [];
+  for (const { f, src } of corpus) {
+    for (const h of findInterpolations(src, f)) offenders.push(`${f}:${h.line}  ${h.expr}  →  ${h.text}`);
+  }
+  const pages = corpus.filter(({ f }) => f.startsWith('landing/')).length;
+  const scope = `${corpus.length} file(s): ${pages} landing page(s) + ${corpus.length - pages} function-rendered src file(s)`;
+  if (offenders.length) {
+    emit(VERDICT, 'FAIL', 1, [
+      `✖ escape-lint: ${offenders.length} unescaped interpolation(s) into an HTML sink across ${scope}:`,
+      ...offenders.map((o) => '   - ' + o),
+      '',
+      '  Wrap the value in escapeHtml(...) — src/lib/html-escape.ts (server) / ESCAPE_HTML_CLIENT_SRC (client script).',
+    ]);
+  }
+  console.log(`✓ escape-lint: no unescaped interpolation into an HTML sink across ${scope}.`);
+  emit(VERDICT, 'PASS', 0);
 }
-console.log(`✓ escape-lint: no unescaped interpolation into an HTML sink across ${total} landing page(s).`);
-process.exit(0);
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

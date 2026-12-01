@@ -591,10 +591,21 @@ jobs:
           node scripts/security-canary.mjs --self-test
           node scripts/security-canary.mjs --check=pii
 
+      # OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02 + SEC-07) — the corpus is now every page we render:
+      # landing/** AND every src/** file that emits HTML (the admin /dashboard ran a stored coin as
+      # markup where the landing-only lint could not see it). Fail-closed on FAIL and INDETERMINATE:
+      # the self-test and the verdict are gated SEPARATELY, on their TOKENS, never on the exit code.
       - name: Landing escape-lint (URL param → innerHTML — fail-closed)
         run: |
-          node scripts/check-landing-escaping.mjs --self-test
-          node scripts/check-landing-escaping.mjs
+          set +e
+          ST="$(node scripts/check-landing-escaping.mjs --self-test 2>&1)"
+          OUT="$(node scripts/check-landing-escaping.mjs 2>&1)"
+          set -e
+          printf '%s\n' "$ST" "$OUT"
+          VS="$(printf '%s\n' "$ST" | grep -oE '^LANDING_ESCAPING_SELFTEST=[A-Z]+' | tail -1)"
+          V="$(printf '%s\n' "$OUT" | grep -oE '^LANDING_ESCAPING_VERDICT=[A-Z]+' | tail -1)"
+          test "$VS" = "LANDING_ESCAPING_SELFTEST=PASS" || { echo "::error::escape-lint self-test ${VS:-no token}"; exit 1; }
+          test "$V" = "LANDING_ESCAPING_VERDICT=PASS" || { echo "::error::${V:-escape-lint emitted no verdict token}"; exit 1; }
 
       # OPS-DOCS-HOLDRATE-LIVE-W1 (SEC-12 + SEC-32) — the docs-surface analogue of
       # tests/unit/tool-description-forward-stability.test.ts. /docs published "~84%" while the SoT
