@@ -26,6 +26,8 @@
 #     a composite step cannot carry one.
 # ADDED: StrictHostKeyChecking against one pinned ed25519 host key. drone-ssh, given no
 # `fingerprint`, accepted any host key.
+# ADDED: the host runs the script only if all of its bytes arrived (exit 97 otherwise). A
+# connection that drops mid-stdin would otherwise run a truncated script as root.
 #
 # The private key never enters script text. It arrives through env, is written 0600 under
 # $RUNNER_TEMP, and is removed by the EXIT trap and again by the always() step.
@@ -95,6 +97,16 @@ runs:
         printf '%s' "$SSH_EXEC_SCRIPT" > "$dir/script"
         : > "$dir/ssh.log"
 
+        # The host runs the script only if every byte of it arrived. A connection that drops
+        # mid-stdin hands the remote `cat` an early EOF and exit 0, and without this check the
+        # truncated script would run as root. Both sides count BYTES (LC_ALL=C, so neither
+        # locale can move the count), after $(cat) has stripped trailing newlines. A mismatch
+        # exits 97 and runs nothing. The exec'd argv stays `bash -c <script>`.
+        expected="$(LC_ALL=C; s="$(cat "$dir/script")"; printf '%s' "${#s}")"
+        case "$expected" in ''|*[!0-9]*) echo "::error::ssh-exec: could not measure the script" >&2; exit 2 ;; esac
+        remote='S=$(cat) && n=$(LC_ALL=C; printf %s "${#S}") && [ "$n" = '"$expected"' ] && exec bash -c "$S" </dev/null; '
+        remote+='echo "ssh-exec: the script arrived incomplete (${n:-?} of '"$expected"' bytes); nothing ran" >&2; exit 97'
+
         set +e
         ssh -F /dev/null -T -e none -v -E "$dir/ssh.log" \
           -o BatchMode=yes \
@@ -113,7 +125,7 @@ runs:
           -o ServerAliveInterval=15 \
           -o ServerAliveCountMax=9 \
           -i "$dir/key" -p "$port" -l "$SSH_EXEC_USER" -- "$host" \
-          'S=$(cat) && exec bash -c "$S" </dev/null' < "$dir/script"
+          "$remote" < "$dir/script"
         rc=$?
         set -e
 
@@ -122,7 +134,7 @@ runs:
           echo "ssh-exec: host key accepted: ssh-ed25519 ${fp:-?} matches the pinned key"
         fi
         if [ "$rc" -ne 0 ]; then
-          echo "::error::ssh-exec: exit $rc (255 = ssh itself failed, or the script exited 255)" >&2
+          echo "::error::ssh-exec: exit $rc (97 = the script did not arrive whole and nothing ran; 255 = ssh itself failed; otherwise the script's own status)" >&2
           if [ "$rc" -eq 255 ]; then
             { grep -v '^debug' "$dir/ssh.log" || true; } | tail -n 20 >&2
           fi

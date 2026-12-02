@@ -20,6 +20,10 @@
  *      construction: the options are asserted as text here, and the real sshd drill is in the
  *      wave's evidence file.
  *   5. The shared-primitive registry (ops/ci/shared-ci-primitives.json) matches these bytes.
+ *   6. ALL BYTES OR NOTHING (review-1 F2). A connection that drops mid-stdin hands the remote `cat`
+ *      an early EOF and exit 0; the host must then run nothing. The fake ssh cuts stdin short and
+ *      the script's first line must never run. Both sides count BYTES, so a UTF-8 locale on
+ *      either side cannot make a whole script look short, or a short one look whole.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -183,9 +187,34 @@ if [ -n "\${FAKE_SSH_EXIT:-}" ]; then
   exit "$FAKE_SSH_EXIT"
 fi
 remote="\${!#}"
+if [ -n "\${FAKE_SSH_TRUNCATE:-}" ]; then
+  # The connection drops after N bytes of stdin: the remote side reads an early EOF.
+  head -c "$FAKE_SSH_TRUNCATE" | bash -c "$remote"
+  exit "\${PIPESTATUS[1]}"
+fi
 tee "$out/ssh-stdin" | bash -c "$remote"
 exit "\${PIPESTATUS[1]}"
 `;
+
+/** The remote command ssh-exec must send for `script`: run it only if every byte arrived. */
+const remoteFor = (script: string) => {
+  const n = Buffer.byteLength(script.replace(/\n+$/, ''), 'utf8');
+  return (
+    `S=$(cat) && n=$(LC_ALL=C; printf %s "\${#S}") && [ "$n" = ${n} ] && exec bash -c "$S" </dev/null; ` +
+    `echo "ssh-exec: the script arrived incomplete (\${n:-?} of ${n} bytes); nothing ran" >&2; exit 97`
+  );
+};
+
+/** A UTF-8 locale this machine has, or '' (the test that needs one then fails, never skips). */
+function utf8Locale(): string {
+  const r = spawnSync('locale', ['-a'], { encoding: 'utf8' });
+  const all = String(r.stdout ?? '').split('\n');
+  for (const want of [/^C\.UTF-?8$/i, /^en_US\.UTF-?8$/i]) {
+    const hit = all.find((l) => want.test(l.trim()));
+    if (hit) return hit.trim();
+  }
+  return '';
+}
 
 let work = '';
 let keyText = '';
@@ -217,7 +246,16 @@ interface Run {
 }
 
 let seq = 0;
-function runAction(o: { script: string; host?: string; port?: string; key?: string; hostKeyOk?: boolean; sshExit?: number }): Run {
+function runAction(o: {
+  script: string;
+  host?: string;
+  port?: string;
+  key?: string;
+  hostKeyOk?: boolean;
+  sshExit?: number;
+  truncate?: number;
+  locale?: string;
+}): Run {
   seq += 1;
   const out = join(work, `out-${seq}`);
   const runnerTemp = join(work, `rt-${seq}`);
@@ -236,6 +274,9 @@ function runAction(o: { script: string; host?: string; port?: string; key?: stri
     FAKE_SSH_OUT: out,
     FAKE_SSH_HOSTKEY_OK: o.hostKeyOk ? '1' : '',
     FAKE_SSH_EXIT: o.sshExit === undefined ? '' : String(o.sshExit),
+    FAKE_SSH_TRUNCATE: o.truncate === undefined ? '' : String(o.truncate),
+    // Both the runner side and the fake host inherit it, so a character count on either side shows.
+    ...(o.locale ? { LANG: o.locale, LC_ALL: o.locale } : {}),
   };
   // How the runner invokes `shell: bash`.
   const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', join(work, 'run.sh')], {
@@ -300,7 +341,44 @@ describe('ssh-exec, executed: the fake ssh plays sshd locally', () => {
     ]) {
       expect(pairs.has(p), p).toBe(true);
     }
-    expect(argv[argv.length - 1]).toBe('S=$(cat) && exec bash -c "$S" </dev/null');
+    expect(argv[argv.length - 1]).toBe(remoteFor(probe(out)));
+  });
+
+  it('a script cut short in transit never runs: the host refuses it and the step fails', { timeout: 30_000 }, () => {
+    const out = join(work, `out-${seq + 1}`);
+    // The first line leaves a mark, so a truncated script that ran at all would show.
+    const script = [`: > '${out}/ran'`, ...Array.from({ length: 40 }, (_, i) => `echo line-${i}`), `: > '${out}/ran-to-end'`, ''].join('\n');
+    const r = runAction({ script, truncate: Math.floor(Buffer.byteLength(script) / 2) });
+    expect(existsSync(join(out, 'ran')), "the truncated script was exec'd").toBe(false);
+    expect(existsSync(join(out, 'ran-to-end'))).toBe(false);
+    expect(r.status).toBe(97);
+    expect(r.stderr).toMatch(/ssh-exec: the script arrived incomplete \(\d+ of \d+ bytes\); nothing ran/);
+  });
+
+  it('a script cut only in its trailing newlines is whole, and runs', { timeout: 30_000 }, () => {
+    const out = join(work, `out-${seq + 1}`);
+    const script = `: > '${out}/ran'\n\n\n`;
+    const r = runAction({ script, truncate: Buffer.byteLength(script) - 2 });
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(join(out, 'ran'))).toBe(true);
+  });
+
+  it('counts BYTES on both sides: a multibyte script under a UTF-8 locale still runs whole', { timeout: 30_000 }, () => {
+    const loc = utf8Locale();
+    expect(loc, 'no UTF-8 locale on this machine, so this test would prove nothing').not.toBe('');
+    // Vacuity guard: in this locale bash really does count characters, not bytes.
+    const len = spawnSync('bash', ['-c', 'S="é✓"; printf %s "${#S}"'], {
+      env: { ...process.env, LANG: loc, LC_ALL: loc },
+      encoding: 'utf8',
+    });
+    expect(len.stdout).toBe('2');
+    const out = join(work, `out-${seq + 1}`);
+    const script = `printf '%s' 'é✓ ünïcödé' > '${out}/text'\n`;
+    const r = runAction({ script, locale: loc });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(out, 'text'), 'utf8')).toBe('é✓ ünïcödé');
+    const argv = readFileSync(join(out, 'argv'), 'utf8').split('\0').slice(0, -1);
+    expect(argv[argv.length - 1]).toBe(remoteFor(script));
   });
 
   it('prints the host-key acceptance line only when ssh logged the pinned key as matched', { timeout: 30_000 }, () => {

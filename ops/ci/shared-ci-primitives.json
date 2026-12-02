@@ -5,7 +5,7 @@
     {
       "id": "ssh-exec-action",
       "path": ".github/actions/ssh-exec/action.yml",
-      "sha256": "5194c9e3991778635160f339b459dcdecadc40d086de01aefe3fce8ea0aeca38",
+      "sha256": "997390f35eb94385fecf35e6225106fb121c6fcd31301a5659751c994146c599",
       "role": "Runs one script on signal-1 with the runner's own OpenSSH, host key pinned (ed25519 SHA256:b0wqut9G7VEV9XvZKm+7Yyz0KsO+fmujA106r8USnSA); the key only through env, a 0600 file removed on every path. Replaces appleboy's ssh-action, which downloaded drone-ssh at run time.",
       "installations": [
         {
