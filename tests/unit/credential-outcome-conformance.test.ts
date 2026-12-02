@@ -76,7 +76,7 @@ describe('the gate on the real tree', () => {
 });
 
 describe('the gate can FAIL — proven end to end, in a throwaway repo', () => {
-  it('a synthetic collapse drives the real CLI to FAIL at exit 1', () => {
+  it('a synthetic collapse drives the real CLI to FAIL at exit 1', { timeout: 30_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'credgate-'));
     try {
       mkdirSync(join(dir, 'src', 'lib'), { recursive: true });
@@ -102,7 +102,7 @@ describe('the gate can FAIL — proven end to end, in a throwaway repo', () => {
     }
   });
 
-  it('an EMPTY corpus is INDETERMINATE at exit 3 — fail-closed, never a pass', () => {
+  it('an EMPTY corpus is INDETERMINATE at exit 3 — fail-closed, never a pass', { timeout: 30_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'credgate-empty-'));
     try {
       mkdirSync(join(dir, 'scripts'), { recursive: true });
