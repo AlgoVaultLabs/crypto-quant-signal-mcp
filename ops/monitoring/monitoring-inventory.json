@@ -1265,7 +1265,7 @@
       ],
       "criticality": "load-bearing",
       "install_state": "installed",
-      "sha256": "6c04e9c1dee6d2183e8cb37f2f9d37c3789f6a9473e0dfd3bab4f39ba4ac49ed",
+      "sha256": "ec4fd2cc7ed49b999a26efbfdc6b52a08789f058659d41d6509275e3ac5198da",
       "alert_ids": [
         "MONITORING_INVENTORY_DRIFT"
       ],

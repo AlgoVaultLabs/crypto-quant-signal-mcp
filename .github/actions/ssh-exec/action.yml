@@ -1,0 +1,135 @@
+# ssh-exec — run one script on signal-1 with the runner's own OpenSSH, host key PINNED.
+#
+# OPS-AUDIT-REMEDIATION-HIGH-W3-CI (SEC-38 · ED-01). It replaces appleboy's ssh-action. Even pinned to
+# a 40-hex SHA, that action ran entrypoint.sh, which downloaded drone-ssh from a GitHub release
+# (immutable=false), checked only that the file was non-empty, and ran it with the root deploy key.
+# Nothing here is fetched at run time: ssh and ssh-keygen ship with the runner image.
+#
+# SHARED PRIMITIVE. Every repo that deploys to signal-1 carries this file byte-identical. The
+# installations, and the sha256 each copy must have, are listed in crypto-quant-signal-mcp
+# ops/ci/shared-ci-primitives.json. Change it there first, then every installation, in one wave.
+#
+# KEPT FROM THE STEP IT REPLACES (appleboy's ssh-action v1.2.5 at 0ff4204 -> drone-ssh v1.8.2):
+#   - port 22, or host:port split on ':' as drone-ssh did; host whitespace trimmed; connect 30 s.
+#   - The script runs as ONE `bash -c "<script>"`, the argv drone-ssh produced (session.Start ->
+#     sshd -> `$SHELL -c`). Host guards read that argv: kernel-auto-reboot.sh sees a deploy in
+#     flight through `--force-recreat[e]` / `cd /opt/algovault-editoria[l]` in `ps`. So the script
+#     travels on stdin and the remote side re-execs it as `bash -c "$S"`. Never `bash -s`: that
+#     leaves only `bash -s` in the process table, and lets any command that reads stdin swallow
+#     the rest of the script.
+#   - The script's stdin is empty (drone-ssh attached none): </dev/null.
+#   - No environment is forwarded (drone-ssh sent none). -F /dev/null drops the runner's
+#     `SendEnv LANG LC_*`, which signal-1's `AcceptEnv LANG LC_*` would otherwise accept.
+#   - Any non-zero remote exit fails the step (ssh passes the status through; 255 = ssh itself).
+#   - Keepalive every 15 s (drone-ssh's Go dialer default).
+#   - The command budget (drone-ssh command_timeout 10m) is the CALLING step's timeout-minutes:
+#     a composite step cannot carry one.
+# ADDED: StrictHostKeyChecking against one pinned ed25519 host key. drone-ssh, given no
+# `fingerprint`, accepted any host key.
+#
+# The private key never enters script text. It arrives through env, is written 0600 under
+# $RUNNER_TEMP, and is removed by the EXIT trap and again by the always() step.
+
+name: ssh-exec
+description: Run a script on signal-1 over the runner's OpenSSH with a pinned host key; nothing is downloaded.
+
+inputs:
+  host:
+    description: SSH host (secrets.VPS_HOST). host:port is accepted, as drone-ssh accepted it.
+    required: true
+  port:
+    description: SSH port, used when host carries none.
+    required: false
+    default: '22'
+  username:
+    description: Remote login.
+    required: true
+  key:
+    description: Unencrypted private key (secrets.VPS_SSH_KEY). Read through env only.
+    required: true
+  script:
+    description: The remote script. It runs as one bash -c on the host, with stdin empty.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Run the script over SSH (pinned host key)
+      shell: bash
+      env:
+        SSH_EXEC_HOST: ${{ inputs.host }}
+        SSH_EXEC_PORT: ${{ inputs.port }}
+        SSH_EXEC_USER: ${{ inputs.username }}
+        SSH_EXEC_KEY: ${{ inputs.key }}
+        SSH_EXEC_SCRIPT: ${{ inputs.script }}
+        # signal-1's ed25519 host key, SHA256:b0wqut9G7VEV9XvZKm+7Yyz0KsO+fmujA106r8USnSA. Read from
+        # /etc/ssh/ssh_host_ed25519_key.pub over the trusted session; equal to an independent
+        # ssh-keyscan and to the operator's known_hosts (R0.3, 2026-12-02). A public key.
+        SSH_EXEC_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8tupnI2U6fDQ4Dn1EilPeyvaKziNFEgKjrGMpb5s9n
+      run: |
+        set -euo pipefail
+        umask 077
+        dir="$RUNNER_TEMP/ssh-exec"
+        case "$dir" in *[[:space:]]*) echo "::error::ssh-exec: RUNNER_TEMP contains whitespace" >&2; exit 2 ;; esac
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        trap 'rm -rf "$dir"' EXIT
+
+        host="$(printf '%s' "$SSH_EXEC_HOST" | tr -d '[:space:]')"
+        port="$(printf '%s' "${SSH_EXEC_PORT:-22}" | tr -d '[:space:]')"
+        case "$host" in
+          *:*:*) echo "::error::ssh-exec: host has more than one ':' (an IPv6 literal is not supported)" >&2; exit 2 ;;
+          *:*) port="${host##*:}"; host="${host%:*}" ;;
+        esac
+        case "$host" in ''|-*) echo "::error::ssh-exec: host is empty or starts with '-'" >&2; exit 2 ;; esac
+        case "$port" in ''|*[!0-9]*) echo "::error::ssh-exec: port '$port' is not a number" >&2; exit 2 ;; esac
+        case "$SSH_EXEC_USER" in ''|-*) echo "::error::ssh-exec: username is empty or starts with '-'" >&2; exit 2 ;; esac
+
+        if [ "$port" = 22 ]; then pattern="$host"; else pattern="[$host]:$port"; fi
+        printf '%s %s\n' "$pattern" "$SSH_EXEC_HOST_KEY" > "$dir/known_hosts"
+        printf '%s\n' "$SSH_EXEC_KEY" | tr -d '\r' > "$dir/key"
+        if ! ssh-keygen -y -P '' -f "$dir/key" > /dev/null 2>&1; then
+          echo "::error::ssh-exec: the key input is not an unencrypted private key OpenSSH can load" >&2
+          exit 2
+        fi
+        printf '%s' "$SSH_EXEC_SCRIPT" > "$dir/script"
+        : > "$dir/ssh.log"
+
+        set +e
+        ssh -F /dev/null -T -e none -v -E "$dir/ssh.log" \
+          -o BatchMode=yes \
+          -o StrictHostKeyChecking=yes \
+          -o UserKnownHostsFile="$dir/known_hosts" \
+          -o GlobalKnownHostsFile=/dev/null \
+          -o HostKeyAlgorithms=ssh-ed25519 \
+          -o CheckHostIP=no \
+          -o UpdateHostKeys=no \
+          -o IdentitiesOnly=yes \
+          -o IdentityAgent=none \
+          -o PreferredAuthentications=publickey \
+          -o ForwardAgent=no \
+          -o ForwardX11=no \
+          -o ConnectTimeout=30 \
+          -o ServerAliveInterval=15 \
+          -o ServerAliveCountMax=9 \
+          -i "$dir/key" -p "$port" -l "$SSH_EXEC_USER" -- "$host" \
+          'S=$(cat) && exec bash -c "$S" </dev/null' < "$dir/script"
+        rc=$?
+        set -e
+
+        fp="$(sed -n 's/^debug1: Server host key: ssh-ed25519 \(SHA256:[^ ]*\).*$/\1/p' "$dir/ssh.log" | head -n 1)"
+        if grep -q 'is known and matches the ED25519 host key' "$dir/ssh.log"; then
+          echo "ssh-exec: host key accepted: ssh-ed25519 ${fp:-?} matches the pinned key"
+        fi
+        if [ "$rc" -ne 0 ]; then
+          echo "::error::ssh-exec: exit $rc (255 = ssh itself failed, or the script exited 255)" >&2
+          if [ "$rc" -eq 255 ]; then
+            { grep -v '^debug' "$dir/ssh.log" || true; } | tail -n 20 >&2
+          fi
+        fi
+        exit "$rc"
+
+    - name: Remove the key and known_hosts
+      if: always()
+      shell: bash
+      run: rm -rf "$RUNNER_TEMP/ssh-exec"

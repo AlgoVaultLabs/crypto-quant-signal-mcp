@@ -1,0 +1,46 @@
+{
+  "$comment": "CONSUMER REGISTRY for CI primitives shared across repos (CLAUDE.md: a shared primitive used by >=2 hosts or repos names every installation). Every installation carries the file BYTE-IDENTICAL: its sha256 must equal the primitive's sha256 below. To change one: edit it here, update sha256, then every installation, in one wave. Read by tests/unit/ssh-exec-step.test.ts (this repo's copies). OPS-AUDIT-REMEDIATION-HIGH-W3-CI (SEC-38 · ED-01).",
+  "schema_version": 1,
+  "primitives": [
+    {
+      "id": "ssh-exec-action",
+      "path": ".github/actions/ssh-exec/action.yml",
+      "sha256": "5194c9e3991778635160f339b459dcdecadc40d086de01aefe3fce8ea0aeca38",
+      "role": "Runs one script on signal-1 with the runner's own OpenSSH, host key pinned (ed25519 SHA256:b0wqut9G7VEV9XvZKm+7Yyz0KsO+fmujA106r8USnSA); the key only through env, a 0600 file removed on every path. Replaces appleboy's ssh-action, which downloaded drone-ssh at run time.",
+      "installations": [
+        {
+          "repo": "AlgoVaultLabs/crypto-quant-signal-mcp",
+          "path": ".github/actions/ssh-exec/action.yml",
+          "used_by": ".github/workflows/deploy.yml: Deploy via SSH; Post-deploy x402 claim-liveness prober (fail-closed)",
+          "installed_by": "OPS-AUDIT-REMEDIATION-HIGH-W3-CI CH1"
+        },
+        {
+          "repo": "AlgoVaultLabs/algovault-editorial",
+          "path": ".github/actions/ssh-exec/action.yml",
+          "used_by": ".github/workflows/deploy.yml: Deploy via SSH",
+          "installed_by": "OPS-AUDIT-REMEDIATION-HIGH-W3-CI CH2"
+        }
+      ]
+    },
+    {
+      "id": "action-pin-gate",
+      "path": "scripts/check-action-pins.mjs",
+      "sha256": "fbb1306eab53c5917127b240cb616a195e4b4932f39f8fedabbc6894d5e5b6c0",
+      "role": "ACTION_PIN_VERDICT=PASS|FAIL|INDETERMINATE: every uses: is a committed ./ action, a first-party actions/* action, or a reviewed 40-hex pin in ops/ci/action-pin-allowlist.json (an absent allowlist is empty). Dependency-free and Node 20 compatible, because editorial runs it on a bare runner.",
+      "installations": [
+        {
+          "repo": "AlgoVaultLabs/crypto-quant-signal-mcp",
+          "path": "scripts/check-action-pins.mjs",
+          "used_by": ".github/workflows/deploy.yml: Action pin gate (fail-closed), inside the network-free lane window",
+          "installed_by": "OPS-AUDIT-REMEDIATION-HIGH-W3-CI CH1"
+        },
+        {
+          "repo": "AlgoVaultLabs/algovault-editorial",
+          "path": "scripts/check-action-pins.mjs",
+          "used_by": ".github/workflows/deploy.yml: a fail-closed step before Deploy via SSH",
+          "installed_by": "OPS-AUDIT-REMEDIATION-HIGH-W3-CI CH2"
+        }
+      ]
+    }
+  ]
+}

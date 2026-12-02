@@ -215,7 +215,7 @@ export function fixtureWorkflow() {
           { name: 'A gate', run: 'node scripts/check-a.mjs' },
           { name: 'Another gate', run: 'node scripts/check-b.mjs --check' },
           { name: 'Close the network-free gate window', id: CLOSE_ID, run: 'OUT="$(node scripts/check-deploy-lane-offline.mjs --judge "$L")"\necho "DEPLOY_LANE_OFFLINE=0" >> "$GITHUB_ENV"\ntest "$V" = "DEPLOY_LANE_OFFLINE_VERDICT=PASS"' },
-          { name: BOUNDARY, uses: 'appleboy/ssh-action@x' },
+          { name: BOUNDARY, uses: './.github/actions/ssh-exec' },
           { name: 'Post-deploy live check', run: 'node scripts/check-a.mjs --live' },
         ],
       },

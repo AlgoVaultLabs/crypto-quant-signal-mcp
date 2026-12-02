@@ -125,8 +125,8 @@ describe('deploy.yml wires the plugin-manifest gate, and wires it correctly', ()
     // The deploy step is found BY WHAT IT DOES, like the lane step itself: it is the step that
     // opens an SSH session to the host and brings the container up. Keying on its name ("Deploy
     // via SSH") would let a rename turn this ordering assertion into a vacuous pass, and keying
-    // on `run` finds nothing at all — the deploy is an `appleboy/ssh-action` whose work lives in
-    // `with.script`, which is exactly the shape a first guess at this predicate missed.
+    // on `run` finds nothing at all — the deploy is a `uses: ./.github/actions/ssh-exec` step whose
+    // work lives in `with.script`, which is exactly the shape a first guess at this predicate missed.
     const doc = yaml.load(readFileSync(resolve(ROOT, WORKFLOW), 'utf8')) as {
       jobs?: Record<string, { steps?: Array<Record<string, unknown>> }>;
     };
@@ -134,7 +134,7 @@ describe('deploy.yml wires the plugin-manifest gate, and wires it correctly', ()
     const body = (s: Record<string, unknown>) =>
       `${String(s.run ?? '')}\n${String(((s.with ?? {}) as Record<string, unknown>).script ?? '')}`;
     const deployIdx = steps.findIndex(
-      (s) => /ssh-action/.test(String(s.uses ?? '')) && /docker\s+compose\b[\s\S]*\bup\s+-d\b/.test(body(s)),
+      (s) => /^\.\/\.github\/actions\/ssh-exec$/.test(String(s.uses ?? '')) && /docker\s+compose\b[\s\S]*\bup\s+-d\b/.test(body(s)),
     );
     expect(deployIdx, 'could not locate the deploy step — the ordering assertion would be vacuous').toBeGreaterThanOrEqual(0);
     expect(step.index).toBeGreaterThan(deployIdx);

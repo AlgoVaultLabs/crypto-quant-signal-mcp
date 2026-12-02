@@ -73,7 +73,7 @@
             "any"
           ],
           "classification": "asserted-any",
-          "purpose": "SSH. Three confirmed consumers: (1) GitHub Actions auto-deploy (appleboy/ssh-action, .github/workflows/deploy.yml), (2) the aoe-1 -> signal-1 Postgres tunnel, which dials OUT from aoe-1 and therefore needs inbound 22 here, (3) operator administration and the recovery path.",
+          "purpose": "SSH. Three confirmed consumers: (1) GitHub Actions auto-deploy (the runner's own OpenSSH via .github/actions/ssh-exec, signal-1's host key pinned; .github/workflows/deploy.yml), (2) the aoe-1 -> signal-1 Postgres tunnel, which dials OUT from aoe-1 and therefore needs inbound 22 here, (3) operator administration and the recovery path.",
           "justification": "Ratified A2. An allowlist is mechanically impossible at the enforcement layer — see source_aliases.github-actions. Narrowing this to operator + aoe-1 requires moving deploy off inbound SSH entirely, which is OPS-DEPLOY-PULL-MODEL-W{NEXT}. Deliberately NOT bundled into a firewall wave: a broken deploy would leave us unable to deploy the fix.",
           "narrowed_by_wave": "OPS-DEPLOY-PULL-MODEL-W{NEXT}",
           "hardening": "Compensating controls, since the port stays open: key-only auth enforced server-side (PasswordAuthentication no, KbdInteractiveAuthentication no) and fail2ban proven to actually ban. Both are asserted by this wave, not assumed.",

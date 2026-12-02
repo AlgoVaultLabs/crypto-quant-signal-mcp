@@ -1,0 +1,14 @@
+{
+  "$comment": "Third-party GitHub Actions this repo may run. Read by scripts/check-action-pins.mjs (ACTION_PIN_VERDICT). An entry is <owner>/<repo>[/<path>]@<40-hex> plus a reviewed note: what the pinned source runs, and that it fetches no executable without a checksum. A SHA pin covers the action, not what it runs, so every entry is reviewed at its SHA, and a new SHA is a new review. GitHub's own actions/* and committed ./ actions need no entry. OPS-AUDIT-REMEDIATION-HIGH-W3-CI (SEC-38).",
+  "entries": [
+    {
+      "uses": "softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65",
+      "tag": "v2.6.2",
+      "used_by": ".github/workflows/release-knowledge.yml",
+      "runs": "node20, runs.main dist/index.js (committed bundle, sha256 8c1a7baca7fc34abbb6550bd100af3d6b41d30a3ac88393cb2a620e6ea654396; action.yml sha256 f7221c20c67d2c8ff47e6613413bedfc0e5d839cfb74f6e5d12b47a7cada2fec)",
+      "note": "Reviewed at this SHA: the runner executes the committed dist/index.js bundle and nothing else. The bundle has no child_process, spawn, execFile, eval, new Function or new Worker (worker_threads only for undici's MessagePort/markAsUncloneable); its one chmod is an unused @actions/io import; it downloads no executable. Its network calls go to the GitHub REST and uploads API (api.github.com, uploads.github.com) with the job's GITHUB_TOKEN, which release-knowledge.yml scopes to contents: write. Never given VPS_SSH_KEY or any deploy secret.",
+      "reviewed": "2026-12-02",
+      "review_source": "github.com/softprops/action-gh-release at 3bb12739c298aeb8a4eeaf626c5b8d85266b0e65: action.yml + dist/index.js read in full by token search"
+    }
+  ]
+}
