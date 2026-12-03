@@ -20,6 +20,10 @@
  * A formatter that returns markup (and escapes its own inputs), a numeric-only formatter and a
  * page-constant CSS/JS string are accepted only by NAME, per FILE, from the TRUSTED list below, and every
  * entry must resolve to a definition in its file.
+ * An HTML sink is read as one STATEMENT, tracked by paren/brace depth from the sink to its end (never by
+ * line ends), and its whole right-hand side is judged: a raw member or call there is a finding, every
+ * `${…}` of a template inside it must be safe, and a bare local is followed to its assignments in the same
+ * client script (OPS-AUDIT-REMEDIATION-HIGH-W3 review 4, F1 + F2).
  *
  * Usage:
  *   node scripts/check-landing-escaping.mjs             # lint the constructed corpus
@@ -209,95 +213,347 @@ function operandSafe(expr, ctx) {
   return ctx.trusted.has(e);
 }
 
-/** Blank the right-hand side of `.textContent =` / `.innerText =` (text sinks) up to the statement's `;`. */
-function maskTextSinks(line, state) {
-  if (state.inText) {
-    const end = line.indexOf(';');
-    if (end === -1) return ' '.repeat(line.length);
-    state.inText = false;
-    line = ' '.repeat(end + 1) + line.slice(end + 1);
-  }
-  const TEXT = /\.(?:textContent|innerText)\s*=(?!=)/g;
-  let m;
-  while ((m = TEXT.exec(line)) !== null) {
-    const from = m.index + m[0].length;
-    const end = line.indexOf(';', from);
-    if (end === -1) { state.inText = true; return line.slice(0, from) + ' '.repeat(line.length - from); }
-    line = line.slice(0, from) + ' '.repeat(end - from) + line.slice(end);
-    TEXT.lastIndex = end;
-  }
-  return line;
+/**
+ * The CLIENT VIEW of a file — what the browser's script parser reads — at the SAME offsets as the source:
+ * every substitution is length-preserving, so an offset or a line number means the same in both.
+ *  - A src/** line that is one double-quoted element of a string-array client script
+ *    (`"  el('x').innerHTML=h;",`) becomes its content: delimiters blanked, `\"` `\'` `\\` unescaped.
+ *  - Any other src/** line has `\\`, `\`` and `\$` unescaped (client code inside a server template literal).
+ *  - Landing pages are client code already.
+ * `embedded[i]` marks the string-array lines; a statement never crosses from one kind to the other.
+ */
+const EMBEDDED_LINE = /^(\s*)"((?:[^"\\]|\\.)*)"(\s*,?\s*)$/;
+function clientView(src, file) {
+  const ts = !file.endsWith('.html');
+  const embedded = [];
+  const V = src.split('\n').map((line) => {
+    const m = ts ? EMBEDDED_LINE.exec(line) : null;
+    embedded.push(Boolean(m));
+    if (m) return m[1] + ' ' + m[2].replace(/\\(.)/g, ' $1') + ' ' + ' '.repeat(m[3].length);
+    return ts ? line.replace(/\\([\\`$])/g, ' $1') : line;
+  }).join('\n');
+  return { V, embedded };
 }
 
-/** A line ends a statement: `…;` (optionally `// …`), a leading `}`, or an embedded client line `"  stmt;",`. */
-function endsStatement(line) {
-  const t = line.trimEnd();
-  return /;\s*(?:\/\/[^'"`]*)?$/.test(t) || /^\s*\}/.test(t) || /[;}]["'`]\s*,?\s*$/.test(t);
+/** Longest sink statement tracked, in lines: past it the statement is cut (and was never seen in the corpus). */
+const MAX_STMT_LINES = 200;
+const OPENERS = new Set(['(', '[', '{']);
+const REGEX_AFTER = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
+const CONTINUES_AFTER = new Set(['+', '-', '*', '/', '%', '=', '&', '|', '^', '!', '~', '?', ':', ',', '.', '(', '[', '{', '<', '>']);
+const CONTINUES_BEFORE = new Set(['+', '-', '*', '%', '=', '&', '|', '^', '?', ':', ',', '.', ')', ']', '}', '>']);
+
+/** End offset (exclusive) of the regex literal opened at `i`, or -1 when it is not one (a newline first). */
+function regexEnd(V, i) {
+  let inClass = false;
+  for (let j = i + 1; j < V.length; j++) {
+    const c = V[j];
+    if (c === '\n') return -1;
+    if (c === '\\') { j++; continue; }
+    if (inClass) { if (c === ']') inClass = false; continue; }
+    if (c === '[') inClass = true;
+    else if (c === '/') { j++; while (j < V.length && /[a-z]/i.test(V[j])) j++; return j; }
+  }
+  return -1;
 }
 
 /**
+ * Scan ONE statement of client code from `start` by paren/bracket/brace depth, quotes, template literals,
+ * regex literals and comments. It ends at a `;` at depth 0, at a closer of an enclosing construct, at a
+ * line end where the statement is complete (no operator ends the line or starts the next), at `</script`,
+ * where a string-array script ends, or after MAX_STMT_LINES. Returns the end offset, the comment and regex
+ * ranges (blanked before any rule reads the text) and the `${…}` expression ranges of its template literals.
+ */
+function scanStatement(V, start, embedded, lineIdx) {
+  const stack = [];
+  const tplOpen = [];
+  const blanks = [];
+  const tpl = [];
+  let mode = 'code';
+  let q = '';
+  let last = '=';
+  let lastWord = '';
+  let line = lineIdx(start);
+  const maxLine = line + MAX_STMT_LINES;
+  let i = start;
+  const newline = () => {
+    line++;
+    return line > maxLine || embedded[line] !== embedded[line - 1];
+  };
+  for (; i < V.length; i++) {
+    const c = V[i];
+    if (c === '\n') {
+      if (mode === 'str') break;
+      if (newline()) break;
+      if (mode === 'code' && stack.length === 0 && !CONTINUES_AFTER.has(last)) {
+        let j = i + 1;
+        while (j < V.length && /\s/.test(V[j])) j++;
+        if (V.startsWith('</script', j) || !(CONTINUES_BEFORE.has(V[j]) || V.startsWith('||', j) || V.startsWith('&&', j))) break;
+      }
+      continue;
+    }
+    if (mode === 'str') {
+      if (c === '\\') i++;
+      else if (c === q) { mode = 'code'; last = 'v'; }
+      continue;
+    }
+    if (mode === 'tpl') {
+      if (c === '\\') i++;
+      else if (c === '`') { mode = 'code'; last = 'v'; }
+      else if (c === '$' && V[i + 1] === '{') { stack.push('T'); tplOpen.push(i + 2); i++; mode = 'code'; last = '{'; }
+      continue;
+    }
+    if (c === ' ' || c === '\t' || c === '\r') continue;
+    if (c === '/' && V[i + 1] === '/') {
+      const e = V.indexOf('\n', i);
+      const stop = e === -1 ? V.length : e;
+      blanks.push([i, stop]);
+      i = stop - 1;
+      continue;
+    }
+    if (c === '/' && V[i + 1] === '*') {
+      const e = V.indexOf('*/', i + 2);
+      const stop = e === -1 ? V.length : e + 2;
+      blanks.push([i, stop]);
+      for (let k = i; k < stop; k++) if (V[k] === '\n' && newline()) { i = k; return { end: i, blanks, tpl }; }
+      i = stop - 1;
+      continue;
+    }
+    if (c === '/' && (REGEX_AFTER.has(last) || (last === 'w' && /^(?:return|typeof|case|do|else|in|of|void|delete|instanceof|new)$/.test(lastWord)))) {
+      const e = regexEnd(V, i);
+      if (e > 0) { blanks.push([i, e]); i = e - 1; last = 'v'; continue; }
+    }
+    if (c === "'" || c === '"') { mode = 'str'; q = c; continue; }
+    if (c === '`') { mode = 'tpl'; continue; }
+    if (c === '<' && V.startsWith('</script', i)) break;
+    if (c === ';' && stack.length === 0) break;
+    if (OPENERS.has(c)) { stack.push(c); last = c; continue; }
+    if (c === ')' || c === ']' || c === '}') {
+      if (!stack.length) break;
+      if (stack.pop() === 'T') { tpl.push([tplOpen.pop(), i]); mode = 'tpl'; continue; }
+      last = c;
+      continue;
+    }
+    if (/[\w$]/.test(c)) {
+      let j = i;
+      while (j < V.length && /[\w$]/.test(V[j])) j++;
+      lastWord = V.slice(i, j);
+      last = 'w';
+      i = j - 1;
+      continue;
+    }
+    last = c;
+  }
+  return { end: i, blanks, tpl };
+}
+
+/** `text` (starting at offset `base`) with the given ranges blanked; newlines are kept. */
+function blankRanges(text, ranges, base) {
+  const a = text.split('');
+  for (const [s, e] of ranges) for (let k = Math.max(s, base); k < Math.min(e, base + a.length); k++) if (a[k - base] !== '\n') a[k - base] = ' ';
+  return a.join('');
+}
+
+/** Index just past the string / template literal opened at `i` in `t` (nested `${…}` included), or t.length. */
+function skipLiteral(t, i) {
+  const q = t[i];
+  for (let j = i + 1; j < t.length; j++) {
+    if (t[j] === '\\') { j++; continue; }
+    if (t[j] === q) return j + 1;
+    if (q === '`' && t[j] === '$' && t[j + 1] === '{') {
+      let depth = 1;
+      for (j += 2; j < t.length && depth > 0; j++) {
+        if (t[j] === "'" || t[j] === '"' || t[j] === '`') { j = skipLiteral(t, j) - 1; continue; }
+        if (t[j] === '{') depth++;
+        else if (t[j] === '}') depth--;
+      }
+      j--;
+    }
+  }
+  return t.length;
+}
+
+/**
+ * The value-carrying parts of one expression: split at depth 0 on `,` (arguments), then a ternary
+ * (the condition is dropped: it never reaches the HTML), then `||` / `??`, then `&&` (only its right side
+ * can be the value), then `+`. Each part is `{ text, off }` with `off` absolute.
+ */
+function splitTop(text, base) {
+  const cuts = (t, test) => {
+    const out = [];
+    let depth = 0;
+    let from = 0;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (c === "'" || c === '"' || c === '`') { i = skipLiteral(t, i) - 1; continue; }
+      if (c === '(' || c === '[' || c === '{') depth++;
+      else if (c === ')' || c === ']' || c === '}') depth--;
+      else if (depth === 0) {
+        const n = test(t, i);
+        if (n) { out.push([from, i]); from = i + n; i += n - 1; }
+      }
+    }
+    out.push([from, t.length]);
+    return out;
+  };
+  const parts = [];
+  const walk = (t, off) => {
+    const commas = cuts(t, (s, i) => (s[i] === ',' ? 1 : 0));
+    if (commas.length > 1) { for (const [a, b] of commas) walk(t.slice(a, b), off + a); return; }
+    const isQ = (s, i) => s[i] === '?' && s[i + 1] !== '.' && s[i + 1] !== '?' && s[i - 1] !== '?';
+    const qs = cuts(t, (s, i) => (isQ(s, i) ? 1 : 0));
+    if (qs.length > 1) {
+      // cond ? A : B — find the `:` that closes the FIRST `?` (nested ternaries count).
+      const rest = t.slice(qs[0][1] + 1);
+      let nest = 0;
+      let colon = -1;
+      cuts(rest, (s, i) => {
+        if (colon !== -1) return 0;
+        if (isQ(s, i)) nest++;
+        else if (s[i] === ':') { if (nest === 0) colon = i; else nest--; }
+        return 0;
+      });
+      if (colon !== -1) {
+        const aOff = qs[0][1] + 1;
+        walk(rest.slice(0, colon), off + aOff);
+        walk(rest.slice(colon + 1), off + aOff + colon + 1);
+        return;
+      }
+    }
+    const ors = cuts(t, (s, i) => ((s.startsWith('||', i) || s.startsWith('??', i)) ? 2 : 0));
+    if (ors.length > 1) { for (const [a, b] of ors) walk(t.slice(a, b), off + a); return; }
+    const ands = cuts(t, (s, i) => (s.startsWith('&&', i) ? 2 : 0));
+    if (ands.length > 1) { const [a, b] = ands[ands.length - 1]; walk(t.slice(a, b), off + a); return; }
+    const pluses = cuts(t, (s, i) => (s[i] === '+' && s[i + 1] !== '+' && s[i + 1] !== '=' && s[i - 1] !== '+' ? 1 : 0));
+    if (pluses.length > 1) { for (const [a, b] of pluses) walk(t.slice(a, b), off + a); return; }
+    const lead = t.length - t.trimStart().length;
+    parts.push({ text: t.trim(), off: off + lead });
+  };
+  walk(text, base);
+  return parts;
+}
+
+const WHOLE_OPERAND = new RegExp(String.raw`^(?:${OPERAND})$`);
+const IDENT = /^[A-Za-z_$][\w$]*$/;
+const HTML_SINK = /\.(?:inner|outer)HTML\s*\+?=(?![=>])|\binsertAdjacentHTML\s*\(|\bdocument\.write(?:ln)?\s*\(|(?<!function\s*)\bsetAll\s*\(/g;
+const TEXT_SINK = /\.(?:textContent|innerText)\s*=(?![=>])/g;
+
+/**
  * Every unescaped interpolation into an HTML sink in `src`. `file` (repo-relative) selects the TRUSTED
- * entries; templates escaped for embedding in a server template literal (\` and \${) are unescaped first.
+ * entries. Three readings, de-duplicated by offset:
+ *  (1) every line that looks like HTML: its concatenation operands, and the ternary / `||` branches of the
+ *      groups concatenated on it;
+ *  (2) every HTML sink STATEMENT, tracked by depth from the sink to its end (review 4 F1): the same rules
+ *      over the whole statement (so a leading-`+` continuation line is read with the literal before it),
+ *      every `${…}` of a template inside it, and every value-carrying part of its right-hand side — a raw
+ *      member or call there is a finding (F2), and a bare local is followed to each of its assignments in
+ *      the same client script, which are judged the same way (two hops);
+ *  (3) text sinks (`.textContent =`, `.innerText =`) are blanked first, to their statement's end.
  */
 export function findInterpolations(src, file = '') {
   const findings = [];
+  const seen = new Set();
   const { vars, fns } = safeNames(src);
   const ctx = { vars, fns, trusted: new Set(Object.keys(TRUSTED[file] || {})) };
-  const report = (line, expr, text) => {
-    if (!operandSafe(expr, ctx)) findings.push({ line, expr: expr.trim(), text: text.trim().slice(0, 140) });
+  const rawLines = src.split('\n');
+  const starts = [0];
+  for (let i = 0; i < src.length; i++) if (src[i] === '\n') starts.push(i + 1);
+  const lineIdx = (off) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= off) lo = mid; else hi = mid - 1; }
+    return lo;
   };
+  const { V: view, embedded } = clientView(src, file);
 
-  // (1) Concatenation operands on HTML-building lines; ternary / `||` branches inside concatenated groups.
-  const state = { inText: false };
-  let inHtmlBuild = false;
-  src.split('\n').forEach((raw, i) => {
-    const line = maskSafeArgs(maskTextSinks(raw, state), ctx);
-    if (/(innerHTML\s*\+?=|outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(|setAll\s*\()/.test(line)) inHtmlBuild = true;
-    const looksHtml = /<\/?[a-z]|&middot;|&nbsp;|&mdash;|style="/.test(line);
-    if (inHtmlBuild || looksHtml) {
-      const seen = new Set();
-      const scan = (text, base, rules) => {
-        for (const RE of rules) {
-          RE.lastIndex = 0;
-          let m;
-          while ((m = RE.exec(text)) !== null) {
-            let from = m.index;
-            for (const g of m.slice(1)) {
-              if (g === undefined) continue;
-              const at = text.indexOf(g, from);
-              from = at + g.length;
-              if (/^(?:['"]|-?\d)/.test(g) || seen.has(base + at)) continue;
-              seen.add(base + at);
-              report(i + 1, g, raw);
-            }
+  // (3) Text sinks render text: blank their right-hand side to the statement's end.
+  const chars = view.split('');
+  TEXT_SINK.lastIndex = 0;
+  let t;
+  while ((t = TEXT_SINK.exec(view)) !== null) {
+    const from = t.index + t[0].length;
+    const { end } = scanStatement(view, from, embedded, lineIdx);
+    for (let k = from; k < end; k++) if (chars[k] !== '\n') chars[k] = ' ';
+  }
+  const V = chars.join('');
+
+  const report = (off, expr, force = false) => {
+    if (seen.has(off) || (!force && operandSafe(expr, ctx))) return;
+    seen.add(off);
+    const line = lineIdx(off);
+    findings.push({ line: line + 1, expr: expr.trim(), text: (rawLines[line] || '').trim().slice(0, 140) });
+  };
+  const scanRules = (text, base) => {
+    const run = (s, at, rules) => {
+      for (const RE of rules) {
+        RE.lastIndex = 0;
+        let m;
+        while ((m = RE.exec(s)) !== null) {
+          let from = m.index;
+          for (const g of m.slice(1)) {
+            if (g === undefined) continue;
+            const pos = s.indexOf(g, from);
+            from = pos + g.length;
+            if (/^(?:['"]|-?\d)/.test(g)) continue;
+            report(at + pos, g);
           }
         }
-      };
-      scan(line, 0, CONCAT_RULES);
-      for (const [start, group] of concatGroups(line)) scan(group, start, BRANCH_RULES);
-    }
-    if (endsStatement(line)) inHtmlBuild = false;
+      }
+    };
+    run(text, base, CONCAT_RULES);
+    for (const [start, group] of concatGroups(text)) run(group, base + start, BRANCH_RULES);
+  };
+
+  // (1) Lines that look like HTML.
+  V.split('\n').forEach((raw, i) => {
+    const line = maskSafeArgs(raw, ctx);
+    if (/<\/?[a-z]|&middot;|&nbsp;|&mdash;|style="/.test(line)) scanRules(line, starts[i]);
   });
 
-  // (2) Template literals assigned to an HTML sink: every ${...} must be safe.
-  const unescaped = src.replace(/\\`/g, '`').replace(/\\\$\{/g, '${');
-  const SINK_TPL = /(?:innerHTML\s*\+?=|outerHTML\s*=|insertAdjacentHTML\s*\([^,]*,|document\.write\s*\()\s*`/g;
-  let s;
-  while ((s = SINK_TPL.exec(unescaped)) !== null) {
-    for (let i = SINK_TPL.lastIndex; i < unescaped.length && unescaped[i] !== '`'; i++) {
-      if (unescaped[i] === '\\') { i++; continue; }
-      if (unescaped[i] !== '$' || unescaped[i + 1] !== '{') continue;
-      let depth = 1;
-      let j = i + 2;
-      for (; j < unescaped.length && depth > 0; j++) {
-        if (unescaped[j] === '{') depth++;
-        else if (unescaped[j] === '}') depth--;
-      }
-      const line = unescaped.slice(0, i).split('\n').length;
-      report(line, unescaped.slice(i + 2, j - 1), unescaped.split('\n')[line - 1] || '');
-      i = j - 1;
+  // (2) HTML sink statements.
+  const region = (off) => {
+    const li = lineIdx(off);
+    if (embedded[li]) {
+      let a = li;
+      let b = li;
+      while (a > 0 && embedded[a - 1]) a--;
+      while (b + 1 < embedded.length && embedded[b + 1]) b++;
+      return [starts[a], b + 1 < starts.length ? starts[b + 1] : V.length];
     }
-  }
+    const a = V.lastIndexOf('<script', off);
+    const b = V.indexOf('</script', off);
+    return [a === -1 ? 0 : a, b === -1 ? V.length : b];
+  };
+  const judge = (from, hops, followed) => {
+    const st = scanStatement(V, from, embedded, lineIdx);
+    const text = maskSafeArgs(blankRanges(V.slice(from, st.end), st.blanks, from), ctx);
+    scanRules(text, from);
+    const part = (p) => {
+      const s = p.text;
+      if (!s || /^(?:-?\d|['"`])/.test(s) && skipLiteral(s, 0) >= s.length) return;
+      if (/^-?\d[\d.]*$/.test(s)) return;
+      if (s[0] === '(' && closeParen(s, 0) === s.length - 1) { for (const q of splitTop(s.slice(1, -1), p.off + 1)) part(q); return; }
+      if (s[0] === '[') return;
+      if (/\.join\s*\((?:[^()]|\([^()]*\))*\)$/.test(s)) { if (!/\.map\s*\(/.test(s)) report(p.off, s, true); return; }
+      if (!WHOLE_OPERAND.test(s)) return;
+      if (IDENT.test(s) && !operandSafe(s, ctx)) {
+        if (hops > 0 && !followed.has(s)) follow(s, p.off, hops - 1, new Set([...followed, s]));
+        return;
+      }
+      report(p.off, s);
+    };
+    for (const [a, b] of st.tpl) if (a >= from && b <= st.end) for (const p of splitTop(text.slice(a - from, b - from), a)) part(p);
+    for (const p of splitTop(text, from)) part(p);
+  };
+  const follow = (name, off, hops, followed) => {
+    const [a, b] = region(off);
+    const ASSIGN = new RegExp(String.raw`(?<![\w$.])${name.replace(/\$/g, '\\$')}\s*\+?=(?![=>])`, 'g');
+    const scope = V.slice(a, b);
+    let m;
+    while ((m = ASSIGN.exec(scope)) !== null) judge(a + m.index + m[0].length, hops, followed);
+  };
+  HTML_SINK.lastIndex = 0;
+  let s;
+  while ((s = HTML_SINK.exec(V)) !== null) judge(s.index + s[0].length, 2, new Set());
   return findings;
 }
 
