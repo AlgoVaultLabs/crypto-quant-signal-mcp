@@ -56,6 +56,8 @@ const DOCS_OUTLINE_DIST = path.join(REPO_ROOT, 'dist', 'lib', 'docs-outline.js')
 const TOOL_PARAM_SCHEMA_DIST = path.join(REPO_ROOT, 'dist', 'lib', 'tool-param-schema.js');
 // DOCS-ACCOUNT-FAQ-W1: the Account & Billing answers — and the ONE reader of ops/pricing-tokens.json.
 const ACCOUNT_FAQ_DIST = path.join(REPO_ROOT, 'dist', 'lib', 'account-faq.js');
+// OPS-RECORDING-GATE-TRUTH-W1: the recording gate (MIN_TRACKABLE_CONFIDENCE), the ONE constant.
+const PUBLISHED_POPULATION_DIST = path.join(REPO_ROOT, 'dist', 'lib', 'published-population.js');
 const TEMPLATE_PATH = path.join(REPO_ROOT, 'docs-src', 'template.html');
 const PARTIALS_DIR = path.join(REPO_ROOT, 'docs-src', 'partials');
 const DOCS_HTML_PATH = path.join(REPO_ROOT, 'landing', 'docs.html');
@@ -105,11 +107,48 @@ export function resolvePricingTokens(text, tokens, where = 'partial') {
   });
 }
 
+/**
+ * OPS-RECORDING-GATE-TRUTH-W1 — `{{POPULATION.MIN_TRACKABLE_CONFIDENCE}}` in a partial resolves
+ * from `dist/lib/published-population.js`, the constant that records, scores and Merkle-anchors.
+ * The /docs FAQ once hand-typed "confidence ≥ 60%" while the code recorded at 52; the partial now
+ * keeps no digit, so a gate change is a rebuild, not a sweep. `published-population.test.ts`
+ * fails CI if any public copy states another number.
+ *
+ * Only the named export is resolvable, and it must be an integer: a placeholder that renders
+ * literally or as "undefined%" would ship a false floor with every byte check green.
+ */
+const POPULATION_TOKEN_RE = /\{\{POPULATION\.([A-Z_]+)\}\}/g;
+const POPULATION_TOKENS = new Set(['MIN_TRACKABLE_CONFIDENCE']);
+
+export function resolvePopulationTokens(text, population, where = 'partial') {
+  return text.replace(POPULATION_TOKEN_RE, (_m, key) => {
+    const v = population?.[key];
+    if (!POPULATION_TOKENS.has(key) || !Number.isInteger(v)) {
+      throw new Error(`build_docs: ${where} uses {{POPULATION.${key}}}, which dist/lib/published-population.js does not export as an integer`);
+    }
+    return String(v);
+  });
+}
+
+let populationMod = null;
+function loadPopulation() {
+  if (!populationMod) {
+    if (!fs.existsSync(PUBLISHED_POPULATION_DIST)) {
+      throw new Error(`build_docs: ${PUBLISHED_POPULATION_DIST} not found. Run \`npm run build\` (tsc) first.`);
+    }
+    populationMod = createRequire(import.meta.url)(PUBLISHED_POPULATION_DIST);
+  }
+  return populationMod;
+}
+
 function readPartial(id, tokens) {
   const p = path.join(PARTIALS_DIR, `${id}.html`);
   if (!fs.existsSync(p)) return null;
-  const raw = fs.readFileSync(p, 'utf8').replace(/\n$/, '');
-  return raw.includes('{{PRICING.') ? resolvePricingTokens(raw, tokens, `docs-src/partials/${id}.html`) : raw;
+  const where = `docs-src/partials/${id}.html`;
+  let raw = fs.readFileSync(p, 'utf8').replace(/\n$/, '');
+  if (raw.includes('{{PRICING.')) raw = resolvePricingTokens(raw, tokens, where);
+  if (raw.includes('{{POPULATION.')) raw = resolvePopulationTokens(raw, loadPopulation(), where);
+  return raw;
 }
 
 function renderAliases(node) {
@@ -658,6 +697,10 @@ async function main() {
   }
   if (!fs.existsSync(ACCOUNT_FAQ_DIST)) {
     console.error(`build_docs: ${ACCOUNT_FAQ_DIST} not found. Run \`npm run build\` (tsc) first.`);
+    process.exit(2);
+  }
+  if (!fs.existsSync(PUBLISHED_POPULATION_DIST)) {
+    console.error(`build_docs: ${PUBLISHED_POPULATION_DIST} not found. Run \`npm run build\` (tsc) first.`);
     process.exit(2);
   }
   const outlineMod = await import(DOCS_OUTLINE_DIST);

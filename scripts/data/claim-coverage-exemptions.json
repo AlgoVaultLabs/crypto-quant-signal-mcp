@@ -4,8 +4,8 @@
   "exemptions": [
     {
       "file": "landing/index.html",
-      "contains": "conviction ≥ 60%",
-      "reason": "A CONFIGURATION THRESHOLD, not a published rate. It reads 'every qualifying call (conviction ≥ 60%) is Merkle-anchored', and the words 'win-rate track record' land one clause later, which is why a proximity rule flags it. The SoT serves no field for it, so binding it to /api/performance-public would be wrong, not merely unnecessary.",
+      "contains": "conviction ≥ 52%",
+      "reason": "The RECORDING GATE, not a published rate. It reads 'every qualifying call (conviction ≥ 52%) is Merkle-anchored', and the words 'win-rate track record' land one clause later, which is why a proximity rule flags it. The SoT serves no field for it, so binding it to /api/performance-public would be wrong, not merely unnecessary. Its number is held equal to MIN_TRACKABLE_CONFIDENCE by tests/unit/published-population.test.ts (OPS-RECORDING-GATE-TRUTH-W1), which fails CI on any other value.",
       "followup": null
     },
     {

@@ -16,6 +16,7 @@ import { z } from 'zod';
 // OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity — every coin/asset param below is `.regex(COIN_RE)`.
 import { COIN_RE } from './lib/coin-identity.js';
 import { escapeHtml, ESCAPE_HTML_CLIENT_SRC } from './lib/html-escape.js';
+import { MIN_TRACKABLE_CONFIDENCE } from './lib/published-population.js';
 import type { ExchangeId, LicenseInfo } from './types.js';
 // AUTH-THREE-STATE-W1 CH2: the credential gate for /mcp. `decideRefusal` is the pure decision;
 // `credentialOutcomeOf` is the single projection every consumer reads.
@@ -4933,7 +4934,7 @@ ${renderThemeBlock()}
      nodes — NO hardcoded metric values, forward-stable). No aggregateRating
      (Data Integrity + Google rich-results policy). Server-rendered raw HTML. -->
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"Dataset","name":"AlgoVault trade-call track record","description":"Per-segment PFE win rate and sample size for AlgoVault trade calls, broken down by venue, asset, timeframe, and asset tier. Every call is Merkle-anchored on Base L2 for independent on-chain verification.","url":"https://algovault.com/track-record","isAccessibleForFree":true,"creator":{"@type":"Organization","name":"AlgoVault Labs","url":"https://algovault.com"},"measurementTechnique":"Peak Favorable Excursion (PFE) within each timeframe's evaluation window; confidence of at least 60% trade calls only","variableMeasured":[{"@type":"PropertyValue","name":"PFE Win Rate","description":"Share of trade calls where price moved in the called direction at any point during the evaluation window."},{"@type":"PropertyValue","name":"Sample Size","description":"Number of evaluated BUY/SELL trade calls in the segment (n)."}]}
+{"@context":"https://schema.org","@type":"Dataset","name":"AlgoVault trade-call track record","description":"Per-segment PFE win rate and sample size for AlgoVault trade calls, broken down by venue, asset, timeframe, and asset tier. Every call is Merkle-anchored on Base L2 for independent on-chain verification.","url":"https://algovault.com/track-record","isAccessibleForFree":true,"creator":{"@type":"Organization","name":"AlgoVault Labs","url":"https://algovault.com"},"measurementTechnique":"Peak Favorable Excursion (PFE) within each timeframe's evaluation window; confidence of at least ${MIN_TRACKABLE_CONFIDENCE}% trade calls only","variableMeasured":[{"@type":"PropertyValue","name":"PFE Win Rate","description":"Share of trade calls where price moved in the called direction at any point during the evaluation window."},{"@type":"PropertyValue","name":"Sample Size","description":"Number of evaluated BUY/SELL trade calls in the segment (n)."}]}
 </script>
 </head>
 <body>
@@ -5139,7 +5140,7 @@ ${renderSiteNav()}
   <div class="section"><h2>Methodology</h2>
     <div class="methodology">
       <p><strong>Total Trade Calls</strong> = BUY + SELL only. HOLDs excluded (stored separately).</p>
-      <p><strong>PFE Win Rate</strong> = Percentage of trade calls where price moved in the called direction at any point during the evaluation window. Only confidence &ge; 60% signals are recorded and evaluated.</p>
+      <p><strong>PFE Win Rate</strong> = Percentage of trade calls where price moved in the called direction at any point during the evaluation window. Only confidence &ge; ${MIN_TRACKABLE_CONFIDENCE}% signals are recorded and evaluated.</p>
       <p style="margin-top:16px"><strong>Evaluation Windows</strong></p>
       <table><thead><tr><th>Timeframe</th><th>Candles</th><th>Total Time</th></tr></thead><tbody>
         <tr><td>3m</td><td>12</td><td>36 minutes</td></tr><tr><td>5m</td><td>12</td><td>1 hour</td></tr><tr><td>15m</td><td>12</td><td>3 hours</td></tr>

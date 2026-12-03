@@ -77,7 +77,7 @@ Answer-shaped guides for the most-asked AI-agent crypto-trading questions (GEO-C
 
 **By timeframe (PFE WR):** 5m=91.1%, 15m=92.5%, 30m=90.3%, 1h=89.0%, 2h=85.3%, 4h=86.1%, 8h=80.3%, 12h=84.1%, 1d=53.5%.
 
-**Methodology:** PFE = Peak Favourable Excursion. Each signal is evaluated at a timeframe-appropriate horizon (5m=1hr, 1h=8hr, 4h=24hr) for whether the price moved >X bps in the predicted direction at any point during the window. Confidence floor of 60% applies to all tracked signals.
+**Methodology:** PFE = Peak Favourable Excursion. Each signal is evaluated at a timeframe-appropriate horizon (5m=1hr, 1h=8hr, 4h=24hr) for whether the price moved >X bps in the predicted direction at any point during the window. Confidence floor of 52% applies to all tracked signals.
 
 ---
 

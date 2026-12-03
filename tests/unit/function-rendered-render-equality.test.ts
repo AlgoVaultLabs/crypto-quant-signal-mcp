@@ -330,43 +330,43 @@ describe('/track-record (getPerformanceDashboardHtml) — renders the same docum
       {
         "asset": {
           "chars": 4053,
-          "dom": "5156ae396c14ce7f",
-          "text": "f8d4d8a2e3f3171d",
+          "dom": "a60109965d85d04e",
+          "text": "2e1a547d38f2b01b",
         },
         "emptyLeaderboard": {
           "chars": 4035,
-          "dom": "b07ef3b5a0719a9d",
-          "text": "9a4a73f452ed7bb7",
+          "dom": "5b14f5e7dcc920ab",
+          "text": "8d656dfa0038bf93",
         },
         "emptyRecent": {
           "chars": 3941,
-          "dom": "4b1a1950617c6451",
-          "text": "1f4db0736a6fd543",
+          "dom": "d5ece27ea578c29b",
+          "text": "aeedf919d629f0e2",
         },
         "exchangeFilter": {
           "chars": 3940,
-          "dom": "da96417444abc21d",
-          "text": "b484025263741f78",
+          "dom": "fefa82fc828f9207",
+          "text": "63f436b6e9dc93c5",
         },
         "load": {
           "chars": 3975,
-          "dom": "0275b622b9e5706b",
-          "text": "d723f321733b570d",
+          "dom": "f5b3f1ae42bdeda5",
+          "text": "877b3276e0df634a",
         },
         "tier": {
           "chars": 4058,
-          "dom": "22e428bc2bb87437",
-          "text": "2c0df7fc5f79d255",
+          "dom": "f702916334e289d1",
+          "text": "f6fe36c6f4fb627c",
         },
         "tierFilter": {
           "chars": 3937,
-          "dom": "dd9e7dc1d6aeacdf",
-          "text": "16185544142d88cd",
+          "dom": "a62f6799a7c6a375",
+          "text": "f3c01a5b9ed9901f",
         },
         "timeframe": {
           "chars": 4012,
-          "dom": "986a991b5a5d5452",
-          "text": "4bea8c060be8da59",
+          "dom": "efc5a9cd2e57fcf2",
+          "text": "dbd27e3c0f365273",
         },
       }
     `);

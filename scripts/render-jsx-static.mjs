@@ -57,6 +57,8 @@ const { COPY_BUTTON_IDLE_LABEL, COPY_BUTTON_COPIED_LABEL, COPY_BUTTON_COPIED_MS 
 const MCP_CLIENTS_SOT = require(
   path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'mcp-clients.js')
 ).default;
+// OPS-RECORDING-GATE-TRUTH-W1: the recording gate every public floor claim states.
+const { MIN_TRACKABLE_CONFIDENCE } = require(path.join(REPO_ROOT, 'dist', 'lib', 'published-population.js'));
 const VAULT_DESIGN = '/Users/tank/My Drive/Obsidian Vault/AlgoVault MCP/Design/AlgoVault Landing Hero v1';
 // DESIGN-W9 (2026-05-11): verify.jsx canonical SoT lives in a sibling vault folder.
 const VAULT_TRACK_RECORD = '/Users/tank/My Drive/Obsidian Vault/AlgoVault MCP/Design/AlgoVault Track Record v1';
@@ -148,11 +150,20 @@ function patchLandingRest(src) {
     'AlgoVault returns analytics; your agent and risk policy decide what to execute.<br/>Exchange logos and names are trademarks of their respective owners.<br/>Used for nominative reference to integration tutorials. No partnership or endorsement implied.'
   );
 
-  // 5) LiveTrackRecord subtitle per Mr.1: "Every qualifying trade call (confidence ≥ 60%) is
+  // 5) LiveTrackRecord subtitle per Mr.1: "Every qualifying trade call (confidence ≥ N%) is
   // tracked, Merkle-anchored on Base L2." (drops "PFE directional accuracy and excursion analysis. All public.")
+  // OPS-RECORDING-GATE-TRUTH-W1: the JSX sentence is matched with ANY number and N is written from
+  // MIN_TRACKABLE_CONFIDENCE, so a stale JSX number cannot reach the page. Zero matches is a
+  // render failure, never a silent no-op that ships the JSX's own sentence.
+  const LTR_SUBTITLE =
+    /Every qualifying trade call \(confidence ≥ \d+%\) is tracked\. PFE directional accuracy and excursion analysis\. All public\./g;
+  const ltrMatches = s.match(LTR_SUBTITLE)?.length ?? 0;
+  if (ltrMatches === 0) {
+    throw new Error('patchLandingRest step 5: LiveTrackRecord subtitle not found in v1-landing-rest.jsx (0 matches)');
+  }
   s = s.replace(
-    'Every qualifying trade call (confidence ≥ 60%) is tracked. PFE directional accuracy and excursion analysis. All public.',
-    'Every qualifying trade call (confidence ≥ 60%) is tracked, Merkle-anchored on Base L2.'
+    LTR_SUBTITLE,
+    `Every qualifying trade call (confidence ≥ ${MIN_TRACKABLE_CONFIDENCE}%) is tracked, Merkle-anchored on Base L2.`
   );
 
   return s;
