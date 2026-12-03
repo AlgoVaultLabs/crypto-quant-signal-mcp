@@ -630,30 +630,35 @@ function staleTrusted(read) {
   return stale;
 }
 
+/**
+ * Print the token as the last line and set the exit code. Never `process.exit()`: it can drop a queued
+ * pipe write, and the token is the last line written (tests/unit/verdict-exit-path.test.ts). Callers
+ * `return emit(...)`.
+ */
 function emit(token, value, code, lines = []) {
   for (const l of lines) console.error(l);
   console.log(`${token}=${value}`);
-  process.exit(code);
+  process.exitCode = code;
 }
 
 function main() {
   if (argv.includes('--self-test')) {
     const fails = selfTest();
-    if (fails.length) emit(SELFTEST, 'FAIL', 1, ['✖ escape-lint self-test FAILED:', ...fails.map((f) => '   - ' + f)]);
+    if (fails.length) return emit(SELFTEST, 'FAIL', 1, ['✖ escape-lint self-test FAILED:', ...fails.map((f) => '   - ' + f)]);
     const scoped = Object.values(TRUSTED).reduce((n, t) => n + Object.keys(t).length, 0);
     console.log(`✓ escape-lint self-test: ${ROWS.length} rows + ${scoped} trusted-scope checks`);
-    emit(SELFTEST, 'PASS', 0);
+    return emit(SELFTEST, 'PASS', 0);
   }
 
   const stFails = selfTest();
-  if (stFails.length) emit(VERDICT, 'INDETERMINATE', 3, ['✖ escape-lint: the built-in self-test failed — a detector that cannot fire cannot pass anything:', ...stFails.map((f) => '   - ' + f)]);
+  if (stFails.length) return emit(VERDICT, 'INDETERMINATE', 3, ['✖ escape-lint: the built-in self-test failed — a detector that cannot fire cannot pass anything:', ...stFails.map((f) => '   - ' + f)]);
 
   /** @type {string[]} */
   let tracked = [];
   try {
     tracked = execFileSync('git', ['ls-files', '-z', 'landing', 'src'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
   } catch (e) {
-    emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: could not list the corpus (git ls-files): ${e instanceof Error ? e.message : e}`]);
+    return emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: could not list the corpus (git ls-files): ${e instanceof Error ? e.message : e}`]);
   }
   const read = (f) => { const abs = join(ROOT, f); try { return existsSync(abs) ? readFileSync(abs, 'utf8') : null; } catch { return null; } };
 
@@ -667,9 +672,9 @@ function main() {
     if (src === null) { unreadable.push(f); continue; }
     if (page || EMITS_HTML.test(src)) corpus.push({ f, src });
   }
-  if (unreadable.length) emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: ${unreadable.length} tracked file(s) unreadable: ${unreadable.join(', ')}`]);
+  if (unreadable.length) return emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: ${unreadable.length} tracked file(s) unreadable: ${unreadable.join(', ')}`]);
   const missing = REQUIRED_RENDERERS.filter((name) => !corpus.some(({ src }) => new RegExp(String.raw`function\s+${name}\s*\(`).test(src)));
-  if (missing.length) emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: the corpus lacks ${missing.join(', ')} — refusing a vacuous pass`]);
+  if (missing.length) return emit(VERDICT, 'INDETERMINATE', 3, [`✖ escape-lint: the corpus lacks ${missing.join(', ')} — refusing a vacuous pass`]);
 
   // Both FAIL causes are reported together, so a stale TRUSTED entry never hides the findings.
   const stale = staleTrusted(read);
@@ -680,7 +685,7 @@ function main() {
   const pages = corpus.filter(({ f }) => f.startsWith('landing/')).length;
   const scope = `${corpus.length} file(s): ${pages} landing page(s) + ${corpus.length - pages} function-rendered src file(s)`;
   if (stale.length || offenders.length) {
-    emit(VERDICT, 'FAIL', 1, [
+    return emit(VERDICT, 'FAIL', 1, [
       ...(stale.length ? ['✖ escape-lint: TRUSTED entries that no longer resolve to a definition (re-review or remove them):', ...stale.map((x) => '   - ' + x)] : []),
       ...(offenders.length ? [
         `✖ escape-lint: ${offenders.length} unescaped interpolation(s) into an HTML sink across ${scope}:`,
@@ -691,7 +696,7 @@ function main() {
     ]);
   }
   console.log(`✓ escape-lint: no unescaped interpolation into an HTML sink across ${scope}.`);
-  emit(VERDICT, 'PASS', 0);
+  return emit(VERDICT, 'PASS', 0);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
