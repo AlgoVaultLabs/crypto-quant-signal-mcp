@@ -90,8 +90,12 @@ describe('ONE perp default + ONE timeframe set across the public schemas (ARCH-M
   it('REGIME-15M-SERVE-W1: that enum is the only Bazaar byte that moved — every route equals 481675f6 with it set back', async () => {
     // sha256 of JSON.stringify(route), each recorded from the 481675f6 tree (the wave's BASE) with get_market_regime's
     // timeframe enum set to the literal it held there. A later wave that edits a route re-records its hash here.
+    // OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02, ruling Q3): every coin/asset property also carries the ONE
+    // coin identity as its `pattern`. It is asserted here, then set back with the enum, so these hashes
+    // still prove that nothing else moved.
     const { createHash } = await import('node:crypto');
     const { BAZAAR_ROUTES } = await import('../../src/lib/x402-bazaar.js');
+    const { COIN_PATTERN } = await import('../../src/lib/coin-identity.js');
     const AT_BASE: Record<string, string> = {
       get_trade_signal: '6f5332b6f18ee170c83d000d25b9d1f3202540041f2fb7df8fa2c4ab024bd890',
       scan_funding_arb: '98de612c859785f5c06ceb728fc71495eb4f9db2ea332a301f2b274f580e723a',
@@ -103,14 +107,23 @@ describe('ONE perp default + ONE timeframe set across the public schemas (ARCH-M
       get_support_resistance_zones: 'b114bbf1e5da46753c77ded095ff74b7f52aaacef70c5dd83338bd1bd5592c5e',
     };
     const now: Record<string, string> = {};
+    let stamped = 0;
     for (const [name, route] of Object.entries(BAZAAR_ROUTES as Record<string, unknown>)) {
       const r = JSON.parse(JSON.stringify(route)) as { inputSchema: { properties: { timeframe: { enum: string[] } } } };
       if (name === 'get_market_regime') {
         expect(r.inputSchema.properties.timeframe.enum).toEqual(['15m', '1h', '4h', '1d']);
         r.inputSchema.properties.timeframe.enum = ['1h', '4h', '1d'];
       }
+      for (const [prop, spec] of Object.entries(r.inputSchema.properties as unknown as Record<string, { type?: string; items?: { pattern?: string }; pattern?: string }>)) {
+        if (!['coin', 'coins', 'symbol', 'asset'].includes(prop)) continue;
+        const target = spec.type === 'array' ? spec.items : spec;
+        expect(target?.pattern, `${name}.${prop}`).toBe(COIN_PATTERN);
+        delete target!.pattern;
+        stamped++;
+      }
       now[name] = createHash('sha256').update(JSON.stringify(r)).digest('hex');
     }
+    expect(stamped).toBe(6);
     expect(now).toEqual(AT_BASE);
   });
 });
