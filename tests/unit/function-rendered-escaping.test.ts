@@ -288,6 +288,19 @@ describe('every function-rendered page shows markup data as text', () => {
     const d = new JSDOM(getWelcomePageHtml('av_live_fixture', XSS, 'ada@example.com')).window.document;
     expect(dataImages(d.querySelector('.subtitle')!)).toBe(0);
   });
+
+  it('the shared sign-in card (/welcome, /account, /referral) — the start-free reveal', async () => {
+    const { renderSigninComponent } = await import('../../src/lib/signin-component.js');
+    const html = '<!doctype html><html><head><title>sign-in card</title></head><body>'
+      + renderSigninComponent({ page: 'account', oauthProviders: { google: false, github: false }, newSignupEnabled: true })
+      + '</body></html>';
+    const p = boot(html, '/account', { '/api/start-free': { ok: true, key: XSS, signal: { verdict: XSS, confidence: XSS } } });
+    const d = p.doc;
+    (d.querySelector('.avsi-startfree') as HTMLButtonElement).click();
+    await waitFor(() => (d.querySelector('.avsi-startfree-result')?.innerHTML ?? '') !== '', 'sign-in start-free');
+    assertInert(p, '.avsi-startfree-result');
+    expect(d.querySelector('.avsi-startfree-result pre')?.textContent).toBe(XSS);
+  });
 });
 
 describe('the per-page escapers are retired on every page this wave owns', () => {
