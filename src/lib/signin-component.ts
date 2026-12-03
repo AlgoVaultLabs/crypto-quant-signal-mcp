@@ -24,7 +24,13 @@
  * whether a page renders THIS component at all (legacy layout byte-identical when off).
  *
  * The `entitlement` path (`resolveLicense`/`resolveFromApiKeyAsync`) is NOT touched.
+ *
+ * OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-07): the start-free reveal builds `innerHTML` from the
+ * `/api/start-free` response, so `sig` and `d.key` go through the ONE client escaper
+ * (`ESCAPE_HTML_CLIENT_SRC`, injected once inside the card's IIFE — never a local copy).
  */
+
+import { ESCAPE_HTML_CLIENT_SRC } from './html-escape.js';
 
 export type SigninPage = 'welcome' | 'account' | 'referral';
 
@@ -159,6 +165,7 @@ export function renderSigninComponent(opts: SigninComponentOptions): string {
   <a class="avsi-recover" href="/account">Recover a lost key</a>
   <script>
   (function(){
+    ${ESCAPE_HTML_CLIENT_SRC}
     var card=document.currentScript&&document.currentScript.closest?document.currentScript.closest('.avsi-card'):document.querySelector('.avsi-card');
     if(!card)return;
     var src=card.getAttribute('data-src')||'';
@@ -188,7 +195,7 @@ export function renderSigninComponent(opts: SigninComponentOptions): string {
             if(!d.ok){res.textContent='Could not start — use email above.';sf.disabled=false;sf.textContent='⚡ Get started free — no card, no email · instant key';return;}
             window.__avsiEphemeralKey=d.key;
             var sig=d.signal?('BTC 1h: '+(d.signal.verdict||d.signal.call||'—')+(d.signal.confidence!=null?(' · confidence '+d.signal.confidence):'')):'signal warming up';
-            res.innerHTML='<div style="color:#56d364;font-weight:600">'+sig+'</div><div style="margin-top:6px">Your free API key (100/mo, no card):</div><pre>'+d.key+'</pre><div style="color:#8b949e">Add an email above anytime to keep it + earn referrals.</div>';
+            res.innerHTML='<div style="color:#56d364;font-weight:600">'+escapeHtml(sig)+'</div><div style="margin-top:6px">Your free API key (100/mo, no card):</div><pre>'+escapeHtml(d.key)+'</pre><div style="color:#8b949e">Add an email above anytime to keep it + earn referrals.</div>';
             sf.style.display='none';})
           .catch(function(){res.style.display='block';res.textContent='Network error — use email above.';sf.disabled=false;sf.textContent='⚡ Get started free — no card, no email · instant key';});
       });}
