@@ -53,7 +53,7 @@ test('src/index.ts: W8 Q-W8-1 LATEST TRADE CALLS 8-col table from cachedData.rec
   // Hydration target
   assert.match(dash, /id="tr-recent-calls-tbody"/, 'tbody#tr-recent-calls-tbody');
   // Per-row deep-link to /verify?signalId=<id>
-  assert.match(dash, /\/verify\?signalId='\+s\.id/, 'per-row deep-link via real .id');
+  assert.match(dash, /\/verify\?signalId='\+encodeURIComponent\(s\.id\)/, 'per-row deep-link via real .id (URL-encoded, SEC-07)');
 });
 
 test('src/index.ts: W8 Q-W8-2 Verify card real contract + live-binds', async () => {
