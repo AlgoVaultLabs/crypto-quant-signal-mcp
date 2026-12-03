@@ -21,6 +21,9 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { JSDOM } from 'jsdom';
+// OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-07): the controller injects the ONE client escaper
+// (`${ESCAPE_HTML_CLIENT_SRC}`), so the template needs it in scope — read from its SoT build.
+import { ESCAPE_HTML_CLIENT_SRC } from '../../dist/lib/html-escape.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(__dirname, '..', '..');
@@ -62,8 +65,8 @@ function extractInlineScript(src) {
 // duplication — we execute the shipped controller verbatim).
 function renderControllerJs(src, brandColors) {
   const raw = extractInlineScript(src);
-  const fn = new Function('perfEndpoint', 'cbEndpoint', 'VENUE_BRAND_COLORS', 'return `' + raw + '`');
-  return fn('/api/performance-public', '/api/confidence-bands-public', brandColors);
+  const fn = new Function('perfEndpoint', 'cbEndpoint', 'VENUE_BRAND_COLORS', 'ESCAPE_HTML_CLIENT_SRC', 'return `' + raw + '`');
+  return fn('/api/performance-public', '/api/confidence-bands-public', brandColors, ESCAPE_HTML_CLIENT_SRC);
 }
 
 const FIXTURE = {
