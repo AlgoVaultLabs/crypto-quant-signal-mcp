@@ -5479,8 +5479,7 @@ async function load() {
       // color identity preserved on text + border-color (T1 blue / T2 green /
       // T3 purple / T4 orange) — Q-CARDBG-1 RELAXATION because color encodes
       // tier semantically; mint-only would lose tier visual identity.
-      var style = isActive ? 'border-color:'+t.color+';color:'+t.color : '';
-      return '<div class="tier-tab'+(isActive?' active':'')+'" data-tier="'+escapeHtml(t.id)+'" data-color="'+escapeHtml(t.color)+'" style="'+escapeHtml(style)+'" onclick="setTierFilter(\\''+escapeHtml(t.id)+'\\')">'+escapeHtml(t.label)+'</div>';
+      return '<div class="tier-tab'+(isActive?' active':'')+'" data-tier="'+escapeHtml(t.id)+'" data-color="'+escapeHtml(t.color)+'" style="'+(isActive ? 'border-color:'+escapeHtml(t.color)+';color:'+escapeHtml(t.color) : '')+'" onclick="setTierFilter(\\''+escapeHtml(t.id)+'\\')">'+escapeHtml(t.label)+'</div>';
     }).join('');
 
     // Exchange filter tabs

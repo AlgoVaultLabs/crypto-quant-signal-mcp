@@ -95,16 +95,20 @@ export function renderFunnelDashboardHtml(): string {
     ESCAPE_HTML_CLIENT_SRC,
     "function table(container,cols,rows){var w=document.createElement('div');w.className='tblwrap';var t=document.createElement('table');var th=document.createElement('thead');var htr=document.createElement('tr');cols.forEach(function(c){var e=document.createElement('th');e.textContent=c;htr.appendChild(e);});th.appendChild(htr);t.appendChild(th);var tb=document.createElement('tbody');rows.forEach(function(r){var tr=document.createElement('tr');r.forEach(function(c){var td=document.createElement('td');td.textContent=(c==null?'\\u2014':String(c));tr.appendChild(td);});tb.appendChild(tr);});t.appendChild(tb);w.appendChild(t);container.innerHTML='';container.appendChild(w);}",
     // Generic funnel renderer, driven by the live JSON stages+transitions+leak+channels.
+    // OPS-AUDIT-REMEDIATION-HIGH-W3 review 4 (SEC-07): the two fix lines are page constants that funnel()
+    // places itself, so no caller-built markup travels through `cfg` into the HTML.
+    "var FIX_HUMAN='<div class=\"fixline\"><b>\\u2705 Fix shipped (FUNNEL-FIX-HUMAN-SIGNUP-W1, live):</b> OAuth/one-tap + defer email/referral to after first value. <b>\\u26a0 Its \\u201cleak persists \\u2192 demand, not friction\\u201d conclusion is WITHDRAWN</b> (FUNNEL-TRUTH-AND-PAID-ATTRIBUTION-W1): it was computed on an UNCLASSIFIED denominator \\u2014 a public URL fetch minted a funnel row, and isbot flagged 42.2% of the 28d population. The human series starts 2026-09-07; re-read this after \\u226514 days of it.</div>';",
+    "var FIX_AGENT='<div class=\"fixline\"><b>\\u2705 Fix shipped (FUNNEL-FIX-AGENT-X402-NUDGE-W1, live):</b> x402 pay-per-call surfaced in-protocol at the quota edge. Flat billing since 2026-08-08 meters every verdict, HOLD included, so agents now consume metered calls and reach the daily/monthly wall \\u2014 willingness-to-pay is the constraint, not the gate.</div>';",
     "function funnel(elm,cfg){",
     "  var n=cfg.stages.length;var W=n===4?[100,70,44,26]:(n===3?[100,60,32]:[100,50]);",
     "  var h='<div class=\"fhead\"><div><div class=\"ft\">'+escapeHtml(cfg.title)+'</div><div class=\"fp\">'+escapeHtml(cfg.path)+'</div></div><span class=\"money '+escapeHtml(cfg.moneyCls)+'\">'+escapeHtml(cfg.money)+'</span></div>';",
-    "  if(cfg.proxyBand)h+=cfg.proxyBand;",
+    "  var ep=cfg.proxy;if(ep)h+='<div class=\"proxyband\">Engagement (proxy \\u00b7 not a funnel parent): track-record views <b>'+f(ep.track_record_viewed)+'</b> \\u00b7 landing CTA <b>'+f(ep.landing_cta_clicked)+'</b><div class=\"hint\">'+escapeHtml(ep.caveat)+'</div></div>';",
     "  for(var i=0;i<n;i++){var s=cfg.stages[i];var bc=BAR.b,cc=COL.b;if(i>0){var v=cfg.transitions[i-1].verdict;bc=BAR[v]||BAR.a;cc=COL[v]||COL.a;}",
     "    h+='<div class=\"stage\" style=\"width:'+Number(W[i])+'%;background:'+escapeHtml(bc.bg)+';border-color:'+escapeHtml(bc.bd)+'\"><div><div class=\"snm\">'+escapeHtml(s.label)+'</div><div class=\"sst\">'+escapeHtml(s.sublabel)+'</div></div><div class=\"scount\" style=\"color:'+escapeHtml(cc)+'\">'+f(s.count)+'</div></div>';",
     "    if(i<n-1){var t=cfg.transitions[i];",
     "      h+='<div class=\"conn\"><span class=\"rate '+escapeHtml(t.verdict)+'\">'+pct(t.rate)+'</span> \\u00b7 \\u2212'+f(t.drop)+(t.verdict==='r'?'<span class=\"pill pill-r\">LEAK</span>':(t.verdict==='g'?'<span class=\"pill pill-g\">healthy</span>':''))+(t.low_confidence?'<span class=\"pill\" style=\"background:#22233a;color:#8b949e;border:1px solid #30363d\">n&lt;30</span>':'')+'</div>';}}",
     "  if(cfg.leak){h+='<div class=\"leakline\"><b>Biggest leak: '+escapeHtml(cfg.leak.from)+' \\u2192 '+escapeHtml(cfg.leak.to)+' ('+pct(cfg.leak.rate)+').</b> '+escapeHtml(cfg.leakExtra)+'</div>';}",
-    "  h+=cfg.fixHtml;",
+    "  h+=(cfg.fix==='human'?FIX_HUMAN:FIX_AGENT);",
     "  h+='<div class=\"chsec\"><div class=\"chlab\">'+escapeHtml(cfg.chLab)+'</div>';",
     "  cfg.chans.forEach(function(c){h+='<div class=\"chan\"><div class=\"nm\">'+escapeHtml(c.nm)+'</div><div class=\"track\"><div class=\"fill\" style=\"width:'+Number(c.w)+'%;background:'+escapeHtml(c.col)+'\">'+escapeHtml(c.txt)+'</div></div><div class=\"n\">'+escapeHtml(c.n)+'</div></div>';});",
     "  h+='</div>';elm.innerHTML=h;",
@@ -114,8 +118,7 @@ export function renderFunnelDashboardHtml(): string {
     // human channels
     "  var hc=(hf.by_channel||[]).slice(0,4).map(function(c){return {nm:c.channel,w:Math.max(4,Math.round((c.pct||0)*100)),col:(c.channel==='direct'?'#8b949e':(c.channel==='tg_bot'?'#58a6ff':'#bc8cff')),txt:f(c.count),n:pct(c.pct)};});",
     "  var ep=hf.engagement_proxy;",
-    "  var proxy='<div class=\"proxyband\">Engagement (proxy \\u00b7 not a funnel parent): track-record views <b>'+f(ep.track_record_viewed)+'</b> \\u00b7 landing CTA <b>'+f(ep.landing_cta_clicked)+'</b><div class=\"hint\">'+escapeHtml(ep.caveat)+'</div></div>';",
-    "  funnel(el('human'),{title:'Human funnel',path:'Web \\u2192 account \\u2192 subscription',money:'Stripe',moneyCls:'money-stripe',stages:hf.stages,transitions:hf.transitions,leak:hf.biggest_leak,proxyBand:proxy,",
+    "  funnel(el('human'),{title:'Human funnel',path:'Web \\u2192 account \\u2192 subscription',money:'Stripe',moneyCls:'money-stripe',stages:hf.stages,transitions:hf.transitions,leak:hf.biggest_leak,proxy:ep,",
     // FUNNEL-TRUTH-AND-PAID-ATTRIBUTION-W1 CH3 R2 — both annotations REWRITTEN. They asserted a
     // CONCLUSION ("the binding constraint is traffic/demand, not signup friction") drawn from a
     // ratio whose denominator counted every crawler that fetched a public URL. Measured on the 28d
@@ -124,7 +127,7 @@ export function renderFunnelDashboardHtml(): string {
     // WITHDRAWN here rather than softened, and the replacement states what is now measured and
     // what is not yet — never a new conclusion on a series that is days old.
     "    leakExtra:'Human web-flow friction, not traffic. vs the 30\\u201355% signup-form norm. Denominator is CLASSIFIED-HUMAN since 2026-09-07 \\u2014 not comparable to pre-cutover ratios.',",
-    "    fixHtml:'<div class=\"fixline\"><b>\\u2705 Fix shipped (FUNNEL-FIX-HUMAN-SIGNUP-W1, live):</b> OAuth/one-tap + defer email/referral to after first value. <b>\\u26a0 Its \\u201cleak persists \\u2192 demand, not friction\\u201d conclusion is WITHDRAWN</b> (FUNNEL-TRUTH-AND-PAID-ATTRIBUTION-W1): it was computed on an UNCLASSIFIED denominator \\u2014 a public URL fetch minted a funnel row, and isbot flagged 42.2% of the 28d population. The human series starts 2026-09-07; re-read this after \\u226514 days of it.</div>',",
+    "    fix:'human',",
     "    chLab:'By channel (human source)',chans:hc});",
     // OPS-ATTRIBUTION-AI-REFERRAL-W1 — AI-referral family (human funnel · floor): AI-referred signups
     "  var air=hf.ai_referral;if(air){var airRows=(air.by_source||[]).map(function(s){return [String(s.source).replace('ai_',''),f(s.count),pct(s.pct)];});if(!airRows.length)airRows=[['\\u2014 none yet',0,'\\u2014']];table(el('aireferral'),['AI surface','Signups','Share'],airRows);el('aireferral-note').textContent='AI-referred signups (floor): '+f(air.total)+'. '+air.floor_note;}",
@@ -132,7 +135,7 @@ export function renderFunnelDashboardHtml(): string {
     "  var ac=(d.retention&&d.retention.by_channel||[]).slice(0,4).map(function(x){return {nm:x.channel,w:Math.max(6,Math.round((x.curve.d7||0)*100)),col:(x.curve.d7>=0.3?'#56d364':(x.curve.d7>0?'#d29922':'#ff7b72')),txt:pct(x.curve.d7)+' d7',n:'n='+f(x.curve.cohort_size)};});",
     "  funnel(el('agent'),{title:'Agent funnel',path:'MCP / API \\u2192 x402 \\u00b7 no signup',money:'x402',moneyCls:'money-x402',stages:af.stages,transitions:af.transitions,leak:af.biggest_leak,",
     "    leakExtra:'quota\\u2192paid rate is unit-approximate (keys vs payment events) \\u2014 '+af.paid_note.split('.')[0]+'. Quota detail: hard/block '+f(af.quota_detail.windowed_hard_block)+' \\u00b7 approaching(soft) '+f(af.quota_detail.soft_approaching)+' \\u00b7 all-time PQLs '+f(af.quota_detail.all_time_pqls)+'.',",
-    "    fixHtml:'<div class=\"fixline\"><b>\\u2705 Fix shipped (FUNNEL-FIX-AGENT-X402-NUDGE-W1, live):</b> x402 pay-per-call surfaced in-protocol at the quota edge. Flat billing since 2026-08-08 meters every verdict, HOLD included, so agents now consume metered calls and reach the daily/monthly wall \\u2014 willingness-to-pay is the constraint, not the gate.</div>',",
+    "    fix:'agent',",
     "    chLab:'By channel (retention d7 \\u2014 quality signal)',chans:ac});",
     // OPS-QUOTA-FUNNEL-WALL-SPLIT-W1 — each wall on its own terms. `unknown` is its own bucket and
     // is never folded into `monthly`; a suppressed cell shows its n and the reason, never a number.
