@@ -325,6 +325,21 @@ const ROWS = [
   ['silent: a branch inside an encoder is inert (landing/verify.html shape)', "el.innerHTML = '<a href=\"/a/' + encodeURIComponent(String(d.c == null ? '' : d.c)) + '\">x</a>';", 'src/x.ts', false],
   ['silent: server-side template interpolation is outside this class (declared boundary)', 'const row = `<td>${x ? n(x).toFixed(1) : y}%</td>`;', 'src/x.ts', false],
   ['silent: escaped at assignment, literal-returning helper', "var dirColor = function(d){ if (d === 'BUY') { return 'oklch(0.8 0.1 150)'; } return 'oklch(0.78 0.005 265)'; };\nvar sym = escapeHtml(r.slug || '');\nel.innerHTML = '<span style=\"color:' + dirColor(d) + '\">' + sym + '</span>';", 'landing/index.html', false],
+  // Review 4 (F1, F2): the sink STATEMENT is tracked by paren/brace depth, not by line ends, and its whole
+  // right-hand side is judged — a bare operand, a template inside it, and a local it is built from.
+  ['must-fire: a multi-line map callback with a `;` before its return (F1)', "el.innerHTML = rows.map(function(r){\n  var x = 1;\n  return 'Name: ' + r.name + ' (' + r.n + ')';\n}).join('');", 'src/x.ts', true],
+  ['must-fire: the whole right-hand side is a raw member (F2)', 'el.innerHTML = d.asset;', 'src/x.ts', true],
+  ['must-fire: an arrow-map template interpolating d.asset (F2)', 'el.innerHTML = data.map(d => `<td>${d.asset}</td>`).join(\'\');', 'src/x.ts', true],
+  ['must-fire: a local accumulator built from a raw member (F2)', 'h += d.asset; el.innerHTML = h;', 'src/x.ts', true],
+  ['must-fire: a leading-+ continuation line (F2)', "el.innerHTML = '<tr><td>'\n  + d.asset\n  + '</td></tr>';", 'src/x.ts', true],
+  ['must-fire: the leading-+ continuation in a string-array client script', "const js = [\n  \"el('x').innerHTML='<b>'\",\n  \"  +d.asset\",\n  \"  +'</b>';\",\n].join('\\n');", 'src/x.ts', true],
+  ['silent: the escaped multi-line map callback', "el.innerHTML = rows.map(function(r){\n  var x = 1;\n  return 'Name: ' + escapeHtml(r.name) + ' (' + escapeHtml(r.n) + ')';\n}).join('');", 'src/x.ts', false],
+  ['silent: the whole right-hand side escaped', 'el.innerHTML = escapeHtml(d.asset);', 'src/x.ts', false],
+  ['silent: the arrow-map template escaped', 'el.innerHTML = data.map(d => `<td>${escapeHtml(d.asset)}</td>`).join(\'\');', 'src/x.ts', false],
+  ['silent: the local accumulator escaped', 'h += escapeHtml(d.asset); el.innerHTML = h;', 'src/x.ts', false],
+  ['silent: the leading-+ continuation escaped', "el.innerHTML = '<tr><td>'\n  + escapeHtml(d.asset)\n  + '</td></tr>';", 'src/x.ts', false],
+  ['silent: a `;` inside a string does not end a multi-line text sink', "el.textContent =\n  (d.rails || []).length + ' rows &middot; probed ' + (d.at || '?');", 'src/x.ts', false],
+  ['silent: a comment inside a sink statement is not code', "el.innerHTML = rows.map(function(t){\n  // was 'x:'+t.color+'20'\n  return '<b>' + escapeHtml(t.label) + '</b>';\n}).join('');", 'src/x.ts', false],
 ];
 
 /** @returns {string[]} the failures; empty means the detector both fires and stays silent as declared. */
