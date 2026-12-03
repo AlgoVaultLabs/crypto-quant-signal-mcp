@@ -150,6 +150,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
 </div>
 </main>
 <script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -178,7 +179,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'
@@ -290,6 +291,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
            <div style="text-align:center;color:#8b949e;margin:12px 0;font-size:12px">— or get your key by email —</div>
          </div>
          <script>
+         function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
          function avStartFree(btn){btn.disabled=true;btn.textContent='Getting your signal…';
            fetch('/api/start-free',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
              .then(function(r){return r.json();}).then(function(d){
@@ -297,7 +299,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
                if(!d.ok){el.textContent='Could not start — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';return;}
                window.__avEphemeralKey=d.key;
                var sig=d.signal?('BTC 1h: '+(d.signal.verdict||'—')+(d.signal.confidence!=null?(' · confidence '+d.signal.confidence):'')):'signal warming up';
-               el.innerHTML='<div style="color:#56d364;font-weight:600">'+sig+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+d.key+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
+               el.innerHTML='<div style="color:#56d364;font-weight:600">'+escapeHtml(sig)+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+escapeHtml(d.key)+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
                btn.style.display='none';
              }).catch(function(){var el=document.getElementById('startfree-result');el.style.display='block';el.textContent='Network error — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';});
          }
@@ -372,6 +374,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
 </div>
 </main>
 <script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -400,7 +403,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'
@@ -512,6 +515,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
            <div style="text-align:center;color:#8b949e;margin:12px 0;font-size:12px">— or get your key by email —</div>
          </div>
          <script>
+         function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
          function avStartFree(btn){btn.disabled=true;btn.textContent='Getting your signal…';
            fetch('/api/start-free',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
              .then(function(r){return r.json();}).then(function(d){
@@ -519,7 +523,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
                if(!d.ok){el.textContent='Could not start — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';return;}
                window.__avEphemeralKey=d.key;
                var sig=d.signal?('BTC 1h: '+(d.signal.verdict||'—')+(d.signal.confidence!=null?(' · confidence '+d.signal.confidence):'')):'signal warming up';
-               el.innerHTML='<div style="color:#56d364;font-weight:600">'+sig+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+d.key+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
+               el.innerHTML='<div style="color:#56d364;font-weight:600">'+escapeHtml(sig)+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+escapeHtml(d.key)+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
                btn.style.display='none';
              }).catch(function(){var el=document.getElementById('startfree-result');el.style.display='block';el.textContent='Network error — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';});
          }
@@ -594,6 +598,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
 </div>
 </main>
 <script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -622,7 +627,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'
@@ -734,6 +739,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
            <div style="text-align:center;color:#8b949e;margin:12px 0;font-size:12px">— or get your key by email —</div>
          </div>
          <script>
+         function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
          function avStartFree(btn){btn.disabled=true;btn.textContent='Getting your signal…';
            fetch('/api/start-free',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
              .then(function(r){return r.json();}).then(function(d){
@@ -741,7 +747,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
                if(!d.ok){el.textContent='Could not start — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';return;}
                window.__avEphemeralKey=d.key;
                var sig=d.signal?('BTC 1h: '+(d.signal.verdict||'—')+(d.signal.confidence!=null?(' · confidence '+d.signal.confidence):'')):'signal warming up';
-               el.innerHTML='<div style="color:#56d364;font-weight:600">'+sig+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+d.key+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
+               el.innerHTML='<div style="color:#56d364;font-weight:600">'+escapeHtml(sig)+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+escapeHtml(d.key)+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
                btn.style.display='none';
              }).catch(function(){var el=document.getElementById('startfree-result');el.style.display='block';el.textContent='Network error — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';});
          }
@@ -816,6 +822,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
 </div>
 </main>
 <script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -844,7 +851,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'
@@ -956,6 +963,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
            <div style="text-align:center;color:#8b949e;margin:12px 0;font-size:12px">— or get your key by email —</div>
          </div>
          <script>
+         function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
          function avStartFree(btn){btn.disabled=true;btn.textContent='Getting your signal…';
            fetch('/api/start-free',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
              .then(function(r){return r.json();}).then(function(d){
@@ -963,7 +971,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
                if(!d.ok){el.textContent='Could not start — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';return;}
                window.__avEphemeralKey=d.key;
                var sig=d.signal?('BTC 1h: '+(d.signal.verdict||'—')+(d.signal.confidence!=null?(' · confidence '+d.signal.confidence):'')):'signal warming up';
-               el.innerHTML='<div style="color:#56d364;font-weight:600">'+sig+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+d.key+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
+               el.innerHTML='<div style="color:#56d364;font-weight:600">'+escapeHtml(sig)+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+escapeHtml(d.key)+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
                btn.style.display='none';
              }).catch(function(){var el=document.getElementById('startfree-result');el.style.display='block';el.textContent='Network error — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';});
          }
@@ -1038,6 +1046,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
 </div>
 </main>
 <script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -1066,7 +1075,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'
@@ -1220,6 +1229,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
 </div>
 </main>
 <script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -1248,7 +1258,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'
@@ -1402,6 +1412,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
 </div>
 </main>
 <script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
   // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
   // network request; small payload; no framework dependency.
   (function () {
@@ -1430,7 +1441,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
         .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
         .then(function (data) {
           if (data && data.ok === true) {
-            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + email.replace(/</g, '&lt;') + '.</p>';
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
           } else {
             var code = (data && data.error) || 'send_failed';
             var msg = code === 'invalid_email' ? 'Please enter a valid email.'
