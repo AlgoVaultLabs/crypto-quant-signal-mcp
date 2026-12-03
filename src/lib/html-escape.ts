@@ -9,8 +9,11 @@
  *
  * THE GENERATOR. One table and one pattern define the escape. `escapeHtml` is the server function;
  * `ESCAPE_HTML_CLIENT_SRC` is the same function as client source, BUILT from the same table and pattern
- * (never retyped), injected once into each page script that renders data. A page never defines its own.
- * `scripts/check-landing-escaping.mjs` refuses any other escaper on an HTML sink.
+ * (never retyped), injected once into each page script that renders data. The pages this wave owns
+ * define no escaper of their own; two server-side files outside it still carry a private `escapeHtml`
+ * (`src/lib/client-setup.ts:37`, `src/lib/off-origin-redirect.ts:52`). `scripts/check-landing-escaping.mjs`
+ * refuses any other escaper NAME on an HTML sink, but it trusts the name `escapeHtml` wherever it is
+ * defined; refusing a second definition is OPS-AUDIT-REMEDIATION-LOW-W{NEXT} (review 4 F4).
  *
  * SEMANTICS. `&`, `<`, `>`, `"` and `'` become entities, so the result is inert in element text AND in a
  * quoted attribute value. `null` and `undefined` render as the empty string; every other value as
