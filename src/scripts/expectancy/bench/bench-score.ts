@@ -39,9 +39,8 @@ export interface Decision {
   bookLive: boolean | null;
   ruleConfigId: string;
   variant: string;
-  /** Read off the served pass, for attribution (AC1.4): the five scores, the pre-adjustment sum, the 24 h change. */
+  /** Read off the served pass, for attribution (AC1.4): the five scores and the 24 h change. */
   parts: { rsi: number; ema: number; funding: number; oi: number; volume: number };
-  raw0: number;
   priceChange: number;
   hurst: number | null;
   squeeze: boolean;
@@ -87,7 +86,7 @@ export function scoreDecision(d: DecisionInputs): Decision | null {
     basis: s === closedScores ? 'closed' : 'live', bookLive: bl ? bl.live : null,
     ruleConfigId: rule.stamp.ruleConfigId, variant: rule.variant,
     parts: { rsi: s.rsiScore, ema: s.emaScore, funding: s.fundingScore, oi: s.oiScore, volume: s.volumeScore },
-    raw0: m.raw0, priceChange, hurst: s.hurstVal, squeeze: s.squeezeActive,
+    priceChange, hurst: s.hurstVal, squeeze: s.squeezeActive,
     deltas: { funding: m.fundingDelta, hurst: m.hurstDelta, squeeze: m.squeezeDelta },
     codes: { funding: m.fundingAdjustCode, hurst: m.hurstAdjustCode, squeeze: m.squeezeAdjustCode },
   };

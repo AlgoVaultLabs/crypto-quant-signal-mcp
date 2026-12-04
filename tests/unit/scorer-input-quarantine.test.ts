@@ -202,13 +202,6 @@ const ALLOWLIST: ReadonlyMap<string, string> = new Map([
     'src/scripts/expectancy/bench/bench-run.ts',
     'AC1.4 agreement: parses an exported emitted-arm capture file; outputs a verdict token plus an out file outside the repo, never a public figure',
   ],
-  [
-    // ADDED 2026-12-04, AOE-EXPECTANCY-BENCH-W1-R2 (ruling Q1 = A). `scoreDecision` carries the served
-    // deriveVerdict's own raw0, computed on archive inputs, for the AC1.4 attribution. It never reads the store.
-    // IF THIS FILE EVER REACHES A SERVED SURFACE OR READS THE STORE, remove this row rather than widen it.
-    'src/scripts/expectancy/bench/bench-score.ts',
-    'carries the served deriveVerdict raw0, computed on archive inputs, for the AC1.4 attribution; never reads the store',
-  ],
 ]);
 
 /** Strip comments by dialect so a MENTION is not judged as a REFERENCE.
