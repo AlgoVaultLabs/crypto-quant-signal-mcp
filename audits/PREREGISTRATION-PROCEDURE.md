@@ -132,6 +132,38 @@ The first form names the first day of Binance data the fit reads (`from`, a real
 
 _Origin: `OPS-PREREG-FIT-VENUE-GATE-W1`. Mr.1's ruling of 2026-11-18 (vault `Cowork-Playbook.md` → `## Backtest & forward test`) made Binance the one fit venue for every backtest and forward test. A playbook rule binds only the sessions that read it, so this section makes a non-Binance fit an unlandable registration._
 
+## 4f. Expectancy studies — brackets, fees and baseline, declared (GATED)
+
+**A trade call's net expectancy exists only per bracket, only after a stated cost, and only against what a random entry on the same bracket earns.** get_trade_call returns no stop and no target, so the expectancy of a call is its expectancy under one exit rule. The cost in R is the round-trip fee over the stop, so the same call on a tighter stop pays more of its edge in fees. And on a driftless walk a random entry reaches a target of k stops before its stop with probability 1/(1 + k): before fees random entries break even at every R:R, and after fees they lose the cost. An R:R changes the shape of the results, never the edge, so a study's E is read against the same-bracket random entry, never against zero alone.
+
+**The quantities.** One module computes them, and no study re-derives them: `src/scripts/expectancy/expectancy.ts`.
+
+- **R**: +k on the target, −1 on the stop, the mark-to-market return over the stop at the hold end. A bar that touches both barriers has no R; it is dropped and counted.
+- **c**: (2 × the venue's per-side fee + the declared slippage) ÷ the trade's own stop, all in percent. The fee is the venue's row in `src/lib/venue-fees.ts`; a venue with no row is unpriced, never priced at a default.
+- **E** = mean(R − funding in R − c), funding per trade and by side. The break-even target rate is p* = (1 + c̄) ÷ (1 + k).
+- **The claim a cell proves**: LB(E) > 0 and LB(E − E_random) > 0, one-sided at the registered α, clustered by the UTC day of entry, with n_eff beside n. Below the declared n_eff floor, or on any non-finite or unpriced input, the reading is INDETERMINATE.
+
+The bracket menu is frozen in `src/scripts/expectancy/brackets.ts`: the regime diagnostic's shapes at each of its holds, imported from `src/scripts/regime-diag/diag-spec.ts`, plus two extras at k = 3 (`X1` 1 % / 3 %, `X2` 1σ_H / 3σ_H) at every hold. A bracket id names a shape at a hold: `S2@24h`, `X2@0.5h`.
+
+**The trigger is declared, never sniffed.** A registration that studies net expectancy carries one line, at the start of a line, starting `EXPECTANCY_STUDY:`. A registration without it is not an expectancy study and §4f does not apply to it. A declaring registration carries exactly one line of each of the three declarations:
+
+```
+EXPECTANCY_STUDY: <the study, in a phrase>
+BRACKET_MENU: S2@24h, S5@24h, X1@24h, X2@24h
+FEE_TIER: taker · BINANCE, BYBIT, OKX, BITGET
+BASELINE: same-bracket random entry · match: coin, entry day, side mix, bracket · seed: <seed>
+```
+
+- **`BRACKET_MENU:`** names every bracket the study reads, by id; every id must resolve through `bracketById`. An id outside the menu is refused, never read as its nearest neighbour; a new bracket enters the menu in its own wave first.
+- **`FEE_TIER:`** names `taker` or `maker`, then the venues whose fee rows price the round trip; each must have a row in `src/lib/venue-fees.ts`. Slippage has no measured figure, so the registration states its assumption in its own text.
+- **`BASELINE:`** names the `same-bracket random entry`, its match keys — `coin`, `entry day`, `side mix` and `bracket`, each required, more allowed — and its `seed`. Matching on entry day is what lets E_random weigh the days as the cell does: the comparator is matched on the cluster, so a cell day with no random entry makes the reading INDETERMINATE.
+
+The separator is free and tokens may be backticked. A mention mid-line, indented or quoted is not a declaration.
+
+**What the gate checks** — presence and shape, never truth. `expectancyStudyVerdict` in `tests/unit/preregistration-support-stress-test.test.ts` scans every registration that carries the declaration. It fails one that declares the study twice; lacks any of the three lines or carries one twice; has an empty menu or an id `bracketById` does not resolve; has a fee tier that is not `taker` or `maker`, names no venue, or names a venue with no fee row; or has a baseline that is not the same-bracket random entry, lacks a match key, or names no seed. Whether the bench really drew that baseline with that seed is the declaring wave's own audit. Worked fixtures, one per outcome: `tests/fixtures/expectancy-study/`. This file shows the declarations and is exempt by an exact, reasoned row.
+
+_Origin: `AOE-EXPECTANCY-CORE-W1` (ARC-AOE-AUTOTUNE T1). The arc's goal is net expectancy, and a win rate alone is not a standard: a low win rate at a high R:R and a high one at 1:1 can both be positive, or both negative, after fees. Each omission makes an E unreadable — no bracket, no R; no fee tier, a gross E; no baseline, no way to tell an edge from what any entry on that bracket earns — so this section makes all three a precondition of registration._
+
 ## 5. Floors and power — before the pull, in the independence unit
 
 State the cluster floor (never a row floor) and the power at the effect the study is powered for, with the instrument beside the number: the standard error's source, how it scales with the cluster count, and any calibration applied. An increment that cannot reach the floor returns `indeterminate — underpowered`, with the size and the date that would resolve it. That branch is registered, not improvised.
@@ -150,4 +182,4 @@ A deviation from the registration is recorded as a deviation with its reason, ne
 
 ## 9. Inheritors — named
 
-`EDGE-HOLD-DISCIPLINE-W{NEXT}` (the §3 test of `audits/hold-decision-preregistration-2026-08-26.md`, earliest answer ~2026-10-07) · `EDGE-SCORING-LADDER-REDESIGN-W2` and its W2A pre-registration · `EDGE-BUY-ARM-DRAIN-W{NEXT}` · `OPS-TRACK-RECORD-BAND-DECISION-W{NEXT}` (`band_signals`, gated on a resolved-row count) · every successor of `EDGE-SELL-ATTRIBUTION-CENTERED-CHECK-W1` · every future study on `hold_decision_labels`, `band_signals`, or any corpus conditioned on a selection event · for §4c, every registration that declares a floor, every readout-canary contract, and per-cell floors such as `SIGNAL-VERDICT-RULE-REGISTRY-W1`'s · for §4d, ARC-REGIME-ACCURACY T3 (the regime diagnostic backtest) and each of T6's challenger rounds, and every future served-rule study: the get_trade_call scorer, the verdict rule, a served support or resistance level · for §4e, every future backtest and forward test, first among them the regime-accuracy backtest behind the track record, the S/R zone-method replay test, verdict-rule registry cell flips, the odds recalibration rungs, and any AOE successor.
+`EDGE-HOLD-DISCIPLINE-W{NEXT}` (the §3 test of `audits/hold-decision-preregistration-2026-08-26.md`, earliest answer ~2026-10-07) · `EDGE-SCORING-LADDER-REDESIGN-W2` and its W2A pre-registration · `EDGE-BUY-ARM-DRAIN-W{NEXT}` · `OPS-TRACK-RECORD-BAND-DECISION-W{NEXT}` (`band_signals`, gated on a resolved-row count) · every successor of `EDGE-SELL-ATTRIBUTION-CENTERED-CHECK-W1` · every future study on `hold_decision_labels`, `band_signals`, or any corpus conditioned on a selection event · for §4c, every registration that declares a floor, every readout-canary contract, and per-cell floors such as `SIGNAL-VERDICT-RULE-REGISTRY-W1`'s · for §4d, ARC-REGIME-ACCURACY T3 (the regime diagnostic backtest) and each of T6's challenger rounds, and every future served-rule study: the get_trade_call scorer, the verdict rule, a served support or resistance level · for §4e, every future backtest and forward test, first among them the regime-accuracy backtest behind the track record, the S/R zone-method replay test, verdict-rule registry cell flips, the odds recalibration rungs, and any AOE successor · for §4f, ARC-AOE-AUTOTUNE T4 (the Binance baseline bench: the served call's net E per timeframe × side × bracket against same-bracket random entries), T5 (the ceiling per cell), T6 (the condition registry's scorer) and T7 (the promotion gate), and every future study that reads an expectancy, an expected R or a win rate against its break-even.

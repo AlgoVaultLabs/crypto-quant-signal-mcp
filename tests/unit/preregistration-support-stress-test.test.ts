@@ -39,11 +39,20 @@
  * grandfathered: one line starting `FIT_VENUE:` that names BINANCE as the fit venue, or NONE with a
  * reason (`fitVenueVerdict`). Presence and shape only; no subprocess. Six worked fixtures:
  * tests/fixtures/fit-venue/.
+ *
+ * PROCEDURE §4f (AOE-EXPECTANCY-CORE-W1) applies only to a registration that DECLARES an expectancy
+ * study with a line starting `EXPECTANCY_STUDY:`. It must carry exactly one `BRACKET_MENU:` (ids the
+ * menu of src/scripts/expectancy/brackets.ts resolves), one `FEE_TIER:` (taker or maker, then venues
+ * with a row in src/lib/venue-fees.ts) and one `BASELINE:` (same-bracket random entry, its match keys
+ * and its seed) (`expectancyStudyVerdict`). Presence and shape only; no subprocess. Seven worked
+ * fixtures: tests/fixtures/expectancy-study/.
  */
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { VENUE_FEE_ROWS } from '../../src/lib/venue-fees.js';
+import { bracketById } from '../../src/scripts/expectancy/brackets.js';
 
 const REPO_ROOT = join(__dirname, '..', '..');
 const AUDITS_DIR = join(REPO_ROOT, 'audits');
@@ -609,6 +618,97 @@ export function fitVenueVerdict(md: string): FitVenueVerdict {
   return { ok: true, reason: '' };
 }
 
+/**
+ * PROCEDURE §4f — an expectancy study declares its brackets, its fees and its baseline (AOE-EXPECTANCY-CORE-W1).
+ *
+ * Net expectancy in R exists only per bracket (get_trade_call returns no stop and no target), only after a stated
+ * cost, and only against the same-bracket random entry: random entries break even before fees at every R:R, so an
+ * E with no baseline cannot be told from what any entry on that bracket earns. A registration that DECLARES an
+ * expectancy study therefore names all three, each on exactly one line at the start of a line:
+ *   BRACKET_MENU: <bracket ids src/scripts/expectancy/brackets.ts bracketById resolves, e.g. S2@24h, X1@4h>
+ *   FEE_TIER: <taker | maker> · <venues with a row in src/lib/venue-fees.ts>
+ *   BASELINE: same-bracket random entry · match: coin, entry day, side mix, bracket · seed: <value>
+ * DECLARED, NEVER SNIFFED: the trigger is one line starting `EXPECTANCY_STUDY:`; no line, no §4f, and a mention
+ * mid-line is not a declaration. Separators are free and tokens may be backticked. Presence and shape, never
+ * truth: whether the bench really drew that baseline is the declaring wave's own audit.
+ */
+const EXPECTANCY_DECL_RE = /^EXPECTANCY_STUDY:(.*)$/gm;
+const EXPECTANCY_SEP = /[\s,;·|+]+/;
+const EXPECTANCY_TIERS: readonly string[] = ['taker', 'maker'];
+const EXPECTANCY_MATCH_KEYS = ['coin', 'entry day', 'side mix', 'bracket'] as const;
+const EXPECTANCY_FIXTURES = join(REPO_ROOT, 'tests/fixtures/expectancy-study');
+
+/** Exact, reasoned exemptions — the rule's own text is not a registration. Never a glob. */
+export const EXPECTANCY_EXEMPT: ReadonlyMap<string, string> = new Map([
+  ['audits/PREREGISTRATION-PROCEDURE.md', 'the procedure DEFINES §4f and shows the four declaration lines as examples at line start; it is the rule, not an expectancy study'],
+]);
+
+/** The fixture corpus is CONSTRUCTED here, so its vacuity guard lives here: exactly these seven files. */
+const EXPECTANCY_FIXTURE_EXPECT: ReadonlyMap<string, { applies: boolean; ok: boolean; reason: RegExp | null }> = new Map([
+  ['compliant.md', { applies: true, ok: true, reason: null }],
+  ['undeclared.md', { applies: false, ok: true, reason: null }],
+  ['missing-bracket-menu.md', { applies: true, ok: false, reason: /no line starting "BRACKET_MENU:"/ }],
+  ['missing-fee-tier.md', { applies: true, ok: false, reason: /no line starting "FEE_TIER:"/ }],
+  ['missing-baseline.md', { applies: true, ok: false, reason: /no line starting "BASELINE:"/ }],
+  ['unknown-bracket.md', { applies: true, ok: false, reason: /BRACKET_MENU names S2@12h, which bracketById does not resolve/ }],
+  ['duplicate.md', { applies: true, ok: false, reason: /declares BASELINE more than once \(2 lines\)/ }],
+]);
+
+export interface ExpectancyStudyVerdict {
+  applies: boolean;
+  ok: boolean;
+  reason: string;
+}
+
+/** Pure predicate over the markdown text. Exported so the self-test runs the REAL parser over the fixtures. */
+export function expectancyStudyVerdict(md: string): ExpectancyStudyVerdict {
+  const decls = [...md.matchAll(EXPECTANCY_DECL_RE)];
+  if (decls.length === 0) return { applies: false, ok: true, reason: '' };
+  const fail = (reason: string): ExpectancyStudyVerdict => ({ applies: true, ok: false, reason });
+  if (decls.length > 1) return fail(`declares EXPECTANCY_STUDY more than once (${decls.length} lines) — one line, one study`);
+
+  /** Exactly one line starting `<key>:`: its trimmed text and its value with backticks blanked, or the refusal. */
+  const one = (key: string): { line: string; value: string } | string => {
+    const lines = [...md.matchAll(new RegExp(`^${key}:(.*)$`, 'gm'))];
+    if (lines.length === 0) return `no line starting "${key}:" — an expectancy study declares it (PROCEDURE §4f)`;
+    if (lines.length > 1) return `declares ${key} more than once (${lines.length} lines) — exactly one`;
+    return { line: lines[0][0].trim(), value: lines[0][1].replace(/`/g, ' ').trim() };
+  };
+
+  // 1. The bracket menu: at least one id, and every id a bracket of the registered menu.
+  const menu = one('BRACKET_MENU');
+  if (typeof menu === 'string') return fail(menu);
+  const ids = menu.value.split(EXPECTANCY_SEP).filter(Boolean);
+  if (ids.length === 0) return fail(`BRACKET_MENU names no bracket id: ${menu.line}`);
+  for (const id of ids) {
+    if (bracketById(id) === null) return fail(`BRACKET_MENU names ${id}, which bracketById does not resolve (src/scripts/expectancy/brackets.ts): ${menu.line}`);
+  }
+
+  // 2. The fee tier: taker or maker, then at least one venue, each with a fee row (never a default fee).
+  const fee = one('FEE_TIER');
+  if (typeof fee === 'string') return fail(fee);
+  const [tier, ...venues] = fee.value.split(EXPECTANCY_SEP).filter(Boolean);
+  if (tier === undefined || !EXPECTANCY_TIERS.includes(tier)) return fail(`FEE_TIER must start with taker or maker: ${fee.line}`);
+  if (venues.length === 0) return fail(`FEE_TIER names no venue: ${fee.line}`);
+  for (const v of venues) {
+    if (!VENUE_FEE_ROWS.some((r) => r.exchange === v)) return fail(`FEE_TIER names ${v}, which has no fee row in src/lib/venue-fees.ts: ${fee.line}`);
+  }
+
+  // 3. The baseline: the same-bracket random entry, its four match keys and its seed.
+  const base = one('BASELINE');
+  if (typeof base === 'string') return fail(base);
+  if (!/^same-bracket random entry(?![\w-])/i.test(base.value)) return fail(`BASELINE must be a "same-bracket random entry": ${base.line}`);
+  const match = /(?:^|[\s·;|,])match:(.*?)(?=[\s·;|,]seed:|$)/i.exec(base.value);
+  if (!match) return fail(`BASELINE names no "match:" keys: ${base.line}`);
+  const keys = match[1].split(/[,;·|]+/).map((k) => k.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean);
+  for (const key of EXPECTANCY_MATCH_KEYS) {
+    if (!keys.includes(key)) return fail(`BASELINE match keys lack "${key}" — coin, entry day, side mix and bracket are each required: ${base.line}`);
+  }
+  const seed = /(?:^|[\s·;|,])seed:\s*([^\s·,;|]+)/i.exec(base.value)?.[1];
+  if (!seed) return fail(`BASELINE names no "seed: <value>": ${base.line}`);
+  return { applies: true, ok: true, reason: '' };
+}
+
 function discoverPreregistrations(): string[] {
   return readdirSync(AUDITS_DIR)
     .filter((f) => PREREG_FILE_RE.test(f))
@@ -1043,5 +1143,103 @@ describe('PROCEDURE §4e — every registered fit is on Binance (OPS-PREREG-FIT-
     for (const mention of [`This is a ${DECL}`, `    ${DECL}`, `> ${DECL}`, `\`${DECL}\``]) {
       expect(fitVenueVerdict(good.replace(DECL, mention)).reason, mention).toMatch(/no line starting "FIT_VENUE:"/);
     }
+  });
+});
+
+describe('PROCEDURE §4f — an expectancy study declares its brackets, fees and baseline (AOE-EXPECTANCY-CORE-W1)', () => {
+  const fixture = (name: string): string => readFileSync(join(EXPECTANCY_FIXTURES, name), 'utf8');
+
+  it('§4f exemptions are exact, reasoned, and name existing files', () => {
+    expect(EXPECTANCY_EXEMPT.size).toBeGreaterThan(0);
+    for (const [path, reason] of EXPECTANCY_EXEMPT) {
+      expect(path, 'rows are exact repo-relative paths, never globs').not.toMatch(/[*?[\]]/);
+      expect(path.startsWith('audits/'), `row outside audits/: ${path}`).toBe(true);
+      expect(reason.trim().length, `row has no reason: ${path}`).toBeGreaterThanOrEqual(40);
+      expect(existsSync(join(REPO_ROOT, path)), `stale §4f exemption: ${path}`).toBe(true);
+    }
+  });
+
+  it('every pre-registration that declares EXPECTANCY_STUDY names its bracket menu, fee tier and baseline', () => {
+    const files = discoverPreregistrations().filter((f) => !EXPECTANCY_EXEMPT.has(f));
+    // Vacuity guard: the corpus is the repo, and it is known to hold pre-registrations.
+    expect(files.length, 'discovery found no audits/*preregistration*.md — the scan is broken').toBeGreaterThan(0);
+    const verdicts = files.map((rel) => ({ rel, v: expectancyStudyVerdict(readFileSync(join(REPO_ROOT, rel), 'utf8')) }));
+    const declaring = verdicts.filter(({ v }) => v.applies);
+    const failures = declaring
+      .filter(({ v }) => !v.ok)
+      .map(({ rel, v }) => `${rel}: ${v.reason} — see audits/PREREGISTRATION-PROCEDURE.md §4f`);
+    // The corpus size beside the zero: "0 declaring" is a fact about the scan only next to what it scanned.
+    // eslint-disable-next-line no-console
+    console.log(`EXPECTANCY_STUDY_SCAN: ${verdicts.length} registration(s) scanned, ${declaring.length} declare EXPECTANCY_STUDY, ${failures.length} fail §4f`);
+    expect(failures, failures.join('\n')).toEqual([]);
+  });
+
+  it('self-test, §4f fixtures: exactly seven, the compliant one passes, each defect fails with its named reason, the undeclared one does not apply', () => {
+    // Vacuity guard where the corpus is CONSTRUCTED: the fixture set is exactly the declared seven.
+    const names = readdirSync(EXPECTANCY_FIXTURES).filter((n) => !n.startsWith('.')).sort();
+    expect(names).toEqual([...EXPECTANCY_FIXTURE_EXPECT.keys()].sort());
+    for (const [name, want] of EXPECTANCY_FIXTURE_EXPECT) {
+      const v = expectancyStudyVerdict(fixture(name));
+      expect(v.applies, `${name}: applies`).toBe(want.applies);
+      expect(v.ok, `${name}: ${v.reason}`).toBe(want.ok);
+      if (want.reason) expect(v.reason, name).toMatch(want.reason);
+      else expect(v.reason, name).toBe('');
+    }
+  });
+
+  it('self-test, §4f shapes: every other defect in the compliant fixture fails with its named reason', () => {
+    const good = fixture('compliant.md');
+    expect(expectancyStudyVerdict(good)).toEqual({ applies: true, ok: true, reason: '' });
+    const STUDY = "EXPECTANCY_STUDY: a cell's net E in R against its same-bracket random baseline (worked example)";
+    const MENU = 'BRACKET_MENU: S2@24h, S5@24h, X1@24h, X2@24h';
+    const FEE = 'FEE_TIER: taker · BINANCE, BYBIT, OKX, BITGET';
+    const BASE = 'BASELINE: same-bracket random entry · match: coin, entry day, side mix, bracket · seed: 20261204';
+    for (const line of [STUDY, MENU, FEE, BASE]) expect(good).toContain(line);
+
+    // The separator is free, tokens may be backticked, and every registered bracket id resolves.
+    for (const ok of [
+      good.replace(MENU, 'BRACKET_MENU: `S1@0.5h` · `S9@72h` · `X1@4h`'),
+      good.replace(MENU, 'BRACKET_MENU: S6@8h'),
+      good.replace(FEE, 'FEE_TIER: `maker` BINANCE'),
+      good.replace(FEE, 'FEE_TIER: taker + BINANCE, BYBIT'),
+      good.replace(BASE, 'BASELINE: Same-bracket random entry; match: bracket; side mix; entry day; coin; seed: `regime|T4|baseline`'),
+      good.replace(BASE, 'BASELINE: same-bracket random entry · match: coin, entry day, side mix, bracket, hour of day · seed: 7'),
+    ]) expect(expectancyStudyVerdict(ok)).toEqual({ applies: true, ok: true, reason: '' });
+
+    const defective: Array<[string, string, RegExp]> = [
+      ['study declared twice', good.replace(STUDY, `${STUDY}\n${STUDY}`), /declares EXPECTANCY_STUDY more than once \(2 lines\)/],
+      ['menu declared twice', good.replace(MENU, `${MENU}\n${MENU}`), /declares BRACKET_MENU more than once/],
+      ['fee tier declared twice', good.replace(FEE, `${FEE}\n${FEE}`), /declares FEE_TIER more than once/],
+      ['menu empty', good.replace(MENU, 'BRACKET_MENU:'), /BRACKET_MENU names no bracket id/],
+      ['menu names a shape, not a bracket', good.replace(MENU, 'BRACKET_MENU: S2'), /names S2, which bracketById does not resolve/],
+      ['menu in prose', good.replace(MENU, 'BRACKET_MENU: the k = 2 brackets'), /names the, which bracketById does not resolve/],
+      ['menu id in lower case', good.replace(MENU, 'BRACKET_MENU: s2@24h'), /names s2@24h, which bracketById does not resolve/],
+      ['fee tier without a tier', good.replace(FEE, 'FEE_TIER: BINANCE'), /must start with taker or maker/],
+      ['fee tier in upper case', good.replace(FEE, 'FEE_TIER: TAKER · BINANCE'), /must start with taker or maker/],
+      ['fee tier without a venue', good.replace(FEE, 'FEE_TIER: taker'), /FEE_TIER names no venue/],
+      ['fee tier on a venue with no fee row', good.replace(FEE, 'FEE_TIER: taker · BINANCE, KRAKEN'), /names KRAKEN, which has no fee row/],
+      ['baseline not a same-bracket random entry', good.replace(BASE, BASE.replace('same-bracket random entry', 'random entry')), /must be a "same-bracket random entry"/],
+      ['baseline without match keys', good.replace(BASE, 'BASELINE: same-bracket random entry · seed: 20261204'), /names no "match:" keys/],
+      ...EXPECTANCY_MATCH_KEYS.map((key): [string, string, RegExp] => [
+        `baseline match keys without ${key}`,
+        good.replace(BASE, BASE.replace(new RegExp(`(?<=match: [^·]*)${key}(, )?`), '').replace(/, ·/, ' ·')),
+        new RegExp(`match keys lack "${key}"`),
+      ]),
+      ['baseline without a seed', good.replace(BASE, BASE.replace(' · seed: 20261204', '')), /names no "seed: <value>"/],
+      ['baseline with an empty seed', good.replace(BASE, BASE.replace('20261204', '')), /names no "seed: <value>"/],
+    ];
+    for (const [label, md, reason] of defective) {
+      const v = expectancyStudyVerdict(md);
+      expect(v.applies, `${label} must apply`).toBe(true);
+      expect(v.ok, `${label} must fail`).toBe(false);
+      expect(v.reason, label).toMatch(reason);
+    }
+
+    // Declared, never sniffed: the trigger mid-sentence, indented or quoted is a mention, not a declaration.
+    for (const mention of [`This is an ${STUDY}`, `    ${STUDY}`, `> ${STUDY}`, `\`${STUDY}\``]) {
+      expect(expectancyStudyVerdict(good.replace(STUDY, mention)).applies, mention).toBe(false);
+    }
+    // ...and a declaration indented or quoted is no declaration either: the study then lacks it.
+    expect(expectancyStudyVerdict(good.replace(BASE, `  ${BASE}`)).reason).toMatch(/no line starting "BASELINE:"/);
   });
 });
