@@ -147,4 +147,5 @@ async function main(): Promise<number> {
   return 0;
 }
 
-if (require.main === module) main().then((c) => process.exit(c), (e) => { console.log(`EXPECTANCY_BENCH_FETCH_VERDICT=INDETERMINATE — ${e instanceof Error ? e.message : String(e)}`); process.exit(3); });
+// process.exitCode, never process.exit(): a queued pipe write would lose the token (tests/unit/verdict-exit-path.test.ts).
+if (require.main === module) main().then((c) => { process.exitCode = c; }, (e) => { console.log(`EXPECTANCY_BENCH_FETCH_VERDICT=INDETERMINATE — ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 3; });
