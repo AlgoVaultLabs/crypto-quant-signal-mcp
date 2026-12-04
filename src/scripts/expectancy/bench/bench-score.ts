@@ -45,6 +45,10 @@ export interface Decision {
   priceChange: number;
   hurst: number | null;
   squeeze: boolean;
+  /** The M verdict's adjustment stages (deriveVerdict), as signal_scorer_inputs records them: each delta and its code,
+   *  for attribution (AC1.4). */
+  deltas: { funding: number; hurst: number; squeeze: number };
+  codes: { funding: number; hurst: number; squeeze: number };
 }
 
 /** The served call on `d`, or null where the served path refuses it (fewer emitted candles than its floor). */
@@ -84,5 +88,7 @@ export function scoreDecision(d: DecisionInputs): Decision | null {
     ruleConfigId: rule.stamp.ruleConfigId, variant: rule.variant,
     parts: { rsi: s.rsiScore, ema: s.emaScore, funding: s.fundingScore, oi: s.oiScore, volume: s.volumeScore },
     raw0: m.raw0, priceChange, hurst: s.hurstVal, squeeze: s.squeezeActive,
+    deltas: { funding: m.fundingDelta, hurst: m.hurstDelta, squeeze: m.squeezeDelta },
+    codes: { funding: m.fundingAdjustCode, hurst: m.hurstAdjustCode, squeeze: m.squeezeAdjustCode },
   };
 }

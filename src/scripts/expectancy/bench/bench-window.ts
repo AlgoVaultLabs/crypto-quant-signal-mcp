@@ -1,7 +1,7 @@
 // expectancy/bench/bench-window.ts — AOE-EXPECTANCY-BENCH-W1: the served call's inputs at decision time t, built from
 // the archives (the task's "Inputs"; the per-field truth table is R0 in the vault evidence).
 //
-//   candles      the bars a REST call at t returns: open in [t − 100·I, t] (TRADE_CALL_CANDLE_COUNT, imported),
+//   candles      the bars a REST call during minute t returns: open in (t − 100·I, t] (TRADE_CALL_CANDLE_COUNT, imported),
 //                aligned to the venue's UTC bar grid, each aggregated from the 1 m archive (archive.ts `aggregate`),
 //                the bar in progress built from the 1 m bars that closed before t. A bar with no 1 m row is absent (the
 //                venue serves no kline for a minute it did not trade). The basis (closed | live) is the served
@@ -80,11 +80,14 @@ export function formingBar(g: Grid, min: number, m: number): Candle | null {
   return cnt === 0 ? null : { open: o, high: h, low: l, close: c, volume: v, time: g.span.t0Ms + k * min * MIN_MS };
 }
 
-/** The candles a REST call at grid minute m returns: bars with open in [t − 100·I, t], the one in progress last. */
+/** The candles a REST call during grid minute m returns: it lands δ seconds after the minute (0 < δ < 60 s), so its
+ *  startTime t + δ − 100·I admits bars with open in (t − 100·I, t]: the 99 bars before the bar in progress, then that
+ *  bar, built from the 1 m bars that closed before t. On a bar boundary that bar holds no closed 1 m bar and is
+ *  absent, as the live call's seconds-old bar is to the archive (the minute of δ has not closed). */
 export function candlesAt(g: Grid, tb: TfBars, m: number): Candle[] {
   const { min } = tb;
   const k = Math.floor(m / min);
-  const j0 = Math.max(0, Math.ceil(m / min - TRADE_CALL_CANDLE_COUNT));
+  const j0 = Math.max(0, k - (TRADE_CALL_CANDLE_COUNT - 1));
   const out: Candle[] = [];
   for (let j = j0; j < k && j < tb.bars.nb; j++) { const c = tb.candle[j]; if (c) out.push(c); }
   const f = formingBar(g, min, m);

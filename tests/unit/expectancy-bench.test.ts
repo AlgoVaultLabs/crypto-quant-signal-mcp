@@ -101,6 +101,17 @@ describe('the input window at decision time t (R0 rows)', () => {
     expect(w[0].time).toBe(T0 + 9 * DAY - 99 * 3_600_000);
   });
 
+  it('on a bar boundary the window is the 99 bars before it: the REST call lands seconds after the minute (startTime = t + δ − 100·I)', () => {
+    const big = grid(10 * 1440, 100);
+    const b = candlesAt(big, tfBars(big, '1h'), 9 * 1440); // 00:00, a 1h boundary: no 1 m bar of the new hour has closed
+    expect(b.length).toBe(99);
+    expect(b[0].time).toBe(T0 + 9 * DAY - 99 * 3_600_000);
+    expect(b[b.length - 1].time).toBe(T0 + 9 * DAY - 3_600_000);
+    const one = candlesAt(big, tfBars(big, '1m'), 9 * 1440 + 7); // 1m: every minute is a boundary
+    expect(one.length).toBe(99);
+    expect(one[0].time).toBe(T0 + (9 * 1440 + 7 - 99) * MIN);
+  });
+
   it('a bar with no 1 m row is absent; the bar in progress with no closed 1 m bar is absent', () => {
     const g = grid(3 * 1440, 100, (i) => (i >= 60 && i < 120 ? null : [100, 100, 100, 100, 1]));
     const cs = candlesAt(g, tfBars(g, '1h'), 2 * 1440 + 5);

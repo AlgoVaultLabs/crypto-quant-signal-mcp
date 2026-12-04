@@ -31,6 +31,7 @@ import crypto from 'node:crypto';
 import { inputsAt, sigma1hAt, tfBars, type TfBars } from './bench-window.js';
 import { BRACKET_MENU } from '../brackets.js';
 import { aggregate } from '../../regime-diag/archive.js';
+import { FUNDING_ADJUST } from '../../../lib/scorer-input-codes.js';
 import { barriersOf, eligibility, pathIndex, spansBoth } from './bench-sim.js';
 
 export const arg = (k: string, argv: readonly string[] = process.argv): string | undefined => { const i = argv.indexOf(k); return i > 0 ? argv[i + 1] : undefined; };
@@ -130,12 +131,13 @@ async function parity(): Promise<number> {
 function agreement(): number {
   const rowsFile = arg('--rows'), out = arg('--out');
   if (!rowsFile || !out) { console.log('EXPECTANCY_BENCH_AGREEMENT_VERDICT=INDETERMINATE — --rows FILE and --out FILE are required'); return 3; }
-  const cols = ['decided_at', 'coin', 'timeframe', 'signal', 'confidence', 'regime', 'rsi_score', 'ema_score', 'funding_score', 'oi_score', 'volume_score', 'raw0', 'funding_z', 'arm'];
+  const cols = ['decided_at', 'coin', 'timeframe', 'signal', 'confidence', 'regime', 'rsi_score', 'ema_score', 'funding_score', 'oi_score', 'volume_score', 'raw0', 'funding_z', 'arm',
+    'funding_delta', 'hurst_delta', 'squeeze_delta', 'funding_adjust_code', 'hurst_adjust_code', 'squeeze_adjust_code', 'rule_config_id'];
   const rows = fs.readFileSync(rowsFile, 'utf8').split('\n').filter(Boolean).map((l) => Object.fromEntries(l.split('|').map((v, i) => [cols[i], v])));
   const endMs = Date.parse(arg('--end') ?? '2026-12-01T00:00:00Z');
   const byCoin = new Map<string, typeof rows>();
   for (const r of rows) byCoin.set(r.coin, [...(byCoin.get(r.coin) ?? []), r]);
-  const tally = { rows: rows.length, compared: 0, agree: 0, noArchive: 0, benchRefused: 0 };
+  const tally = { rows: rows.length, compared: 0, agree: 0, signalDiffers: 0, noArchive: 0, benchRefused: 0, sameConfigCompared: 0, sameConfigAgree: 0 };
   const cause = new Map<string, number>();
   const lines: string[] = [];
   for (const [coin, rs] of [...byCoin.entries()].sort()) {
@@ -151,16 +153,28 @@ function agreement(): number {
       const d = scoreDecision(inputsAt(cd, bars.get(tf)!, m));
       if (d === null) { tally.benchRefused++; continue; }
       tally.compared++;
-      if (d.signal === r.signal && d.confidence === Number(r.confidence)) { tally.agree++; continue; }
+      const same = r.rule_config_id === d.ruleConfigId;
+      if (same) tally.sameConfigCompared++;
+      if (d.signal === r.signal && d.confidence === Number(r.confidence)) { tally.agree++; if (same) tally.sameConfigAgree++; continue; }
+      // The first served stage that differs names the cause: the five scores (their inputs), then the M verdict's
+      // adjustment stages in deriveVerdict's order (funding, hurst, squeeze), then the rule.
       const num = (x: string): number | null => (x === '' || x === undefined ? null : Number(x));
+      const neq = (x: string, y: number): boolean => num(x) !== null && Math.abs((num(x) as number) - y) > 1e-9;
       const diff: string[] = [];
-      if (num(r.funding_score) !== null && num(r.funding_score) !== d.parts.funding) diff.push('funding (settled rate vs the live running estimate)');
-      if (num(r.oi_score) !== null && num(r.oi_score) !== d.parts.oi) diff.push('openInterest / 24h change (prevDayPx, price)');
-      if ((num(r.rsi_score) !== null && num(r.rsi_score) !== d.parts.rsi) || (num(r.ema_score) !== null && num(r.ema_score) !== d.parts.ema)) diff.push('candles (rsi/ema)');
-      if (num(r.volume_score) !== null && num(r.volume_score) !== d.parts.volume) diff.push('candles (volume)');
-      if (r.regime && r.regime !== d.regime) diff.push('candles (regime)');
-      if (diff.length === 0 && num(r.funding_z) !== null) diff.push('fundingZ (no archive: null)');
-      if (diff.length === 0) diff.push('unattributed: equal component scores, no funding z');
+      if (neq(r.rsi_score, d.parts.rsi) || neq(r.ema_score, d.parts.ema)) diff.push('candles (rsi/ema score)');
+      if (neq(r.volume_score, d.parts.volume)) diff.push('candles (volume score)');
+      if (neq(r.funding_score, d.parts.funding)) diff.push('funding (settled rate vs the live running estimate)');
+      if (neq(r.oi_score, d.parts.oi)) diff.push('openInterest / 24h change (oi score)');
+      if (diff.length === 0 && neq(r.funding_delta, d.deltas.funding)) {
+        const Z = FUNDING_ADJUST.BUY_PENALTY_Z | FUNDING_ADJUST.SELL_SOFTENING_Z | FUNDING_ADJUST.CONTRARIAN_BONUS_Z;
+        diff.push((Number(r.funding_adjust_code) & Z) !== 0 || (d.codes.funding & FUNDING_ADJUST.Z_NULL_PATH) !== 0 ? 'fundingZ (no archive: null → the z-null path)' : 'funding adjustment (raw path: settled rate vs estimate)');
+      }
+      if (diff.length === 0 && neq(r.hurst_delta, d.deltas.hurst)) diff.push('candles (hurst adjustment)');
+      if (diff.length === 0 && neq(r.squeeze_delta, d.deltas.squeeze)) diff.push('candles (squeeze adjustment)');
+      if (diff.length === 0 && r.rule_config_id && r.rule_config_id !== d.ruleConfigId) diff.push('verdict-rule config (the row was served under an earlier registry config than the registration\'s)');
+      if (diff.length === 0 && r.regime && r.regime !== d.regime) diff.push('candles (regime → verdict rule)');
+      if (diff.length === 0) diff.push('unattributed: every recorded stage equal');
+      if (d.signal !== r.signal) tally.signalDiffers++;
       const key = diff[0];
       cause.set(key, (cause.get(key) ?? 0) + 1);
       lines.push(`${r.decided_at}|${coin}|${tf}|${r.arm}|live=${r.signal}/${r.confidence}|bench=${d.signal}/${d.confidence}|${diff.join('; ')}`);

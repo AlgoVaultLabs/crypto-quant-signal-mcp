@@ -84,7 +84,8 @@ export async function restInputsAt(coin: string, timeframe: string, nowMs: numbe
   const iv = intervalMsFor(timeframe);
   if (iv === null) throw new Error(`no interval for ${timeframe}`);
   const raw = await a.getCandles(coin, timeframe, nowMs - TRADE_CALL_CANDLE_COUNT * iv);
-  const candles: Candle[] = raw.filter((c) => c.time + iv <= nowMs).sort((x, y) => x.time - y.time);
+  // The live call lands seconds into minute nowMs, so its startTime excludes a bar opening exactly 100·I before it.
+  const candles: Candle[] = raw.filter((c) => c.time > nowMs - TRADE_CALL_CANDLE_COUNT * iv && c.time + iv <= nowMs).sort((x, y) => x.time - y.time);
   const formingOpen = Math.floor(nowMs / iv) * iv;
   if (formingOpen < nowMs) {
     const ones = (await a.getCandles(coin, '1m', formingOpen)).filter((c) => c.time < nowMs).sort((x, y) => x.time - y.time);
