@@ -251,19 +251,6 @@ export const RAW_NULLABLE_COLUMNS = [
 export type RawNullableColumn = (typeof RAW_NULLABLE_COLUMNS)[number];
 
 /**
- * Every column the canary judges: the nine nullable ones, then four that are never NULL on a
- * captured row (a NULL there has no admissible code, so it is always a defect). `regime` is the
- * arms' pre-existing column — the same label the response serves.
- */
-export const RAW_JUDGED_COLUMNS = [
-  ...RAW_NULLABLE_COLUMNS,
-  'squeeze_flag',
-  'candle_basis',
-  'regime',
-  'rule_config_id',
-] as const;
-
-/**
  * The bar floors the `insufficient_bars` code cites, restated from the PINNED `indicators.ts`
  * (import only, so they cannot be exported from there) and pinned against it by
  * `tests/unit/raw-decision-inputs.test.ts`.

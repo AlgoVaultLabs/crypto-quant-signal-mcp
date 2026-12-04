@@ -2758,7 +2758,7 @@
       "invoked_by": "crontab:root",
       "install_state": "pending",
       "pending_since": "2026-12-04",
-      "sha256": "d468093a42b75a4f5dfbde44a66bb4fe17b5b91e060083bc51d549bb23e32f79",
+      "sha256": "1da443c7ccda6d6ea64e8b3314147228ed3dbc496a6f7d5e9546573a73bad980",
       "owner_wave": "AOE-RAW-INPUT-CAPTURE-W1",
       "alert_ids": [
         "raw_input_capture"

@@ -61,7 +61,6 @@ import { rsi, ema, atr, hurstExponent, detectSqueeze } from '../../src/lib/indic
 import {
   deriveRawDecisionInputs,
   RAW_NULLABLE_COLUMNS,
-  RAW_JUDGED_COLUMNS,
   RAW_MISSING,
   RAW_MIN_BARS,
   FUNDING_HOURS_PER_YEAR,
@@ -399,11 +398,12 @@ describe('AC1.1 — deriveRawDecisionInputs: values as the scorer read them, NUL
     expectEveryNullCoded(r, 'all-missing');
   });
 
-  it('the judged column set is the nine nullable fields plus four that are never NULL', () => {
-    expect([...RAW_JUDGED_COLUMNS]).toEqual([
+  it('the nullable column set is the nine raw fields, in raw_missing order', () => {
+    // The four never-NULL columns (squeeze_flag, candle_basis, regime, rule_config_id) are the
+    // canary's own judging policy, pinned in tests/unit/raw-input-capture-canary.test.ts.
+    expect([...RAW_NULLABLE_COLUMNS]).toEqual([
       'rsi_value', 'ema_spread_frac', 'funding_per_hour', 'funding_z', 'oi_change_pct_contracts',
       'price_change_frac', 'volume_ratio', 'hurst_value', 'sigma_atrp',
-      'squeeze_flag', 'candle_basis', 'regime', 'rule_config_id',
     ]);
   });
 });
@@ -484,7 +484,7 @@ describe('AC1.1 — each arm\'s payload carries the scorer\'s own values (getTra
       const off = await run(s, { SCORER_INPUT_CAPTURE_ENABLED: '0' });
       expect(off.response, `${s.id}: response`).toEqual(on.response);
       const served = JSON.stringify(on.response);
-      for (const col of [...RAW_JUDGED_COLUMNS, 'raw_missing', 'rawMissing', 'sigmaAtrp', 'emaSpreadFrac']) {
+      for (const col of [...RAW_NULLABLE_COLUMNS, 'squeeze_flag', 'candle_basis', 'regime', 'rule_config_id', 'raw_missing', 'rawMissing', 'sigmaAtrp', 'emaSpreadFrac']) {
         if (col === 'regime') continue; // the public label, served before this wave
         expect(served.includes(`"${col}"`), `${s.id}: ${col} must not be served`).toBe(false);
       }

@@ -86,11 +86,13 @@ except Exception as _import_err:  # noqa: BLE001
         return False, f"canary_result_log unavailable ({_RESULT_LOG_IMPORT_ERROR})"
 
 
-# ── The judged columns — MUST equal src/lib/scorer-input-codes.ts ────────────────────────────
+# ── The judged columns — the nullable set MUST equal src/lib/scorer-input-codes.ts ─────────────
 #
 # Restated, not imported: this process cannot import TypeScript. tests/unit/raw-input-capture-
-# canary.test.ts asserts these two tuples equal RAW_NULLABLE_COLUMNS and RAW_JUDGED_COLUMNS on every
-# push, so a field added to the capture and not here (or the reverse) is caught before it ships.
+# canary.test.ts asserts on every push that RAW_NULLABLE_COLUMNS equals the writer's
+# RAW_NULLABLE_COLUMNS (the set `raw_missing` is built from), so a field added to the capture and
+# not here (or the reverse) is caught before it ships. The never-NULL set below is this canary's own
+# judging policy; the same test pins it as a literal.
 #
 # NULLABLE: may be NULL on a captured row, but only together with a `<column>=<code>` pair.
 RAW_NULLABLE_COLUMNS = (

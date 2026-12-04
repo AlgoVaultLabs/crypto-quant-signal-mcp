@@ -9,8 +9,10 @@
  *     INDETERMINATE token and exit 3. An unmodified copy run from the same place must pass, so the
  *     break is the only thing that changed. Each mutation asserts that its target line exists, so
  *     a renamed predicate can't make the check vacuous.
- *  2. DRIFT: the Python column tuples equal `RAW_NULLABLE_COLUMNS` / `RAW_JUDGED_COLUMNS` in
- *     `src/lib/scorer-input-codes.ts`. The canary can't import TypeScript, so this test is the
+ *  2. DRIFT: the Python nullable tuple equals `RAW_NULLABLE_COLUMNS` in
+ *     `src/lib/scorer-input-codes.ts` (the writer's set: `raw_missing` is built from it), and the
+ *     judged tuple equals that plus the four never-NULL columns, which are the canary's own policy
+ *     and are pinned here as a literal. The canary can't import TypeScript, so this test is the
  *     only thing tying a field added to the capture to the canary that judges it. The writer's own
  *     `raw_missing` string (from `deriveRawDecisionInputs`) must also parse and judge as fully
  *     coded on the Python side.
@@ -26,11 +28,14 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  RAW_JUDGED_COLUMNS,
   RAW_MISSING,
   RAW_NULLABLE_COLUMNS,
   deriveRawDecisionInputs,
 } from '../../src/lib/scorer-input-codes.js';
+
+/** Never NULL on a captured row, so no code is admissible: the canary's policy, not the writer's. */
+const RAW_NEVER_NULL_COLUMNS = ['squeeze_flag', 'candle_basis', 'regime', 'rule_config_id'] as const;
+const RAW_JUDGED_COLUMNS = [...RAW_NULLABLE_COLUMNS, ...RAW_NEVER_NULL_COLUMNS] as const;
 
 const REPO = path.resolve(__dirname, '../..');
 const CANARY = path.join(REPO, 'ops/monitoring/raw-input-capture-canary.py');
@@ -119,7 +124,7 @@ describe('--self-test: passes, and is proven able to fail', () => {
 // ── 2. drift: the canary judges exactly the columns the writer captures ───────────────────────
 
 describe('drift guard — Python canary ↔ TypeScript capture', () => {
-  it('the judged column tuples equal RAW_NULLABLE_COLUMNS / RAW_JUDGED_COLUMNS', { timeout: 30_000 }, () => {
+  it('the nullable tuple equals RAW_NULLABLE_COLUMNS; judged = nullable + the four never-NULL', { timeout: 30_000 }, () => {
     const r = py([...LOAD(CANARY),
       'print(json.dumps({"nullable": list(m.RAW_NULLABLE_COLUMNS), "judged": list(m.JUDGED_COLUMNS)}))',
     ].join('\n'));
