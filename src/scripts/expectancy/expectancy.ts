@@ -17,7 +17,7 @@
 //
 // THE CLAIM A CELL PROVES (versusBaseline): LB(E) > 0 AND LB(ΔE) > 0, ΔE = E − E_random, one-sided at diag-spec.ts
 // `ALPHA`, clustered by the UTC day of entry. Three states: PASS · FAIL · INDETERMINATE (n_eff below the declared
-// floor, or any NaN / ±Infinity / unpriced input, or a baseline that is not matched on entry day).
+// floor, or any NaN / ±Infinity / unpriced input, or a baseline that is not matched on bracket, fee tier and entry day).
 //
 // THE CLUSTERED STATISTIC (R0). The paired day-cluster bootstrap of regime-challenge/paired-stats.ts: `pairedStat`
 // (θ = cell − random, both arms re-evaluated on the same resample) under regime-diag/engine.ts `bootstrap` (whole
@@ -34,6 +34,12 @@
 // (a cross-population delta is about the thing under test only when the comparator's own delta is zero). When the
 // random draw is day-proportional it equals the random arm's own E. A cell day without a random entry has no null:
 // the baseline is not matched on entry day (BASELINE: match keys) and the reading is INDETERMINATE.
+//
+// THE COMPARATOR IS MATCHED ON THE BRACKET AND THE TIER. Every trade names its bracket id; the id resolves through
+// brackets.ts `bracketById` and the trade's k must be `kOf` of that bracket, or the trade is UNBRACKETED and poisons
+// its arm, as an unpriced one does. versusBaseline reads only when both arms together carry exactly one bracket id
+// and one fee tier. k alone is no match: S2@24h, S2@4h and S5@24h all have k = 2 and are three different exits.
+import { bracketById, kOf } from './brackets.js';
 import { VENUE_FEE_ROWS, takerFeeBps } from '../../lib/venue-fees.js';
 import { iccAnova, kishNEff, mStar } from '../ads1/core.js';
 import { ciLowerNearestRank } from '../dwr-cluster-edge.js';
@@ -56,7 +62,9 @@ export interface TradeOutcome {
 
 /** One scored trade of a cell or of its random baseline. No field has a default. */
 export interface Trade extends TradeOutcome {
-  /** The bracket's R:R, target ÷ stop (brackets.ts `kOf`). */
+  /** The registered bracket the trade exits on (brackets.ts `BRACKET_MENU` id, e.g. `S2@24h`). */
+  readonly bracket: string;
+  /** The bracket's R:R, target ÷ stop: must equal brackets.ts `kOf(bracketById(bracket))`. */
   readonly k: number;
   /** The venue whose fee row prices the round trip (venue-fees.ts `exchange`). */
   readonly venue: string;
@@ -107,9 +115,9 @@ export function tradeR(o: TradeOutcome, k: number): number | null {
 export const pStarOf = (cMean: number, k: number): number => (1 + cMean) / (1 + k);
 
 export interface NetE {
-  /** Scored trades: every trade but `both`, unpriced and non-finite ones. */
+  /** Scored trades: every trade but `both`, unbracketed, unpriced and non-finite ones. */
   n: number;
-  /** mean(R − fundingR − c). NaN with no scored trade, or when any trade is unpriced or non-finite. */
+  /** mean(R − fundingR − c). NaN with no scored trade, or when any trade is unbracketed, unpriced or non-finite. */
   e: number;
   /** targets ÷ (targets + stops); NaN when nothing decided. */
   p: number;
@@ -117,17 +125,22 @@ export interface NetE {
   k: number;
   pStar: number;
   cMean: number;
-  counts: { target: number; stop: number; timeout: number; both: number; unpriced: number; nonFinite: number };
+  /** `unbracketed`: the bracket id does not resolve, or the trade's k is not that bracket's k. */
+  counts: { target: number; stop: number; timeout: number; both: number; unpriced: number; nonFinite: number; unbracketed: number };
 }
 
-interface Scored { v: number[]; day: number[]; counts: NetE['counts']; cSum: number; k: number }
+interface Scored { v: number[]; day: number[]; counts: NetE['counts']; cSum: number; k: number; brackets: Set<string>; tiers: Set<string> }
 
 /** The one per-trade derivation netE and versusBaseline share: the net R of each scored trade and its UTC day. */
 function score(trades: readonly Trade[]): Scored {
   const v: number[] = [], day: number[] = [];
-  const counts = { target: 0, stop: 0, timeout: 0, both: 0, unpriced: 0, nonFinite: 0 };
+  const counts = { target: 0, stop: 0, timeout: 0, both: 0, unpriced: 0, nonFinite: 0, unbracketed: 0 };
+  const brackets = new Set<string>(), tiers = new Set<string>();
   let cSum = 0, k = NaN;
   for (const t of trades) {
+    brackets.add(String(t.bracket)); tiers.add(String(t.tier));
+    const br = bracketById(t.bracket);
+    if (br === null || t.k !== kOf(br)) { counts.unbracketed++; continue; }
     const r = tradeR(t, t.k);
     if (r === null) { counts.both++; continue; }
     const c = costR(t.venue, t.stopPct, t.tier, t.slippagePct);
@@ -139,12 +152,12 @@ function score(trades: readonly Trade[]): Scored {
     k = v.length === 0 ? t.k : k === t.k ? k : NaN;
     v.push(net); day.push(d); cSum += c;
   }
-  return { v, day, counts, cSum, k };
+  return { v, day, counts, cSum, k, brackets, tiers };
 }
 
 const read = (s: Scored): NetE => {
   const n = s.v.length;
-  const clean = n > 0 && s.counts.unpriced === 0 && s.counts.nonFinite === 0;
+  const clean = n > 0 && s.counts.unpriced === 0 && s.counts.nonFinite === 0 && s.counts.unbracketed === 0;
   const decided = s.counts.target + s.counts.stop;
   const cMean = n > 0 ? s.cSum / n : NaN;
   return {
@@ -155,7 +168,7 @@ const read = (s: Scored): NetE => {
   };
 };
 
-/** Net expectancy in R of one arm. `both` is dropped and counted; an unpriced or non-finite trade poisons E. */
+/** Net expectancy in R of one arm. `both` is dropped and counted; an unbracketed, unpriced or non-finite trade poisons E. */
 export const netE = (trades: readonly Trade[]): NetE => read(score(trades));
 
 /** ADS-1's day-clustered n_eff of an arm's net R: n ÷ (1 + (m* − 1)·max(ρ, 0)); null when ρ is undefined and m* > 1. */
@@ -220,8 +233,13 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
   for (const [arm, s] of [['cell', a], ['random', b]] as const) {
     if (s.counts.nonFinite > 0) return refuse(`${arm}: ${s.counts.nonFinite} trade(s) with a non-finite input`);
     if (s.counts.unpriced > 0) return refuse(`${arm}: ${s.counts.unpriced} trade(s) on an unpriced venue (no fee row in venue-fees.ts)`);
+    if (s.counts.unbracketed > 0) return refuse(`${arm}: ${s.counts.unbracketed} trade(s) whose bracket id bracketById does not resolve, or whose k is not that bracket's kOf`);
     if (s.v.length === 0) return refuse(`${arm}: no scored trade`);
   }
+  const ids = new Set([...a.brackets, ...b.brackets]);
+  if (ids.size !== 1) return refuse(`the baseline is not same-bracket: the arms carry ${ids.size} bracket ids (${[...ids].join(', ')})`);
+  const tiers = new Set([...a.tiers, ...b.tiers]);
+  if (tiers.size !== 1) return refuse(`the baseline is not same-tier: the arms carry ${tiers.size} fee tiers (${[...tiers].join(', ')})`);
 
   // Per UTC day of the cell: Σ net R and n of the cell, and the random arm's mean on that day weighted by the cell's n.
   const sum = (s: Scored): Map<number, { s: number; n: number }> => {

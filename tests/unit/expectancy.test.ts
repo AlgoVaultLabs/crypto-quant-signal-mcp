@@ -19,9 +19,12 @@ import {
 const DAY = 86_400_000;
 const T0 = Date.UTC(2025, 0, 6);
 
-/** A Binance taker trade at a 1 % stop (c = 0.10R), no slippage, no funding, unless overridden. */
+/** The registered bracket each k of these tests trades: a σ bracket where one exists (each trade carries its own stop %). */
+const BRACKET_OF_K: Record<number, string> = { 0.5: 'S9@24h', 1: 'S7@24h', 1.5: 'S1@24h', 2: 'S5@24h', 3: 'X2@24h' };
+/** A Binance taker trade at a 1 % stop (c = 0.10R) on its k's bracket, no slippage, no funding, unless overridden. */
 function trade(o: Partial<Trade> & Pick<TradeOutcome, 'kind'>): Trade {
-  return { stopPct: 1, markPct: null, k: 2, venue: 'BINANCE', tier: 'taker', slippagePct: 0, fundingR: 0, entryMs: T0, ...o };
+  const k = o.k ?? 2;
+  return { stopPct: 1, markPct: null, k, bracket: BRACKET_OF_K[k] ?? 'S5@24h', venue: 'BINANCE', tier: 'taker', slippagePct: 0, fundingR: 0, entryMs: T0, ...o };
 }
 const many = (n: number, o: Partial<Trade> & Pick<TradeOutcome, 'kind'>): Trade[] => Array.from({ length: n }, (_, i) => trade({ entryMs: T0 + i * 60_000, ...o }));
 const OPTS = { minNEff: 10, B: 2000, seed: 20261204 } as const;
@@ -109,7 +112,7 @@ describe('netE — E = mean(R − fundingR − c)', () => {
     const r = netE(ts);
     // (3·2 − 5 + 0.4 − 9·0.02 − 9·0.10) / 9
     expect(r.e).toBeCloseTo((6 - 5 + 0.4 - 0.18 - 0.9) / 9, 12);
-    expect(r).toMatchObject({ n: 9, k: 2, counts: { target: 3, stop: 5, timeout: 1, both: 1, unpriced: 0, nonFinite: 0 } });
+    expect(r).toMatchObject({ n: 9, k: 2, counts: { target: 3, stop: 5, timeout: 1, both: 1, unpriced: 0, nonFinite: 0, unbracketed: 0 } });
     expect(r.p).toBeCloseTo(3 / 8, 12);
     expect(r.cMean).toBeCloseTo(0.1, 12);
     expect(r.pStar).toBeCloseTo(1.1 / 3, 12);
@@ -144,7 +147,7 @@ describe('netE — E = mean(R − fundingR − c)', () => {
     const unpriced = netE([...ok, trade({ kind: 'stop', venue: 'KRAKEN' })]);
     expect(unpriced.counts.unpriced).toBe(1);
     expect(unpriced.e).toBeNaN();
-    for (const bad of [{ fundingR: NaN }, { fundingR: Infinity }, { entryMs: NaN }, { slippagePct: -1 }, { k: NaN }, { stopPct: 0 }]) {
+    for (const bad of [{ fundingR: NaN }, { fundingR: Infinity }, { entryMs: NaN }, { slippagePct: -1 }, { stopPct: 0 }]) {
       const r = netE([...ok, trade({ kind: 'target', ...bad })]);
       expect(r.counts.nonFinite, JSON.stringify(bad)).toBe(1);
       expect(r.e, JSON.stringify(bad)).toBeNaN();
@@ -157,6 +160,17 @@ describe('netE — E = mean(R − fundingR − c)', () => {
     const r = netE([trade({ kind: 'target', k: 2 }), trade({ kind: 'stop', k: 3 })]);
     expect(r.k).toBeNaN();
     expect(r.pStar).toBeNaN();
+  });
+
+  it('a trade whose bracket id does not resolve, or whose k is not its bracket\'s k, poisons E and is counted', () => {
+    const ok = [trade({ kind: 'target' }), trade({ kind: 'stop' })];
+    for (const bad of [{ bracket: 'S2@12h' }, { bracket: '' }, { bracket: undefined as unknown as string }, { k: 3, bracket: 'S5@24h' }, { k: NaN }, { bracket: 'S8@24h' }]) {
+      const r = netE([...ok, trade({ kind: 'target', ...bad })]);
+      expect(r.counts.unbracketed, JSON.stringify(bad)).toBe(1);
+      expect(r.e, JSON.stringify(bad)).toBeNaN();
+    }
+    // A `both` is dropped from E, but its bracket is still the arm's: a bad one is counted all the same.
+    expect(netE([...ok, trade({ kind: 'both', bracket: 'S2@12h' })]).counts.unbracketed).toBe(1);
   });
 });
 
@@ -293,6 +307,40 @@ describe('versusBaseline — E, E_random, ΔE and their lower bounds, clustered 
         expect(v.verdict, label).toBe('INDETERMINATE');
         expect(v.reason, label).toMatch(/non-finite|unpriced/);
       }
+    });
+
+    it('a random arm on another bracket, a mixed-k arm, or a different tier → INDETERMINATE (same bracket, same tier)', () => {
+      // The arms read cleanly against each other on one bracket and one tier, so each refusal below is the match key's.
+      expect(versusBaseline(cell, random, OPTS).verdict).not.toBe('INDETERMINATE');
+      const on = (ts: Trade[], o: Partial<Trade>): Trade[] => ts.map((t) => ({ ...t, ...o }));
+      for (const [label, c, r, why] of [
+        // k = 2 on all three: matching k is not a bracket match.
+        ['random on S2@24h, cell on S5@24h', cell, on(random, { bracket: 'S2@24h' }), /bracket/],
+        ['random on S5@4h', cell, on(random, { bracket: 'S5@4h' }), /bracket/],
+        ['random on another k (X2@24h, k = 3)', cell, on(random, { bracket: 'X2@24h', k: 3 }), /bracket/],
+        ['a mixed-k cell: one trade on X2@24h', [...cell, trade({ kind: 'target', k: 3 })], random, /bracket/],
+        ['a mixed-k cell: one trade\'s k is not its bracket\'s', [...cell, trade({ kind: 'target', k: 3, bracket: 'S5@24h' })], random, /bracket/],
+        ['a random `both` on another bracket', cell, [...random, trade({ kind: 'both', bracket: 'S2@24h' })], /bracket/],
+        ['both arms on an id the menu does not hold', on(cell, { bracket: 'S5@12h' }), on(random, { bracket: 'S5@12h' }), /bracket/],
+        ['random at the maker tier', cell, on(random, { tier: 'maker' }), /tier/],
+        ['one cell trade at the maker tier', [...cell, trade({ kind: 'stop', tier: 'maker' })], random, /tier/],
+      ] as Array<[string, Trade[], Trade[], RegExp]>) {
+        const v = versusBaseline(c, r, OPTS);
+        expect(v.verdict, label).toBe('INDETERMINATE');
+        expect(v.reason, label).toMatch(why);
+      }
+    });
+
+    it('a cell that would PASS against a random arm on another bracket is refused, not passed', () => {
+      // k = 3 cell at 2 targets in 6 against a k = 1 random arm at 3 in 6: compared, it would clear both bounds.
+      const c3: Trade[] = [], r1: Trade[] = [];
+      for (let d = 0; d < 40; d++) {
+        for (let i = 0; i < 6; i++) c3.push(trade({ kind: i < 2 ? 'target' : 'stop', k: 3, entryMs: T0 + d * DAY + i * 60_000 }));
+        for (let i = 0; i < 6; i++) r1.push(trade({ kind: i < 3 ? 'target' : 'stop', k: 1, entryMs: T0 + d * DAY + i * 60_000 }));
+      }
+      const v = versusBaseline(c3, r1, OPTS);
+      expect(v.verdict).toBe('INDETERMINATE');
+      expect(v.reason).toMatch(/X2@24h.*S7@24h|S7@24h.*X2@24h/);
     });
 
     it('an empty arm, or a cell day with no random entry (the baseline is not matched on entry day)', () => {
