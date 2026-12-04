@@ -106,3 +106,19 @@ No post-result respecification is permitted on this corpus. A correction a reade
 ## 10. The cross-repo contract at this registration
 
 `ops/ads1-spec.json` (sha256 at this registration `089223b6d8b624541999295a53e7efdbe4f5547f8b2aa4e9f97b3513e2c3899a`, locked by `tests/unit/ads1-spec-lock.test.ts`) gains two keys and nothing else: `extract_sql_template` (the `$1` horizon template of §3) and `seal_lift_epoch` (1800180000). Every other key and every registered ADS-1 statement is byte-unchanged — the ADS-1 registration's own pin test still quotes its §10 statements verbatim against the generator. The autonomous-optimizer repo vendors these bytes (`src/feedback/ads1_vendor/`, sha256-pinned; `scripts/ads1_drift_check.py`). The ADS-1 registration's §10.1 record of the previous revision stays as history; this file is the lock's newest record.
+
+## 11. Amendment 2026-12-04 — the D6 window is the cell's newest rule era (pre-read; recorded per §8 / PROCEDURE §7 with its reason)
+
+**Ordering.** This amendment lands before the seal lifts (2027-01-17T10:00:00Z), so before any holdout row is readable: it is applied to data nobody has seen. No earlier line of this file changes.
+
+**From** (§3): "a cell's test uses the rows under its CURRENT `verdict_rule_version` at the read (`signals.verdict_rule_version`, the registry's stamp); a cell whose version changed inside the holdout is reported with both segments and tested on the current one."
+
+**To.** A cell's test uses its rows in the rule era of its newest row. An era is a maximal contiguous run of one `signals.rule_config_id` in served order — `signals` by `(created_at, id)`, every cell, labeled or not, within the read's horizon predicate; never the labeled rows alone, never one cell's rows. The partition key is (cell, `rule_config_id`, era ordinal). A row with no `rule_config_id` (served before the registry stamped one) keeps its version as its key (`pre-registry:v<N>`). A cell whose era changed inside the holdout is reported with each era's segment and tested on the newest.
+
+**Reason.** A version value pools rows served under different rule assignments: a cell that goes M → F → M carries version 2 in two eras with an F era between, and an F cell serves version 3 only on its decisive rows and version 2 on the rest. `rule_config_id` alone does not separate them either: the id is content-addressed (`src/lib/verdict-rule-registry.ts` `ruleConfigId` hashes the assignment, with no counter and no time), so a revert — an undo, the kill switch on then off — re-emits an earlier id, and "the rows sharing the newest id" would pool one assignment's eras across the gap.
+
+**Equivalence before the lift.** Both rules give identical windows on every row readable before 2027-01-17T10:00:00Z: every such row was served before the registry stamped a `rule_config_id`, so under either rule its key is its version. The pre-lift board, arm S and the dated p_win maps (H3's input) are unchanged by this amendment.
+
+**Implementation.** autonomous-optimizer `src/feedback/ads1_objective.py` — `rule_runs` (the one era derivation) and `d6_window`, which `pwin_map.split_window` projects from (`AOE-VERDICT-RULE-READERS-W1`).
+
+**Approval.** Mr.1, 2026-12-04.
