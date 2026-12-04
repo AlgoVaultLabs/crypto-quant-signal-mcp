@@ -185,6 +185,15 @@ const ALLOWLIST: ReadonlyMap<string, string> = new Map([
     'ops/scripts/verdict-rule-switch-proof.sh',
     'the post-deploy switch proof: reads the emitted arm capture decision columns by join; outputs counts and a verdict token only',
   ],
+  [
+    // ADDED 2026-12-04, AOE-RAW-INPUT-CAPTURE-W1 CH2 (ruling Q1 = A), in the SAME commit as the canary.
+    // It reads all three capture arms for CAPTURE COMPLETENESS: per row shape, a NULL mask over the
+    // thirteen raw-input columns, the `raw_missing` code text and count(*), grouped in SQL. It never
+    // selects a parts or raw-input VALUE; its output is a verdict token and counts per arm and field.
+    // IF IT EVER SELECTS A VALUE, remove this row rather than widen it.
+    'ops/monitoring/raw-input-capture-canary.py',
+    'the raw-input capture-completeness canary: NULL mask + raw_missing codes + count(*) per arm; outputs a verdict token and counts only',
+  ],
 ]);
 
 /** Strip comments by dialect so a MENTION is not judged as a REFERENCE.

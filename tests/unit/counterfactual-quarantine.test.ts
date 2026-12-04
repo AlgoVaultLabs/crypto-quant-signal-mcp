@@ -173,6 +173,17 @@ const ALLOWLIST: ReadonlyMap<string, string> = new Map([
     // estate has hit four times.
     'the R3 arithmetic-identity gate + the R6 attribution CARDINALITY: reads the scorer INPUT columns and COUNTS of labelled parents, never a counterfactual field, label value, rate or return; ops-internal, no public surface',
   ],
+  [
+    'ops/monitoring/raw-input-capture-canary.py',
+    // AOE-RAW-INPUT-CAPTURE-W1 CH2 (ruling Q1 = A). Reads hold_decisions, beside the other two capture
+    // arms, for a CAPTURE-COMPLETENESS check: per row shape, a NULL mask over the thirteen raw-input
+    // columns, the `raw_missing` code text and count(*), grouped in SQL. It never selects a field
+    // value, and it touches NO counterfactual field: not would_be_side, not suppression_reason, not
+    // hold_decision_labels (its --self-test asserts the first two are absent from its SQL). Its output
+    // is a RAW_INPUT_CAPTURE_VERDICT= token and counts per arm and field; ops-internal, on host cron.
+    // IF IT EVER READS A COUNTERFACTUAL FIELD OR A VALUE, remove this row rather than widen it.
+    'the raw-input capture-completeness canary: NULL mask + raw_missing codes + count(*) per arm; never a value or a counterfactual field; ops-internal, no public surface',
+  ],
 ]);
 
 /** Strip comments by dialect so a MENTION is not judged as a REFERENCE. Exported shape kept

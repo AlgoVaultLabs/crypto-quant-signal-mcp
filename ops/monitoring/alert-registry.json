@@ -1107,6 +1107,25 @@
       "notes": "OPS-SCORER-INPUT-PERSISTENCE-W1 R3. Fires when the persisted scorer parts stop reproducing their own total — SUM(bucket_i * WEIGHTS_i) != raw0, or raw0 + the three adjustment deltas != raw_final — on any of the three capture arms, OR when an arm has ZERO captured rows in the window. Those two cases page and nothing else does, and the split is DATA vs INSTRUMENT: a wrong row and a missing row are both unrecoverable, because capture is forward-only, while an unreadable psql is an instrument fault the inventory's own DARK check already covers — paging on it would train the operator to ignore the channel. Pages on the FIRST occurrence rather than behind a consecutive-run confirmation, deliberately: a confirmation window on a forward-only corpus buys certainty by spending the data it is protecting. adopted=true — the canary calls --clear on its healthy path, because send_telegram.sh writes its cooldown marker on a delivered fire and nothing else removes it, so a healed breach would otherwise pin the channel's last word to the worst thing that ever happened. announce_resolution stays FALSE per the law's default: recovery chatter is noise, and the operator action here is a capture fix, not an acknowledgement."
     },
     {
+      "alert_id": "raw_input_capture",
+      "owner": "ops/monitoring/raw-input-capture-canary.py",
+      "hosts": [
+        "signal-1"
+      ],
+      "adopted": true,
+      "announce_resolution": false,
+      "page_on": "change",
+      "page_on_change": {
+        "review_by": "2027-03-04",
+        "decided_by": "architect — AOE-RAW-INPUT-CAPTURE-W1 spec, CH2",
+        "decided_at": "2026-12-04",
+        "reason": "spec CH2: page on the PASS->FAIL change. An uncoded NULL on an arm/field is a STATE that persists until a fix deploys; re-paging the same arm:field every cooldown is noise. Entry of a new arm:field into the failing set is the actionable event."
+      },
+      "envelope_adopted": false,
+      "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-raw_input_capture-W{NEXT}",
+      "notes": "AOE-RAW-INPUT-CAPTURE-W1 CH2. Fires when a row captured since the capture deploy (--since; raw_final IS NOT NULL, i.e. SCORER_INPUT_CAPTURE_ENABLED on) carries a NULL raw decision-time input with no reason code in raw_missing, on any of the three capture arms (emitted, hold, band; the tables are named on the canary's monitoring-inventory row), or a NULL in a never-null column (squeeze_flag, candle_basis, regime, rule_config_id). ALERT_KEYS=<arm>:<column>, so page-on-change pages only a newly failing arm/field. PASS calls --clear (silent); INDETERMINATE (DB unreachable, zero captured rows on an arm, unparsable row, no --since) pages nothing and clears nothing, because the inventory's DARK check covers a canary that stops producing. Capture is forward-only, so a dropped field is data that never existed: the stop without a rebuild is SCORER_INPUT_CAPTURE_ENABLED=0. Reads NULL-ness and counts only, as aoe_readonly."
+    },
+    {
       "alert_id": "disk_headroom",
       "owner": "ops/monitoring/disk-headroom-canary.py",
       "hosts": [

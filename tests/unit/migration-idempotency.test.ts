@@ -87,6 +87,16 @@ const ALL_SIGNAL_COLS = [
   // OPS-VENUE-MARKET-CLOSED-W2: why the last failed backfill attempt failed, on `signals` (no new table).
   // The census canary's `attempted` reads it, so a silent removal would fail its SQL — named in test 2d.
   'backfill_fail_class',
+  // AOE-RAW-INPUT-CAPTURE-W1 CH1 (migrations/059): the raw decision-time inputs on all three capture
+  // arms (no new table). Ten shared names on each of signal_scorer_inputs, hold_decisions and
+  // band_signals, then `rsi_value` / `funding_z` / `rule_config_id` on the two siblings, which the
+  // emitted arm already has from 046. Every repeat below is an ENTRY on another table, for the same
+  // entries-not-names reason as `quarantined_at` above: 36 entries.
+  'ema_spread_frac', 'funding_per_hour', 'oi_change_pct_contracts', 'price_change_frac', 'volume_ratio', 'hurst_value', 'squeeze_flag', 'sigma_atrp', 'candle_basis', 'raw_missing',  // signal_scorer_inputs
+  'ema_spread_frac', 'funding_per_hour', 'oi_change_pct_contracts', 'price_change_frac', 'volume_ratio', 'hurst_value', 'squeeze_flag', 'sigma_atrp', 'candle_basis', 'raw_missing',  // hold_decisions
+  'ema_spread_frac', 'funding_per_hour', 'oi_change_pct_contracts', 'price_change_frac', 'volume_ratio', 'hurst_value', 'squeeze_flag', 'sigma_atrp', 'candle_basis', 'raw_missing',  // band_signals
+  'rsi_value', 'funding_z', 'rule_config_id',  // hold_decisions
+  'rsi_value', 'funding_z', 'rule_config_id',  // band_signals
 ];
 
 /** SIGNAL-VERDICT-RULE-REGISTRY-W1 — the ten capture columns, named for test 2c. */
@@ -188,7 +198,11 @@ describe('OPS-HOUSEKEEPING-W1 Phase B: runPgMigrationsAsync idempotency', () => 
     }
     // Nullable with no DEFAULT: catalog-only on PG16, and the INSERTs of the previously deployed
     // code keep working across the pre-applied ALTER.
-    const registry = altered.filter((sql) => REGISTRY_SSI_COLS.some((c) => sql.includes(` ${c} `)));
+    // Scoped to the two tables this test names: AOE-RAW-INPUT-CAPTURE-W1 declares `rsi_value` /
+    // `funding_z` / `rule_config_id` on hold_decisions and band_signals too, which a name-only
+    // filter would count here.
+    const registry = altered.filter((sql) =>
+      /^ALTER TABLE (signals|signal_scorer_inputs) /.test(sql) && REGISTRY_SSI_COLS.some((c) => sql.includes(` ${c} `)));
     expect(registry.length).toBe(11);
     expect(registry.filter((sql) => /NOT NULL|DEFAULT/.test(sql))).toEqual([]);
   });
