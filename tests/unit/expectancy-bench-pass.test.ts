@@ -10,9 +10,9 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  beginPass, BINDING, canonicalJson, cellsFileOf, INPUT_FILE, MANIFEST, notReadOf, openPass, OPERATIONAL_ARGS, PASS_INPUTS, readPass,
-  readPreflight, readShardCoins, registrationShaOf, rhoArgRefusal, settingsOf, SETTING_ARGS, sha256Hex, SHARD_ARGS, skeletonFilesSha,
-  STAMP_FIELDS, stampOf, type Begun, type Exec, type InputName, type PassCtx, type PassManifest, type PassName, type Stamp,
+  beginPass, beginShard, BINDING, canonicalJson, cellsFileOf, INPUT_FILE, MANIFEST, notReadOf, openPass, OPERATIONAL_ARGS, PASS_DIR, PASS_INPUTS,
+  readPass, readPreflight, readShardCoins, registrationShaOf, rhoArgRefusal, settingsOf, SETTING_ARGS, sha256Hex, SHARD_ARGS, skeletonFilesSha,
+  STAMP_FIELDS, stampOf, type Begun, type Exec, type InputName, type PassCtx, type PassManifest, type PassName, type ShardCtx, type Stamp,
 } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { cellSkeletonOf, cellsPowerOf, mOf, powerOf } from '../../src/scripts/expectancy/bench/bench-power.js';
 import { bracketsOfHold, skeletonDir, skeletonLines, skeletonSha, SIDES, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
@@ -61,7 +61,7 @@ function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: numb
   writeFileSync(rho, JSON.stringify({ window: SPOT, K: 4, rho: {} }));
   const sks: CoinSkeleton[] = COINS.map((coin, ci) => ({ venue, coin, t0Ms: T0, tfs: { '1h': { decisions: 100, refused: [], calls: callsOf(ci).slice(0, o.calls ?? 4) } } }));
   const R: Registered = {
-    path: 'audits/x.md', m: 1, seed: 'T', B: 50, minNEff: 1, minDays: 20, rhoK: 4,
+    path: 'audits/x.md', m: 2, seed: 'T', B: 50, minNEff: 1, minDays: 20, rhoK: 4,
     windows: { corpusFromMs: CORPUS_FROM_MS, tDiagEndMs: T_DIAG_END_MS, rhoFromMs: RHO_WINDOW.fromMs, rhoEndMs: RHO_WINDOW.endMs },
     slippagePct: { BINANCE: 0.05, BYBIT: 0.05 }, skeletonSha: venue === 'BINANCE' ? skeletonSha(skeletonLines(sks)) : 'r'.repeat(64), deltaR: 0.1,
     underpowered: EVERY_1H.filter((k) => k !== CELL), rhoSha256: sha(rho), inputs: { [venue]: { panel: sha(panel), pairs: sha(pairs) } },
@@ -553,6 +553,83 @@ describe('R2 item 5 — the class: every (pass × consumed artifact × stamp fie
       expect(r).toMatch(new RegExp(`differs on (.*, )?${c.field.replace('.', '\\.')}\\b`));
     });
   }
+});
+
+// ══ R2 review-1 (LOW, ruling 2026-12-04T23:13:08) — the shards inside the contract ═════════════════════════════════
+describe('R2 review-1 — a shard re-derives its pass\'s stamp from its own context (beginShard)', () => {
+  const shardCtx = (fx: Fx, pass: PassName, dir: string | undefined, extra: Partial<ShardCtx> = {}): ShardCtx => ({
+    pass, venue: fx.venue, run: fx.run, of: fx.jobs, repo: '/repo', exec: gitAt(fx.head),
+    argv: ['--run', fx.run, '--hold', '4', '--shard', '0', '--of', String(fx.jobs)],
+    panelFile: fx.panel, pairsFile: fx.pairs, rhoFile: fx.rho, R: fx.R, dir, ...extra,
+  });
+  /** The parent's check, then its pass dir: what a shard of that pass starts from. */
+  const opened = (fx: Fx, pass: PassName): string => { const dir = join(fx.run, `${pass}-shard`); must(beginPass(fx.ctx(pass, { dir }))); return dir; };
+
+  it('BINANCE read: REGISTERED\'s m and seed, the panel coins, and REGISTERED.underpowered not read', () => {
+    const fx = fixture(), dir = opened(fx, 'read');
+    const b = beginShard(shardCtx(fx, 'read', dir));
+    expect(b.refuse).toBeNull();
+    const sh = b.shard!;
+    expect(fx.R.m).not.toBe(1);
+    expect([sh.coins, sh.m, sh.seed]).toEqual([COINS, fx.R.m, fx.R.seed]);
+    for (const k of EVERY_1H) expect(sh.notRead(k), k).toBe(fx.R.underpowered.includes(k));
+  });
+  it('a check venue\'s read: not read = every cell its own cells pass did not clear, never the fit venue\'s list', () => {
+    const fx = fixture({ venue: 'BYBIT' });
+    const cleared = [CELL, '1h|short|S1@0.5h'];
+    editJson(cellsFileOf(fx.run), (j) => { j.cells = EVERY_1H.map((cell) => ({ cell, underpowered: !cleared.includes(cell) })); });
+    const dir = opened(fx, 'read');
+    const sh = beginShard(shardCtx(fx, 'read', dir)).shard!;
+    expect(fx.R.underpowered).toContain('1h|short|S1@0.5h');
+    for (const k of EVERY_1H) expect(sh.notRead(k), k).toBe(!cleared.includes(k));
+    expect(sh.notRead('4h|long|S2@4h')).toBe(true);
+    expect([sh.m, sh.seed]).toEqual([fx.R.m, fx.R.seed]);
+  });
+  it('a cells.json edited after the parent\'s check → refused, naming inputs.cells', () => {
+    const fx = fixture({ venue: 'BYBIT' }), dir = opened(fx, 'read');
+    editJson(cellsFileOf(fx.run), (j) => { j.cells = j.cells.map((c: { cell: string }) => ({ cell: c.cell, underpowered: false })); });
+    expect(beginShard(shardCtx(fx, 'read', dir)).refuse).toMatch(/stamp differs on (.*, )?inputs\.cells\b/);
+  });
+  // Generated from PASS_INPUTS and BINDING: every input of every pass, changed after the parent's check.
+  for (const venue of ['BINANCE', 'BYBIT']) for (const pass of PASSES) for (const k of PASS_INPUTS[pass]) {
+    it(`${venue} · ${pass} shard ← ${k} changed after the parent's check → refused, naming it`, () => {
+      const fx = fixture({ venue }), dir = opened(fx, pass);
+      expect(beginShard(shardCtx(fx, pass, dir)).refuse).toBeNull();
+      if (BINDING[k](venue) === 'registration') {
+        const R = { ...fx.R, underpowered: fx.R.underpowered.slice(1) };
+        expect(beginShard(shardCtx(fx, pass, dir, { R })).refuse).toMatch(/stamp differs on (.*, )?registrationSha\b/);
+        return;
+      }
+      appendFileSync(k === 'skeleton' ? join(skeletonDir(fx.run), 'AAA.json') : INPUT_FILE[k](fx.ctx(pass)), ' ');
+      expect(beginShard(shardCtx(fx, pass, dir)).refuse).toMatch(new RegExp(`stamp differs on (.*, )?inputs\\.${k}\\b`));
+    });
+  }
+  it('HEAD moved, a tracked change, another --of, no manifest, or a setting argument → refused, naming it', () => {
+    const fx = fixture({ venue: 'BYBIT' }), dir = opened(fx, 'cells');
+    expect(beginShard(shardCtx(fx, 'cells', dir, { exec: gitAt('h2') })).refuse).toMatch(/stamp differs on head "h1" ≠ "h2"/);
+    expect(beginShard(shardCtx(fx, 'cells', dir, { exec: gitAt('h1', { dirty: true }) })).refuse).toMatch(/^the working tree has tracked changes/);
+    expect(beginShard(shardCtx(fx, 'cells', dir, { of: 2 })).refuse).toMatch(/differs on jobs 3 ≠ 2/);
+    expect(beginShard(shardCtx(fx, 'cells', join(fx.run, 'nowhere'))).refuse).toMatch(/no pass manifest/);
+    expect(beginShard(shardCtx(fx, 'cells', dir, { argv: ['--seed', 'S'] })).refuse).toMatch(/^--seed: a study setting/);
+  });
+  it('with no dir given, a shard finds its pass dir where its parent opened it (PASS_DIR)', () => {
+    const fx = fixture({ venue: 'BYBIT' });
+    for (const pass of PASSES) {
+      const s = settingsOf(pass, 'BYBIT', [], fx.R).settings!;
+      if (pass !== 'skeleton') must(beginPass(fx.ctx(pass, { dir: PASS_DIR[pass](fx.run, s) })));
+      expect(beginShard(shardCtx(fx, pass, undefined)).refuse, pass).toBeNull();
+    }
+    expect(PASS_DIR.skeleton(fx.run, settingsOf('skeleton', 'BYBIT', [], fx.R).settings!)).toBe(skeletonDir(fx.run));
+    expect(PASS_DIR.read(fx.run, settingsOf('read', 'BYBIT', [], fx.R).settings!)).toBe(join(fx.run, 'read'));
+  });
+  it('the parent maps a shard\'s refusal (non-zero exit) to INDETERMINATE, and writes no result', async () => {
+    const fx = fixture(), lines: string[] = [];
+    const code = await readPass({ R: fx.R, repo: '/repo', run: fx.run, jobs: fx.jobs, venue: fx.venue, panelFile: fx.panel, argv: [], shardArgs: [], out: join(fx.run, 'out.json') },
+      { exec: gitAt(fx.head), runShards: async (mode) => { throw new Error(`${mode} shard 1 exited 3`); }, log: (l) => lines.push(l) });
+    expect(code).toBe(3);
+    expect(lines[lines.length - 1]).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — read-shard: .*exited 3/);
+    expect(existsSync(join(fx.run, 'out.json'))).toBe(false);
+  });
 });
 
 describe('the CLI passes: once registered, operational arguments only, every input through beginPass', () => {

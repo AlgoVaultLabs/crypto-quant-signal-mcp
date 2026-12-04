@@ -18,6 +18,8 @@
 // ρ̂, and a stamped pass output against the stamp it recomputes. It refuses on a dirty tracked tree, then opens its
 // pass dir under {jobs, stamp} (bench-pass.ts `openPass`): shard outputs are reused only under the same manifest,
 // never wiped; a mismatch is INDETERMINATE. Every output a pass writes carries its stamp.
+// Every shard re-derives its pass dir's stamp from its own context before it reads anything (bench-pass.ts
+// `beginShard`); a shard that refuses exits non-zero and its parent reports INDETERMINATE (`runShardsChecked`).
 // Every mode sets the served flags by name first (bench-spec.ts `applyServedFlags`). Archives come from the cache
 // (bench-archive.ts `cacheRoot`); outputs go where --out says, never into the repository (the caller names a vault or
 // cache path). The served (coin, tf) set is the R0 probe's `pairs.txt` in the cache root (`coin|tf|n`, signals stamps).
@@ -30,13 +32,13 @@ import { scoreDecision } from './bench-score.js';
 import { applyServedFlags, dayGrid, gridOf, DAY_MS, MIN_MS, REGISTERED, RHO_WINDOW, T_DIAG_END_MS, VENUE } from './bench-spec.js';
 import {
   bracketsOfHold, cellEntriesOfCoin, coinCtx, decisionMinutes, isCall, loadCorpusCoin, readOfCoin, readSkeleton, runDir, runShards,
-  servedPairs, shardOf, skeletonDir, skeletonLines, skeletonOfCoin, skeletonSha, SIDES, writeJson, type CellEntries, type CoinSkeleton,
+  servedPairs, shardOf, skeletonLines, skeletonOfCoin, skeletonSha, SIDES, writeJson, type CellEntries, type CoinSkeleton,
 } from './bench-read.js';
 import { cellsPowerOf, entriesOf, iccOf } from './bench-power.js';
 import type { TradeSide } from '../expectancy.js';
 import { HOLDS_H } from '../../regime-diag/diag-spec.js';
 import { netE } from '../expectancy.js';
-import { beginPass, cellsFileOf, execGit, notReadOf, readPass, readPreflight, readShardCoins, settingsOf, shardsDone, type PassName, type Settings } from './bench-pass.js';
+import { beginPass, beginShard, cellsFileOf, execGit, PASS_DIR, readPass, readPreflight, readShardCoins, runShardsChecked, settingsOf, shardsDone, type PassName, type Shard } from './bench-pass.js';
 import { inputsAt, sigma1hAt, tfBars, type TfBars } from './bench-window.js';
 import { BRACKET_MENU } from '../brackets.js';
 import { aggregate } from '../../regime-diag/archive.js';
@@ -69,13 +71,13 @@ const rhoFileOf = (): string => path.join(cacheRoot(), 'run', 'rho.json');
 /** Every input a pass consumes, checked in one place, then its pass dir (bench-pass.ts `beginPass`). */
 const begin = (pass: PassName, dir: string, jobs: number, argv: readonly string[] = argvOf()) =>
   beginPass({ pass, venue: venueOf(), run: runOf(), jobs, repo: REPO, exec: execGit, argv, panelFile: panelFileOf(), pairsFile: pairsFile(), rhoFile: rhoFileOf(), R: REGISTERED, dir });
-/** A shard's settings: REGISTERED's, its arguments those its parent hands it. A refusal is a parent's bug: it throws. */
-const shardSettings = (pass: PassName): Settings => {
-  const st = settingsOf(pass, venueOf(), argvOf(), REGISTERED, true);
-  if (st.refuse !== null) throw new Error(`${pass} shard: ${st.refuse}`);
-  return st.settings!;
+/** A shard's start (bench-pass.ts `beginShard`): its pass dir's stamp re-derived from its own context. A refusal prints
+ *  its reason on stderr and exits non-zero; the parent maps that to INDETERMINATE (`runShardsChecked`). */
+const enterShard = (pass: PassName): Shard => {
+  const b = beginShard({ pass, venue: venueOf(), run: runOf(), of: Number(arg('--of')), repo: REPO, exec: execGit, argv: argvOf(), panelFile: panelFileOf(), pairsFile: pairsFile(), rhoFile: rhoFileOf(), R: REGISTERED });
+  if (b.refuse !== null) { console.error(`SHARD_REFUSED — ${pass} shard ${arg('--shard')}: ${b.refuse}`); throw new Error(`${pass} shard refused: ${b.refuse}`); }
+  return b.shard!;
 };
-const panelCoins = (): string[] => fs.readFileSync(panelFileOf(), 'utf8').split('\n').map((l) => l.split('|')[0].trim()).filter(Boolean);
 
 function throughput(): number {
   const coin = arg('--coin') ?? 'BTC', month = arg('--month') ?? '2024-03';
@@ -227,10 +229,14 @@ function agreement(): number {
 
 // ── CH2: the skeleton (calls per stratum; no outcome) ────────────────────────────────────────────────────────────
 async function skeleton(argv: readonly string[] = argvOf()): Promise<number> {
+  const ind = (why: string): number => { console.log(`EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — ${why}`); return 3; };
+  const st = settingsOf('skeleton', venueOf(), argv, REGISTERED);
+  if (st.refuse !== null) return ind(st.refuse);
   const run = runOf(), jobs = Number(arg('--jobs') ?? '10');
-  const bp = begin('skeleton', skeletonDir(run), jobs, argv);
-  if (bp.refuse !== null) { console.log(`EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — ${bp.refuse}`); return 3; }
-  await runShards('skeleton-shard', ['--run', run, ...venueArgs()], jobs);
+  const bp = begin('skeleton', PASS_DIR.skeleton(run, st.settings!), jobs, argv);
+  if (bp.refuse !== null) return ind(bp.refuse);
+  const sr = await runShardsChecked(runShards, 'skeleton-shard', ['--run', run, ...venueArgs()], jobs);
+  if (sr !== null) return ind(sr);
   const sks = bp.coins.map((c) => readSkeleton(run, c)).filter((x): x is CoinSkeleton => x !== null);
   const lines = skeletonLines(sks);
   const sha = skeletonSha(lines);
@@ -246,11 +252,11 @@ async function skeleton(argv: readonly string[] = argvOf()): Promise<number> {
   return 0;
 }
 function skeletonShard(): number {
-  shardSettings('skeleton');
+  const sh = enterShard('skeleton');
   const run = runOf(), i = Number(arg('--shard')), n = Number(arg('--of'));
   const pairs = servedPairs(pairsFile());
-  for (const coin of shardOf(panelCoins(), i, n)) {
-    const f = path.join(skeletonDir(run), `${coin}.json`);
+  for (const coin of shardOf(sh.coins, i, n)) {
+    const f = path.join(PASS_DIR.skeleton(run, sh.settings), `${coin}.json`);
     if (fs.existsSync(f)) continue;
     const cd = corpusCoin(coin);
     const sk: CoinSkeleton = cd === null ? { coin, t0Ms: 0, tfs: {} } : skeletonOfCoin(cd, pairs.get(coin) ?? []);
@@ -264,16 +270,14 @@ function skeletonShard(): number {
 // 2019-01-01T00:00Z, every hold ending by 2020-01-01T00:00Z, on the panel coins with a COIN+USDT spot pair then. Spot
 // has no funding: no funding term (fundingR = 0). No call is scored, no corpus outcome is read, and no hold ends after
 // T_DIAG_END. K random entries per (coin, UTC day, bracket, side), seeded; costs are the BINANCE taker row + slippage.
-const RHO_TAG = `spot-${new Date(RHO_WINDOW.fromMs).toISOString().slice(0, 10)}-${new Date(RHO_WINDOW.endMs).toISOString().slice(0, 10)}`;
-const rhoDirOf = (run: string, s: Settings): string => path.join(run, 'rho', RHO_TAG, `${s.seed}-${s.slippagePct}-${s.rhoK}`);
 function rhoShard(): number {
-  const s = shardSettings('rho');
+  const sh = enterShard('rho'), s = sh.settings;
   const run = runOf(), i = Number(arg('--shard')), n = Number(arg('--of')), hold = Number(arg('--hold'));
   const seed = s.seed, slip = s.slippagePct, K = s.rhoK;
   const brs = bracketsOfHold(hold);
   const out: Record<string, number[]> = {};
   const end = RHO_WINDOW.endMs;
-  for (const coin of shardOf(panelCoins(), i, n)) {
+  for (const coin of shardOf(sh.coins, i, n)) {
     const cd = loadSpotCoin(coin, RHO_WINDOW.fromMs, end);
     if (cd === null) continue;
     const g = cd.grid, t0 = g.span.t0Ms, px = pathIndex(g), h1 = brs.some((b) => b.sigma) ? aggregate(g, 60) : null;
@@ -298,7 +302,7 @@ function rhoShard(): number {
       }
     }
   }
-  writeJson(path.join(rhoDirOf(run, s), String(hold), `${i}.json`), out);
+  writeJson(path.join(PASS_DIR.rho(run, s), String(hold), `${i}.json`), out);
   return 0;
 }
 async function rhoPass(): Promise<number> {
@@ -308,12 +312,12 @@ async function rhoPass(): Promise<number> {
   const s = st.settings!, run = runOf(), jobs = Number(arg('--jobs') ?? '10'), out = arg('--out');
   const seed = s.seed, slip = s.slippagePct, K = s.rhoK, B = s.B;
   if (!out) return ind('--out FILE is required');
-  const bp = begin('rho', rhoDirOf(run, s), jobs);
+  const bp = begin('rho', PASS_DIR.rho(run, s), jobs);
   if (bp.refuse !== null) return ind(bp.refuse);
   const per = new Map<string, Map<number, number[]>>();
   for (const hold of HOLDS_H) {
-    const dir = path.join(rhoDirOf(run, s), String(hold));
-    if (!shardsDone(dir, jobs, (i) => `${i}.json`)) await runShards('rho-shard', ['--run', run, '--hold', String(hold), ...venueArgs()], jobs);
+    const dir = path.join(PASS_DIR.rho(run, s), String(hold));
+    if (!shardsDone(dir, jobs, (i) => `${i}.json`)) { const sr = await runShardsChecked(runShards, 'rho-shard', ['--run', run, '--hold', String(hold), ...venueArgs()], jobs); if (sr !== null) return ind(sr); }
     for (let i = 0; i < jobs; i++) {
       for (const [key, a] of Object.entries(JSON.parse(fs.readFileSync(path.join(dir, `${i}.json`), 'utf8')) as Record<string, number[]>)) {
         const byDay = per.get(key) ?? new Map<number, number[]>();
@@ -337,18 +341,18 @@ async function rhoPass(): Promise<number> {
 
 // ── CH2: cells (eligible entries, strata, stops, the both bound), m and power (no outcome) ───────────────────────
 function cellsShard(): number {
-  const slip = shardSettings('cells').slippagePct;
+  const sh = enterShard('cells'), slip = sh.settings.slippagePct;
   const run = runOf(), i = Number(arg('--shard')), n = Number(arg('--of')), hold = Number(arg('--hold'));
   const brs = bracketsOfHold(hold);
   const out: CellEntries[] = [];
-  for (const coin of shardOf(panelCoins(), i, n)) {
+  for (const coin of shardOf(sh.coins, i, n)) {
     const sk = readSkeleton(run, coin);
     if (sk === null || Object.keys(sk.tfs).length === 0) continue;
     const cd = corpusCoin(coin)!;
     const c = coinCtx(cd, sk, brs.some((b) => b.sigma));
     for (const tf of Object.keys(sk.tfs)) out.push(...cellEntriesOfCoin(c, tf, brs, slip));
   }
-  writeJson(path.join(run, 'cells', `slip-${slip}`, String(hold), `${i}.json`), out);
+  writeJson(path.join(PASS_DIR.cells(run, sh.settings), String(hold), `${i}.json`), out);
   return 0;
 }
 async function cells(): Promise<number> {
@@ -356,15 +360,15 @@ async function cells(): Promise<number> {
   const st = settingsOf('cells', venueOf(), argvOf(), REGISTERED);
   if (st.refuse !== null) return ind(st.refuse);
   const s = st.settings!, run = runOf(), jobs = Number(arg('--jobs') ?? '10'), slip = s.slippagePct;
-  const bp = begin('cells', path.join(run, 'cells', `slip-${slip}`), jobs);
+  const bp = begin('cells', PASS_DIR.cells(run, s), jobs);
   if (bp.refuse !== null) return ind(bp.refuse);
   // The registered ρ̂ (beginPass checked its window, source and sha): each cell takes its side|bracket upper bound.
   const rhoMap = (JSON.parse(fs.readFileSync(rhoFileOf(), 'utf8')) as { rho: Record<string, { upper: number }> }).rho;
   type Merged = { tf: string; side: TradeSide; bracket: string; venue: string; strata: Array<readonly [number, string, number]>; cSum: number; stopSum: number; drops: Partial<Record<string, number>>; spans: number };
   const merged = new Map<string, Merged>();
   for (const hold of HOLDS_H) {
-    const dir = path.join(run, 'cells', `slip-${slip}`, String(hold));
-    if (!shardsDone(dir, jobs, (i) => `${i}.json`)) await runShards('cells-shard', ['--run', run, '--hold', String(hold), ...venueArgs()], jobs);
+    const dir = path.join(PASS_DIR.cells(run, s), String(hold));
+    if (!shardsDone(dir, jobs, (i) => `${i}.json`)) { const sr = await runShardsChecked(runShards, 'cells-shard', ['--run', run, '--hold', String(hold), ...venueArgs()], jobs); if (sr !== null) return ind(sr); }
     for (let i = 0; i < jobs; i++) {
       for (const ce of JSON.parse(fs.readFileSync(path.join(dir, `${i}.json`), 'utf8')) as CellEntries[]) {
         const k = `${ce.sk.tf}|${ce.sk.side}|${ce.sk.bracket}`;
@@ -392,14 +396,15 @@ async function cells(): Promise<number> {
 
 // ── CH3: the read ────────────────────────────────────────────────────────────────────────────────────────────────
 function readShard(): number {
-  const s = shardSettings('read'), R = REGISTERED!;
+  // Its coins, m, seed and not-read cells come from beginShard: re-derived and checked against the read's stamp.
+  const sh = enterShard('read');
   const run = runOf(), i = Number(arg('--shard')), n = Number(arg('--of')), hold = Number(arg('--hold'));
-  const brs = bracketsOfHold(hold), notRead = notReadOf(R, venueOf(), cellsFileOf(run));
-  const dir = path.join(run, 'read', String(hold));
+  const brs = bracketsOfHold(hold);
+  const dir = path.join(PASS_DIR.read(run, sh.settings), String(hold));
   fs.mkdirSync(dir, { recursive: true });
   // A shard starts clean (its own files only) and appends coin by coin, so it holds one coin's records at a time.
   for (const f of fs.readdirSync(dir)) if (f.endsWith(`.${i}.bin`) || f === `drops.${i}.json`) fs.rmSync(path.join(dir, f));
-  const drops = readShardCoins({ coins: panelCoins(), shard: i, of: n, brackets: brs, notRead, m: s.m, seed: s.seed }, {
+  const drops = readShardCoins({ ...sh, shard: i, of: n, brackets: brs }, {
     skeletonOf: (coin) => readSkeleton(run, coin),
     ctxOf: (coin, sk) => coinCtx(corpusCoin(coin)!, sk, brs.some((b) => b.sigma)),
     readOfCoin,

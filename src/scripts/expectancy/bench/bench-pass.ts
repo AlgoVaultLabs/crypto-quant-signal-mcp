@@ -14,6 +14,10 @@
 //      REGISTERED sha (`BINDING`): nothing is re-stamped after the fact.
 //   3. A CLEAN TREE FOR EVERY PASS — `beginPass` refuses on a tracked change, so a stamp's head names the code that ran.
 //   4. THE SKIP, TESTABLE — `readShardCoins` is the read shard's loop with `readOfCoin` injected.
+//   Review-1 (ruling 2026-12-04T23:13:08): a shard is a consumer too — a fresh process that loads the code and re-reads
+//   its inputs when it spawns, hours after its parent's check. `beginShard` re-derives, from the shard's own context,
+//   the stamp of its pass dir (HEAD, registration, every input's sha256) on a clean tree and refuses on any difference;
+//   the parent maps a shard's refusal to INDETERMINATE (`runShardsChecked`).
 // Every pass dir carries ONE manifest {jobs, stamp}, written by `openPass` only once every input passed; a shard output
 // is reused only under the same manifest; a different one, or a non-empty dir with none, is refused INDETERMINATE and
 // left exactly as it is (never wiped). Raw archive caches keep their own checks (CHECKSUM at fetch; path-keyed reads).
@@ -70,6 +74,7 @@ export const INPUT_FILE: Readonly<Record<InputName, (c: { run: string; panelFile
 /** The skeleton a pass consumed, as one hash: each panel coin's per-coin file, by its bytes, in panel order. */
 export const skeletonFilesSha = (run: string, coins: readonly string[]): string =>
   sha256Hex(coins.map((c) => `${c}\t${sha256Hex(fs.readFileSync(path.join(skeletonDir(run), `${c}.json`)))}\n`).join(''));
+const coinsOf = (panel: Buffer): string[] => panel.toString('utf8').split('\n').map((l) => l.split('|')[0].trim()).filter(Boolean);
 
 // ── 1. one source for settings ────────────────────────────────────────────────────────────────────────────────────
 /** Every study setting a pass takes, all from REGISTERED. */
@@ -121,6 +126,16 @@ export function settingsOf(pass: PassName, venue: string, argv: readonly string[
   if (typeof slippagePct !== 'number' || !Number.isFinite(slippagePct)) return no(`no registered slippage for ${sv}`);
   return { settings: { m: R.m, seed: R.seed, B: R.B, slippagePct, deltaR: R.deltaR, minNEff: R.minNEff, minDays: R.minDays, rhoK: R.rhoK, windows: R.windows }, refuse: null };
 }
+
+/** The ρ̂ pass's window tag (the spot window, bench-spec RHO_WINDOW). */
+const RHO_TAG = `spot-${new Date(RHO_WINDOW.fromMs).toISOString().slice(0, 10)}-${new Date(RHO_WINDOW.endMs).toISOString().slice(0, 10)}`;
+/** Where each pass keeps its dir in a run: the parent opens it there, and its shards find it there. */
+export const PASS_DIR: Readonly<Record<PassName, (run: string, s: Settings) => string>> = Object.freeze({
+  skeleton: (run: string) => skeletonDir(run),
+  rho: (run: string, s: Settings) => path.join(run, 'rho', RHO_TAG, `${s.seed}-${s.slippagePct}-${s.rhoK}`),
+  cells: (run: string, s: Settings) => path.join(run, 'cells', `slip-${s.slippagePct}`),
+  read: (run: string) => path.join(run, 'read'),
+});
 
 // ── 2. one stamp ──────────────────────────────────────────────────────────────────────────────────────────────────
 /** What decided an artifact: the pass, its venue, the code, the registration (every setting), and every input. */
@@ -268,7 +283,7 @@ export function beginPass(c: PassCtx): Begun {
   const panel = pinnedFile('panel', c.panelFile, c.venue, R);
   if (panel.refuse !== null) return no(panel.refuse);
   inputs.panel = panel.sha;
-  const coins = panel.buf.toString('utf8').split('\n').map((l) => l.split('|')[0].trim()).filter(Boolean);
+  const coins = coinsOf(panel.buf);
   if (coins.length === 0) return no(`panel ${c.panelFile}: no coin`);
   const out: Begun = { refuse: null, coins, settings: st.settings! };
   if (need.has('pairs')) {
@@ -325,12 +340,69 @@ export function beginPass(c: PassCtx): Begun {
   out.stamp = stamp;
   return out;
 }
-/** The cells a read shard skips: BINANCE's registered UNDERPOWERED list; on a check venue every cell its cells pass did
- *  not clear (`underpowered: false`), listed or not. The read's parent has already checked that input (beginPass). */
-export function notReadOf(R: Registered, venue: string, cellsFile: string | undefined): (cell: string) => boolean {
-  if (venue === VENUE) { const u = new Set(R.underpowered); return (k) => u.has(k); }
-  const listed = new Map(((JSON.parse(fs.readFileSync(cellsFile ?? '', 'utf8')) as { cells?: Array<{ cell: string; underpowered?: boolean }> }).cells ?? []).map((x) => [x.cell, x.underpowered] as const));
+/** The cells a read skips: BINANCE's registered UNDERPOWERED list; on a check venue every cell its cells pass did not
+ *  clear (`underpowered: false`), listed or not — from its cells file, or the bytes of it a shard has hashed. */
+export function notReadOf(R: Registered, venue: string, cells: string | Buffer | undefined): (cell: string) => boolean {
+  if (BINDING.cells(venue) === 'registration') { const u = new Set(R.underpowered); return (k) => u.has(k); }
+  const buf = Buffer.isBuffer(cells) ? cells : fs.readFileSync(cells ?? '');
+  const listed = new Map(((JSON.parse(buf.toString('utf8')) as { cells?: Array<{ cell: string; underpowered?: boolean }> }).cells ?? []).map((x) => [x.cell, x.underpowered] as const));
   return (k) => listed.get(k) !== false;
+}
+
+// ── review-1: a shard inside the contract ─────────────────────────────────────────────────────────────────────────
+export interface ShardCtx {
+  pass: PassName; venue: string; run: string;
+  /** The shard count its parent ran (`--of`): the pass manifest's jobs. */
+  of: number;
+  repo: string; exec: Exec;
+  /** The shard's own arguments: operational and shard arguments only. */
+  argv: readonly string[];
+  panelFile: string; pairsFile: string; rhoFile?: string;
+  R: Registered | null;
+  /** The pass dir; absent → where its parent opens it (`PASS_DIR`). */
+  dir?: string;
+}
+/** What a shard reads with: the panel coins, REGISTERED's settings, and (a read shard) the cells it must not read. */
+export interface Shard { coins: string[]; settings: Settings; m: number; seed: string; notRead: (cell: string) => boolean }
+/**
+ * A shard's start: its settings (REGISTERED only), HEAD, a clean tracked tree, then the stamp of its pass dir re-derived
+ * from the shard's own context — every `PASS_INPUTS` input hashed from the bytes the shard reads — and compared with the
+ * manifest its parent wrote, field by field, with `jobs` against `--of`. A read shard's not-read cells come from the
+ * very bytes it hashed. Any difference refuses, naming the field.
+ */
+export function beginShard(c: ShardCtx): { refuse: string | null; shard?: Shard } {
+  const no = (refuse: string): { refuse: string } => ({ refuse });
+  const st = settingsOf(c.pass, c.venue, c.argv, c.R, true);
+  if (st.refuse !== null) return no(st.refuse);
+  const R = c.R as Registered, s = st.settings!;
+  let head: string;
+  try { head = headOf(c.repo, c.exec); } catch { return no('git rev-parse HEAD failed'); }
+  const t = treeRefusal(c.repo, c.exec);
+  if (t !== null) return no(t);
+  const dir = c.dir ?? PASS_DIR[c.pass](c.run, s), f = path.join(dir, MANIFEST);
+  if (!fs.existsSync(f)) return no(`${dir}: no pass manifest — a shard runs only in a pass dir its parent opened`);
+  const have = JSON.parse(fs.readFileSync(f, 'utf8')) as { jobs?: unknown; stamp?: unknown };
+  if (have.jobs !== c.of) return no(`${f}: pass manifest differs on jobs ${JSON.stringify(have.jobs)} ≠ ${c.of} (--of)`);
+  const inputs: Record<string, string> = {};
+  let coins: string[] = [], notRead: (cell: string) => boolean = () => false;
+  for (const k of PASS_INPUTS[c.pass]) {
+    try {
+      if (k === 'panel') { const buf = fs.readFileSync(c.panelFile); coins = coinsOf(buf); inputs.panel = sha256Hex(buf); }
+      else if (k === 'skeleton') inputs.skeleton = skeletonFilesSha(c.run, coins);
+      else if (k === 'cells') {
+        const buf = BINDING.cells(c.venue) === 'registration' ? null : fs.readFileSync(cellsFileOf(c.run));
+        inputs.cells = buf === null ? sha256Hex(canonicalJson(R.underpowered)) : sha256Hex(buf);
+        notRead = notReadOf(R, c.venue, buf ?? undefined);
+      } else inputs[k] = sha256Hex(fs.readFileSync(INPUT_FILE[k](c)));
+    } catch (e) { return no(`${k}: unreadable in the shard's context (${e instanceof Error ? e.message : String(e)})`); }
+  }
+  const d = stampDiff(have.stamp, stampOf(c.pass, { venue: c.venue, head, R }, inputs));
+  if (d.length > 0) return no(`${f}: stamp differs on ${d.join(', ')} — the shard's own context is not the one its parent checked`);
+  return { refuse: null, shard: { coins, settings: s, m: s.m, seed: s.seed, notRead } };
+}
+/** Runs a pass's shards; a shard that refuses or fails (non-zero exit) is the parent's refusal, never a throw. */
+export async function runShardsChecked(run: ReadDeps['runShards'], mode: string, args: readonly string[], jobs: number): Promise<string | null> {
+  try { await run(mode, args, jobs); return null; } catch (e) { return `${mode}: ${e instanceof Error ? e.message : String(e)} — a shard refused or failed (its reason is on stderr)`; }
 }
 
 // ── 4. the read shard's loop ──────────────────────────────────────────────────────────────────────────────────────
@@ -388,7 +460,7 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
   // Every input through one check: the registered panel, the per-coin skeleton (its sha recomputed, never a cached
   // figure; its stamp), the cells not read (registered on BINANCE; a check venue's own cells pass, by its stamp), then
   // the pass manifest.
-  const b = beginPass({ pass: 'read', venue, run, jobs, repo: o.repo, exec: d.exec, argv: o.argv, panelFile: o.panelFile, pairsFile: '', R, dir: path.join(run, 'read') });
+  const b = beginPass({ pass: 'read', venue, run, jobs, repo: o.repo, exec: d.exec, argv: o.argv, panelFile: o.panelFile, pairsFile: '', R, dir: PASS_DIR.read(run, st.settings!) });
   if (b.refuse !== null) return ind(b.refuse);
   const s = b.settings!, coins = b.coins, sks = b.sks!, skSha = b.skeletonSha!, under = b.under!, stamp = b.stamp!;
   const tfs = [...new Set(sks.flatMap((x) => Object.keys(x.tfs)))].sort();
@@ -398,8 +470,11 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
   const rows: Array<Record<string, unknown>> = [];
   const seedU32 = parseInt(crypto.createHash('sha256').update(`${s.seed}|boot`).digest('hex').slice(0, 8), 16);
   for (const hold of HOLDS_H) {
-    const dir = path.join(run, 'read', String(hold));
-    if (!shardsDone(dir, jobs, (i) => `drops.${i}.json`)) await d.runShards('read-shard', ['--run', run, '--hold', String(hold), ...o.shardArgs], jobs);
+    const dir = path.join(PASS_DIR.read(run, s), String(hold));
+    if (!shardsDone(dir, jobs, (i) => `drops.${i}.json`)) {
+      const r = await runShardsChecked(d.runShards, 'read-shard', ['--run', run, '--hold', String(hold), ...o.shardArgs], jobs);
+      if (r !== null) return ind(r);
+    }
     if (!shardsDone(dir, jobs, (i) => `drops.${i}.json`)) return ind(`${dir}: a read shard wrote no completion file`);
     const drops = Array.from({ length: jobs }, (_, i) => JSON.parse(fs.readFileSync(path.join(dir, `drops.${i}.json`), 'utf8')) as Record<string, Record<string, number>>);
     for (const tf of tfs) for (const br of bracketsOfHold(hold)) for (const side of SIDES) {
