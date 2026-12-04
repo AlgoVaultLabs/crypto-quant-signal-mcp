@@ -483,6 +483,59 @@ describe('CH2 the registration and bench-spec REGISTERED carry the same numbers'
     for (const v of ['BINANCE', 'BYBIT', 'OKX', 'BITGET']) expect(R!.slippagePct[v]).toBe(0.05);
     expect(md).toContain('**0.05 % of notional over the round trip** on every venue');
   });
+  it('§5 and §8.1 name the ρ̂ window: Binance spot 1 m, 2019-01-01 → 2020-01-01, fundingR = 0', () => {
+    const from = new Date(RHO_WINDOW.fromMs).toISOString().slice(0, 16), to = new Date(RHO_WINDOW.endMs).toISOString().slice(0, 16);
+    const rho = /^- \*\*ρ\.\*\*.*$/m.exec(md)?.[0] ?? '';
+    const dev1 = /^## 8\. Deviations[^\n]*\n+(1\. [^\n]*)$/m.exec(md)?.[1] ?? '';
+    for (const body of [rho, dev1]) {
+      expect(body).toContain('spot');
+      expect(body).toContain(`${from}Z`);
+      expect(body).toContain(`${to}Z`);
+    }
+    expect(rho).toContain('fundingR = 0');
+  });
+});
+
+import { RHO_WINDOW, T_DIAG_END_MS } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { loadSpotCoin, spotSymbolOf, urlOf, localPath } from '../../src/scripts/expectancy/bench/bench-archive.js';
+import { zipSingle } from '../fixtures/regime-diag/synth-study.js';
+
+describe('CH2 ρ̂ source — Binance spot 1 m before the corpus (lead ruling 2026-12-04T20:23)', () => {
+  it('the window is 2019-01-01T00:00Z → 2020-01-01T00:00Z: every hold ends before the corpus and before T_DIAG_END', () => {
+    expect(RHO_WINDOW.fromMs).toBe(Date.UTC(2019, 0, 1));
+    expect(RHO_WINDOW.endMs).toBe(Date.UTC(2020, 0, 1));
+    expect(RHO_WINDOW.endMs).toBeLessThanOrEqual(T_DIAG_END_MS);
+  });
+  it('the spot symbol is COIN+USDT (no futures alias) and its archive is spot/monthly/klines/<SYM>/1m', () => {
+    expect(spotSymbolOf('BTC')).toBe('BTCUSDT');
+    expect(spotSymbolOf('PEPE')).toBe('PEPEUSDT');
+    expect(urlOf('spot-klines-1m', 'ADAUSDT', '2019-01')).toBe('https://data.binance.vision/data/spot/monthly/klines/ADAUSDT/1m/ADAUSDT-1m-2019-01.zip');
+  });
+  it('loads the window\'s spot months only: grid from the first month in the window, no funding, no OI, rows at or after end rejected', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bench-spot-'));
+    try {
+      const put = (period: string, rows: number[]): void => {
+        const f = localPath(root, 'spot-klines-1m', 'BTCUSDT', period);
+        mkdirSync(dirname(f), { recursive: true });
+        const csv = rows.map((t) => `${t},100,101,99,100,5,${t + MIN - 1},500,10,2,200,0`).join('\n');
+        writeFileSync(f, zipSingle(`BTCUSDT-1m-${period}.csv`, Buffer.from(csv)));
+      };
+      const feb = Date.UTC(2019, 1, 1), mar = Date.UTC(2019, 2, 1);
+      put('2018-12', [Date.UTC(2018, 11, 31, 23, 59)]);
+      put('2019-02', [feb, feb + MIN, feb + 2 * MIN]);
+      put('2019-03', [mar]);
+      const cd = loadSpotCoin('BTC', RHO_WINDOW.fromMs, mar, root)!;
+      expect(cd.venue).toBe('BINANCE_SPOT');
+      expect(cd.sym).toBe('BTCUSDT');
+      expect(cd.grid.span.t0Ms).toBe(feb);
+      expect(cd.grid.span.n).toBe((mar - feb) / MIN);
+      expect([cd.grid.first, cd.grid.last]).toEqual([0, 2]);
+      expect([cd.funding.ms.length, cd.oi.ms.length]).toEqual([0, 0]);
+      expect(cd.files).toEqual({ klines: 1, funding: 0, metrics: 0 });
+      expect(loadSpotCoin('BTC', RHO_WINDOW.fromMs, mar, root)!.grid.C[1]).toBe(100);
+      expect(loadSpotCoin('ETH', RHO_WINDOW.fromMs, mar, root)).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 import { spansBoth } from '../../src/scripts/expectancy/bench/bench-sim.js';

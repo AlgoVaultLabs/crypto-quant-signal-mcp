@@ -39,10 +39,11 @@ At each decision time of the served Binance grid (§3), the served scorer (`comp
 | D2 | host crontab cadence and minute offset per seed lane; the recorded rows' per-coin processing lag | cardinality | vault evidence (R0) |
 | D3 | the realized skeleton: decisions, refusals and calls per (timeframe, UTC day, coin, side) on the replay | cardinality | §3 (hash), vault evidence (counts) |
 | D4 | eligible entries, stops and cost c per stratum, and per bracket the count of entries whose path holds a 1m bar spanning stop + target — over the whole hold, then between the first touches of the nearer and the farther distance (§5); the same for both sides, no direction | cardinality · coverage ratio | vault evidence (CH2) |
-| D5 | the within-UTC-day correlation of random-entry net R, measured AFTER the corpus window (§5) | seen — not a test input (it sizes power only) | vault evidence (CH2) |
+| D5 | the within-UTC-day correlation of random-entry net R on Binance spot 1m, entries 2019-01-01T00:00Z → holds ending by 2020-01-01T00:00Z, BEFORE the corpus window (§5) | seen — not a test input (it sizes power only) | vault evidence (CH2) |
 | D6 | the replay's agreement with recorded live Binance rows of 2026-11 on (verdict, confidence), and its attribution by stage | seen — not a test input (scorer parity, outside the corpus window) | vault evidence (CH1, AC1.4) |
 | D7 | REST-vs-archive input parity on 24 samples of 2026-11 | seen — not a test input | `tests/fixtures/expectancy-bench/rest-parity.json` |
 | D8 | CH1's first throughput run timed `simulateEntry` on BTC 2024-03 call entries: outcomes computed inside the timing loop and discarded, none printed, stored or read | not seen | vault evidence (CH1 throughput) |
+| D9 | a first ρ̂ on random entries 2026-09-27 → 2026-12-01, after T_DIAG_END: random-entry outcomes, within-day correlation only; no served call, no signal row | seen — not used (set aside) | vault evidence (CH2) |
 
 **Earlier studies that read these bars, or the get_trade_call scorer on them**, by registration path:
 
@@ -122,12 +123,12 @@ No measured slippage figure exists for the replay. The registration assumes **0.
 
 | check | evaluation point | support / cardinality fact (probed live) | verdict |
 |---|---|---|---|
-| LB(E) > 0 per cell | each read cell's call trades, one-sided α = `ALPHA` (0.025), resampling UTC days of entry (B = 2000) | 884 of 1,210 cells have a powerAt multiple ≤ 1 and are read; of those, 0 have fewer scored UTC days than minDays and 28 are 1d (`bench-run.ts cells`) | `inside` for the read cells; `floor` for the under-clustered; the rest UNDERPOWERED (§5) |
+| LB(E) > 0 per cell | each read cell's call trades, one-sided α = `ALPHA` (0.025), resampling UTC days of entry (B = 2000) | 771 of 1,210 cells have a powerAt multiple ≤ 1 and are read; of those, 0 have fewer scored UTC days than minDays and 26 are 1d (`bench-run.ts cells`) | `inside` for the read cells; `floor` for the under-clustered; the rest UNDERPOWERED (§5) |
 | LB(ΔE) > 0 per cell | the cell against its stratum-weighted null | every stratum with a call entry carries m · n_cell random entries by construction; expected strata with no scored random trade at m = 9: < 0.01 (`bench-run.ts cells`, the both-barrier bound) | `inside` |
 | ΔE on 1d | 1d cells | the 1d grid holds one decision per UTC day (`bench-spec.ts dayGrid`), so every random entry is the call's own entry and ΔE ≡ 0 | `outside → replaced by` NOT_IDENTIFIABLE → INDETERMINATE, E reported alone |
 | day floor (minDays) | each cell's scored UTC days | `CLUSTER_EDGE_CONTRACT.minClusters`, imported; cells below it in the skeleton are read INDETERMINATE, under-clustered | `floor` |
 | trade floor (minNEff) | each read cell's n_eff at the read | n_eff needs the cell's own day correlation, known only at the read; a cell below the floor reads INDETERMINATE | `floor` |
-| powerAt at δ = 0.10R | each cell, ρ at its upper bound | 326 cells have multiple > 1 (§5) | `outside → replaced by` UNDERPOWERED, not read |
+| powerAt at δ = 0.10R | each cell, ρ at its upper bound | 439 cells have multiple > 1 (§5) | `outside → replaced by` UNDERPOWERED, not read |
 | 1m timeframe | the one served 1m pair | the 1m grid is every minute (no seed lane exists for 1m) | `inside`, the grid declared in §3 |
 | σ brackets (`*@*` with a σ stop) | each call's σ_1h at t | an entry with no σ_1h is dropped as `no_sigma` and counted | `inside`, drops by name |
 | check venue BYBIT | the frozen settings on its own panel | REST klines, funding and open interest reach the corpus window (R0); OI before its first served month takes the missing value 0 | `inside`, its own powerAt |
@@ -155,7 +156,7 @@ Not declared. This study measures the served call's E per cell as the arc's base
 - **B** = 2000 day resamples; **α** = `ALPHA` in `src/scripts/regime-diag/diag-spec.ts`, imported (0.025, one-sided).
 - **δ** = 0.10R: the smallest edge worth serving. A design choice, not a measurement.
 - **The instrument.** Per cell, the null is simulated on the realized skeleton (its strata and their n_cell) through `versusBaseline`'s own bootstrap: each simulated trade's net R is sd · (√ρ · day effect + √(1 − ρ) · own noise) around its cost, with sd at the break-even target rate p* = (1 + c̄) ÷ (1 + k) and an independent day effect per arm (conservative: a shared market day would narrow ΔE). SE = (UB − LB) ÷ (2 · z(1 − α)) of ΔE; the powerAt multiple = 2.80 · SE ÷ δ. How SE scales with the day count and the within-day correlation comes from the realized skeleton through the simulation, never from a closed-form design effect. Code: `bench-power.ts powerOf`, seeded `AOE-EXPECTANCY-BENCH-W1`.
-- **ρ.** The upper 97.5 % bound of the within-UTC-day intraclass correlation of random-entry net R, per (side, bracket), one-way ANOVA estimator with a seeded day bootstrap (`bench-power.ts iccOf`), measured on random entries outside the corpus: entries from 2026-09-27T00:00Z, holds ending by 2026-12-01T00:00Z, 4 per (panel coin, UTC day, bracket, side), slippage 0.05 %, seed `AOE-EXPECTANCY-BENCH-W1` (`bench-run.ts rho`). Deviation, named: the spec asked for a pre-2020 window; the archive serves 1m bars from 2019-12-31 only, one day, so the window after the corpus replaces it. It reads no call and no corpus outcome.
+- **ρ.** The upper 97.5 % bound of the within-UTC-day intraclass correlation of random-entry net R, per (side, bracket), one-way ANOVA estimator with a seeded day bootstrap (`bench-power.ts iccOf`), measured before the corpus on the Binance spot 1m archive (`data.binance.vision spot/monthly/klines/<COIN>USDT/1m`): entries from 2019-01-01T00:00Z, holds ending by 2020-01-01T00:00Z (`bench-spec.ts RHO_WINDOW`), on the panel coins with a COIN+USDT spot pair then, 4 per (coin, UTC day, bracket, side), slippage 0.05 %, the BINANCE taker fee row, seed `AOE-EXPECTANCY-BENCH-W1` (`bench-run.ts rho`). Spot has no funding: fundingR = 0 there. Deviation, named (§8.1): the USDⓈ-M archive serves 1m bars from 2019-12-31 only. It reads no call and no corpus outcome.
 - **m** = 9: the smallest whole multiple at which the expected count of strata with call entries and no scored random entry, summed over every cell, is < 0.01: Σ q_b^(m · n_cell(s)) over each cell's strata, with q_b the probability that an entry on bracket b touches both barriers (`bench-power.ts mOf`). The archive serves no month before 2020-01-01, so q_b is an upper bound, a volatility property with no direction, counted on the call entries' paths (`bench-sim.ts spansBoth`): with d₁ = min(stop, target) and d₂ = max(stop, target), whether a 1m bar spans stop + target between the first bar that reaches a distance d₁ from the entry, either way, and the first that reaches d₂. Every side's first passage falls in that window, so the bound holds for long and short alike (a property test pins it on synthetic paths). The rate table and its probe are in the vault evidence (`bench-run.ts cells`).
 - **Underpowered.** A cell with multiple > 1 is not read and is listed UNDERPOWERED for the lead (§6). An identifiable cell below minDays is read INDETERMINATE, under-clustered. The list, by name:
 
@@ -163,23 +164,27 @@ Not declared. This study measures the served call's E per cell as the arc's base
 
 | timeframe | side | brackets |
 |---|---|---|
-| 1m | short | S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@4h, S7@8h, S7@24h, S7@72h, S8@8h, S8@24h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
-| 5m | short | S3@24h, S3@72h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, X1@8h, X1@24h, X2@4h, X2@8h, X2@24h, X2@72h |
-| 15m | long | X2@24h |
-| 15m | short | X2@24h, X2@72h |
-| 30m | long | X2@24h, X2@72h |
-| 30m | short | S4@24h, S5@24h, S5@72h, X2@8h, X2@24h, X2@72h |
-| 1h | long | S5@24h, X2@24h, X2@72h |
-| 1h | short | S4@24h, S4@72h, S5@24h, S5@72h, X1@24h, X2@8h, X2@24h, X2@72h |
-| 2h | long | S3@8h, S4@24h, S4@72h, S5@24h, X2@24h, X2@72h |
-| 2h | short | S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
-| 4h | long | S3@72h, S5@72h, X2@24h, X2@72h |
-| 4h | short | S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@4h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
-| 8h | long | S4@24h, S4@72h, S5@24h, X1@24h, X2@8h, X2@24h, X2@72h |
-| 8h | short | S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
-| 12h | long | S3@24h, S3@72h, S4@24h, S4@72h, S5@24h, S5@72h, X1@8h, X1@24h, X2@8h, X2@24h, X2@72h |
-| 12h | short | S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@24h, S7@0.5h, S7@4h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
-| 1d | long | S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 1m | long | X2@72h |
+| 1m | short | S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@4h, S7@8h, S7@24h, S7@72h, S8@8h, S8@24h, S9@8h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 3m | long | S4@72h, S5@24h, S5@72h, X2@24h, X2@72h |
+| 3m | short | S4@72h, S5@24h, S5@72h, X2@24h, X2@72h |
+| 5m | long | S4@72h, S5@24h, S5@72h, X2@24h, X2@72h |
+| 5m | short | S2@24h, S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@8h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 15m | long | S4@24h, S4@72h, S5@24h, S5@72h, X2@8h, X2@24h, X2@72h |
+| 15m | short | S3@24h, S3@72h, S4@24h, S4@72h, S5@24h, S5@72h, X2@24h, X2@72h |
+| 30m | long | S4@24h, S4@72h, S5@24h, S5@72h, X2@8h, X2@24h, X2@72h |
+| 30m | short | S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@24h, S5@72h, S7@72h, X1@24h, X1@72h, X2@8h, X2@24h, X2@72h |
+| 1h | long | S3@24h, S4@8h, S4@24h, S4@72h, S5@24h, S5@72h, S7@72h, X1@72h, X2@8h, X2@24h, X2@72h |
+| 1h | short | S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@72h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 2h | long | S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 2h | short | S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@4h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 4h | long | S3@8h, S3@24h, S3@72h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@24h, X1@72h, X2@8h, X2@24h, X2@72h |
+| 4h | short | S1@8h, S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@4h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 8h | long | S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@8h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 8h | short | S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 12h | long | S2@24h, S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@4h, X1@8h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 12h | short | S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@24h, S7@4h, S7@8h, S7@24h, S7@72h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
+| 1d | long | S1@24h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
 | 1d | short | S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@0.5h, S7@4h, S7@8h, S7@24h, S7@72h, S8@4h, S8@8h, S9@8h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h |
 
 ## 6. Decision rule (PROCEDURE §6)
@@ -198,7 +203,7 @@ Any change to a registered number after the read (m, a floor, δ, the slippage, 
 
 ## 8. Deviations (PROCEDURE §8)
 
-1. ρ is measured after the corpus window, not before it (§5): the archive has no pre-2020 window.
+1. ρ is measured on the Binance spot 1m archive, entries from 2019-01-01T00:00Z, holds ending by 2020-01-01T00:00Z, before the corpus (§5), not on the USDⓈ-M archive, which serves 1m bars from 2019-12-31 only. Spot has no funding: fundingR = 0 there.
 2. The both-barrier rate is an upper bound on the call entries' paths, for the same reason (§5). Read over the whole hold, the bound nears 1 for a tight bracket on a long hold and no m ≤ 64 meets the criterion (measured, vault evidence), so it is read over the window between the first touches of the nearer and the farther distance (§5): still a bound for both sides, still directionless.
 3. The 1m timeframe's grid is every minute: 1m has no seed lane on the host (§3).
 4. OKX and BITGET are reported INDETERMINATE by name: no source reaches the corpus window without a first-use host.

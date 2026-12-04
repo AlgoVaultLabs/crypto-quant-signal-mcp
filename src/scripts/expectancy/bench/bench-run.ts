@@ -5,7 +5,7 @@
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts agreement --rows FILE --out FILE
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts skeleton --jobs N [--run DIR]                 (CH2, no outcome)
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts rho --jobs N --seed S --slippage P --k 4 --B 2000 --out FILE
-//                                                    (CH2: ρ̂ on random entries after the corpus window; no call scored)
+//                                                    (CH2: ρ̂ on random entries, Binance spot 1 m of 2019; no call scored)
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts cells --jobs N --rho FILE --slippage P --seed S --B 2000 --out FILE
 //                                                    (CH2: m and powerAt per cell, no outcome)
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts read --jobs N [--run DIR] --out FILE          (CH3, the read)
@@ -18,10 +18,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { rngFor } from '../../regime-diag/rng.js';
-import { cacheRoot, loadCoin, type CoinData } from './bench-archive.js';
+import { cacheRoot, loadCoin, loadSpotCoin, type CoinData } from './bench-archive.js';
 import { compareInputs, digestOf, restInputsAt, type ParityField, type ParityRecord } from './bench-parity.js';
 import { scoreDecision } from './bench-score.js';
-import { applyServedFlags, dayGrid, gridOf, identifiable, DAY_MS, MIN_MS, REGISTERED, T_DIAG_END_MS, VENUE, type Registered } from './bench-spec.js';
+import { applyServedFlags, dayGrid, gridOf, identifiable, DAY_MS, MIN_MS, REGISTERED, RHO_WINDOW, T_DIAG_END_MS, VENUE, type Registered } from './bench-spec.js';
 import {
   bracketsOfHold, cellEntriesOfCoin, coinCtx, decisionMinutes, isCall, loadCorpusCoin, readOfCoin, readSkeleton, runDir, runShards,
   servedPairs, shardOf, skeletonDir, skeletonLines, skeletonOfCoin, skeletonSha, sortRecords, SIDES, tradesOf, writeJson, type CellEntries, type CoinSkeleton,
@@ -243,22 +243,24 @@ function skeletonShard(): number {
   return 0;
 }
 
-// ── CH2: ρ̂, the within-day correlation of random-entry R, outside the corpus ─────────────────────────────────────
-// The archive serves no pre-2020 window (1m from 2019-12-31 only), so ρ̂ is measured on random entries in the window
-// after the corpus: entries from the first UTC midnight after T_DIAG_END, holds ending by RHO_END_MS. No call is
-// scored and no corpus outcome is read. K random entries per (coin, UTC day, bracket, side), seeded.
-const RHO_END_MS = Date.UTC(2026, 11, 1);
+// ── CH2: ρ̂, the within-day correlation of random-entry R, before the corpus ───────────────────────────────────────
+// Lead ruling 2026-12-04T20:23: ρ̂ is measured on the Binance SPOT 1 m archive (bench-spec RHO_WINDOW): entries from
+// 2019-01-01T00:00Z, every hold ending by 2020-01-01T00:00Z, on the panel coins with a COIN+USDT spot pair then. Spot
+// has no funding: no funding term (fundingR = 0). No call is scored, no corpus outcome is read, and no hold ends after
+// T_DIAG_END. K random entries per (coin, UTC day, bracket, side), seeded; costs are the BINANCE taker row + slippage.
+const RHO_TAG = `spot-${new Date(RHO_WINDOW.fromMs).toISOString().slice(0, 10)}-${new Date(RHO_WINDOW.endMs).toISOString().slice(0, 10)}`;
 function rhoShard(): number {
   const run = runOf(), i = Number(arg('--shard')), n = Number(arg('--of')), hold = Number(arg('--hold'));
   const seed = arg('--seed') ?? '', slip = Number(arg('--slippage')), K = Number(arg('--k') ?? '4');
   const brs = bracketsOfHold(hold);
   const out: Record<string, number[]> = {};
-  const from = Math.ceil(T_DIAG_END_MS / DAY_MS) * DAY_MS;
+  const end = RHO_WINDOW.endMs;
   for (const coin of shardOf(panelCoins(), i, n)) {
-    const cd = loadCoin(coin, RHO_END_MS);
+    const cd = loadSpotCoin(coin, RHO_WINDOW.fromMs, end);
     if (cd === null) continue;
     const g = cd.grid, t0 = g.span.t0Ms, px = pathIndex(g), h1 = brs.some((b) => b.sigma) ? aggregate(g, 60) : null;
-    for (let day = from; day < RHO_END_MS; day += DAY_MS) {
+    // The grid starts at the coin's first spot month in the window; days before it hold no bar to draw.
+    for (let day = Math.max(RHO_WINDOW.fromMs, t0); day < end; day += DAY_MS) {
       const m0 = Math.floor((day - t0) / MIN_MS);
       for (const br of brs) for (const side of SIDES) {
         const key = `${side}|${br.id}`, rnd = rngFor(`${seed}|rho|${coin}|${day}|${br.id}|${side}`), acc = (out[key] ??= []);
@@ -267,8 +269,8 @@ function rhoShard(): number {
             const m = m0 + Math.floor(rnd() * 1440);
             if (m < 1 || m >= g.span.n) continue;
             const b = barriersOf(br, br.sigma && h1 ? sigma1hAt(g, h1, m, coin) : null);
-            if (b === null || eligibility(px, cd.funding, m, side, b, RHO_END_MS) !== null) continue;
-            const r = simulateEntry(px, cd.funding, m, side, b, RHO_END_MS);
+            if (b === null || eligibility(px, null, m, side, b, end) !== null) continue;
+            const r = simulateEntry(px, null, m, side, b, end);
             if (typeof r === 'string') continue;
             const e = netE([toTrade(r, br, VENUE, coin, side, slip, t0 + m * MIN_MS)]);
             if (e.n === 1 && Number.isFinite(e.e)) acc.push(day / DAY_MS, e.e);
@@ -278,7 +280,7 @@ function rhoShard(): number {
       }
     }
   }
-  writeJson(path.join(run, 'rho', `${seed}-${slip}-${K}`, String(hold), `${i}.json`), out);
+  writeJson(path.join(run, 'rho', RHO_TAG, `${seed}-${slip}-${K}`, String(hold), `${i}.json`), out);
   return 0;
 }
 async function rhoPass(): Promise<number> {
@@ -287,7 +289,7 @@ async function rhoPass(): Promise<number> {
   if (!out || seed === '' || !Number.isFinite(slip)) { console.log('EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — --out, --seed and --slippage are required'); return 3; }
   const per = new Map<string, Map<number, number[]>>();
   for (const hold of HOLDS_H) {
-    const dir = path.join(run, 'rho', `${seed}-${slip}-${K}`, String(hold));
+    const dir = path.join(run, 'rho', RHO_TAG, `${seed}-${slip}-${K}`, String(hold));
     if (!shardsDone(dir, jobs, (i) => `${i}.json`)) await runShards('rho-shard', ['--run', run, '--hold', String(hold), '--seed', seed, '--slippage', String(slip), '--k', String(K), ...passPanel()], jobs);
     for (let i = 0; i < jobs; i++) {
       for (const [key, a] of Object.entries(JSON.parse(fs.readFileSync(path.join(dir, `${i}.json`), 'utf8')) as Record<string, number[]>)) {
@@ -304,7 +306,7 @@ async function rhoPass(): Promise<number> {
     const groups = [...byDay.keys()].sort((a, b) => a - b).map((d) => Float64Array.from(byDay.get(d)!.sort((x, y) => x - y)));
     res[key] = iccOf(groups, B, `${seed}|${key}`);
   }
-  writeJson(out, { window: { from: new Date(Math.ceil(T_DIAG_END_MS / DAY_MS) * DAY_MS).toISOString(), to: new Date(RHO_END_MS).toISOString() }, K, B, seed, slippagePct: slip, rho: res });
+  writeJson(out, { window: { from: new Date(RHO_WINDOW.fromMs).toISOString(), to: new Date(RHO_WINDOW.endMs).toISOString(), source: 'Binance spot 1m, COIN+USDT', fundingR: 0 }, K, B, seed, slippagePct: slip, rho: res });
   const ups = Object.values(res).map((r) => r.upper);
   console.log(`EXPECTANCY_BENCH_RHO_VERDICT=${ups.length > 0 && ups.every(Number.isFinite) ? 'PASS' : 'INDETERMINATE'} — keys=${ups.length}`);
   return ups.length > 0 && ups.every(Number.isFinite) ? 0 : 3;

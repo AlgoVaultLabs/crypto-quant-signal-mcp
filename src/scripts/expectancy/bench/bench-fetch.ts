@@ -1,18 +1,21 @@
 // expectancy/bench/bench-fetch.ts — AOE-EXPECTANCY-BENCH-W1: fills the bench's archive cache from data.binance.vision.
 //
 //   npx tsx src/scripts/expectancy/bench/bench-fetch.ts --coins FILE [--to-month YYYY-MM] [--concurrency N]
+//   npx tsx src/scripts/expectancy/bench/bench-fetch.ts --coins FILE --spot 2019-01..2019-12 [--concurrency N]
 //
 // FILE: one coin per line (`COIN` or `COIN|n`). For each coin's served symbol: the monthly 1 m klines and the monthly
 // funding archives from 2020-01 to --to-month, the daily 1 m klines of 2019-09..12 when the coin traded before 2020
 // (the pre-2020 window), and the daily `metrics` files from the later of 2020-09-01 (the venue's first) and the coin's
 // first month. Every file is verified against its CHECKSUM (sha256) before it is written (atomically); a 404 is
 // recorded in `absent.txt` and never requested again. A file another study already cached (same name, verified) is
-// hard-linked, not fetched. Token: EXPECTANCY_BENCH_FETCH_VERDICT=PASS | INDETERMINATE — <reason>, exit 0 | 3.
+// hard-linked, not fetched. `--spot A..B` fetches only the SPOT monthly 1 m klines of months A..B for each coin's
+// COIN+USDT pair (ρ̂'s source, bench-spec `RHO_WINDOW`); a pair the venue did not list then is a 404, recorded absent.
+// Token: EXPECTANCY_BENCH_FETCH_VERDICT=PASS | INDETERMINATE — <reason>, exit 0 | 3.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cacheRoot, fileName, localPath, periodStartMs, symbolOf, urlOf, ymdOf, type Kind } from './bench-archive.js';
+import { cacheRoot, fileName, localPath, periodStartMs, spotSymbolOf, symbolOf, urlOf, ymdOf, type Kind } from './bench-archive.js';
 import { DAY_MS } from './bench-spec.js';
 
 const sha256 = (b: Buffer): string => crypto.createHash('sha256').update(b).digest('hex');
@@ -116,7 +119,13 @@ async function main(): Promise<number> {
     got.forEach((g, i) => { tally[g]++; if (g === 'failed') failed.push(urlOf(kind, sym, periods[i])); });
     return got;
   };
-  for (const coin of coins) {
+  const spot = arg('--spot');
+  for (const coin of spot ? coins : []) {
+    const [a, b] = spot!.split('..');
+    const got = await run('spot-klines-1m', spotSymbolOf(coin), monthRange(a, b));
+    console.log(`${coin} ${spotSymbolOf(coin)}: spot months ${got.filter((g) => g !== 'absent').length} · ${JSON.stringify(tally)}`);
+  }
+  for (const coin of spot ? [] : coins) {
     const sym = symbolOf(coin);
     const got = await run('klines-1m', sym, months);
     const firstIdx = got.findIndex((g) => g !== 'absent');

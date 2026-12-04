@@ -1,5 +1,6 @@
 // expectancy/bench/bench-archive.ts — AOE-EXPECTANCY-BENCH-W1: where the bench's Binance archives live, and how a
-// coin's three series (1 m klines, settled funding, 5-min open interest) are read from them.
+// coin's three series (1 m klines, settled funding, 5-min open interest) are read from them. ρ̂'s source, the spot 1 m
+// archive of 2019 (bench-spec `RHO_WINDOW`), is read by `loadSpotCoin`: klines only, symbol COIN+USDT.
 //
 // The 1 m reader is regime-diag/archive.ts (pinned, import only): `emptyGrid` / `putCsv` / `finishGrid` / `unzipSingle`.
 // The archive symbol is the served one, src/lib/adapters/binance.ts `toBinanceSymbol` (pinned, import only), so a
@@ -14,15 +15,17 @@ import { toBinanceSymbol } from '../../../lib/adapters/binance.js';
 import { DAY_MS, MIN_MS, VENUE } from './bench-spec.js';
 
 export const ORIGIN = 'https://data.binance.vision';
-export type Kind = 'klines-1m' | 'klines-1m-daily' | 'funding' | 'metrics';
+export type Kind = 'klines-1m' | 'klines-1m-daily' | 'funding' | 'metrics' | 'spot-klines-1m';
 
 export const symbolOf = (coin: string): string => toBinanceSymbol(coin);
+/** The spot pair a coin had: COIN+USDT as the venue listed it (no futures 1000-prefix or alias). */
+export const spotSymbolOf = (coin: string): string => `${coin}USDT`;
 export const cacheRoot = (env: NodeJS.ProcessEnv = process.env): string =>
   env.EXPECTANCY_BENCH_CACHE && env.EXPECTANCY_BENCH_CACHE !== '' ? env.EXPECTANCY_BENCH_CACHE : path.join(os.homedir(), '.cache', 'algovault', 'expectancy-bench');
 
 /** The archive file name of a symbol's period (`YYYY-MM` monthly, `YYYY-MM-DD` daily). */
 export function fileName(kind: Kind, sym: string, period: string): string {
-  if (kind === 'klines-1m' || kind === 'klines-1m-daily') return `${sym}-1m-${period}.zip`;
+  if (kind === 'klines-1m' || kind === 'klines-1m-daily' || kind === 'spot-klines-1m') return `${sym}-1m-${period}.zip`;
   if (kind === 'funding') return `${sym}-fundingRate-${period}.zip`;
   return `${sym}-metrics-${period}.zip`;
 }
@@ -32,6 +35,7 @@ export function urlOf(kind: Kind, sym: string, period: string, origin: string = 
   const f = fileName(kind, sym, period);
   if (kind === 'klines-1m') return `${origin}/data/futures/um/monthly/klines/${sym}/1m/${f}`;
   if (kind === 'klines-1m-daily') return `${origin}/data/futures/um/daily/klines/${sym}/1m/${f}`;
+  if (kind === 'spot-klines-1m') return `${origin}/data/spot/monthly/klines/${sym}/1m/${f}`;
   if (kind === 'funding') return `${origin}/data/futures/um/monthly/fundingRate/${sym}/${f}`;
   return `${origin}/data/futures/um/daily/metrics/${sym}/${f}`;
 }
@@ -121,6 +125,36 @@ export interface CoinData {
 
 const readZipText = (file: string): string => unzipSingle(fs.readFileSync(file)).toString('latin1');
 
+
+/** The 1 m grid of `files` from `t0Ms` to `endMs`, parsed once and kept beside the archives (`grid/<sym>-<key>.bin`). */
+function cachedGrid(root: string, sym: string, key: string, files: readonly string[], t0Ms: number, endMs: number): Grid {
+  const bin = path.join(root, 'grid', `${sym}-${key}.bin`);
+  const n = Math.floor((endMs - t0Ms) / MIN_MS);
+  let grid: Grid;
+  if (fs.existsSync(bin)) {
+    const buf = fs.readFileSync(bin);
+    grid = emptyGrid({ t0Ms, n });
+    const f64 = (k: number): Float64Array => new Float64Array(buf.buffer.slice(buf.byteOffset + k * n * 8, buf.byteOffset + (k + 1) * n * 8));
+    grid.O = f64(0); grid.H = f64(1); grid.L = f64(2); grid.C = f64(3); grid.V = f64(4);
+    grid.has = new Uint8Array(buf.buffer.slice(buf.byteOffset + 5 * n * 8, buf.byteOffset + 5 * n * 8 + n));
+    grid.counts = JSON.parse(buf.subarray(5 * n * 8 + n).toString('utf8'));
+    finishGrid(grid);
+  } else {
+    grid = emptyGrid({ t0Ms, n });
+    for (const f of files) { grid.counts.months++; putCsv(grid, readZipText(f)); }
+    finishGrid(grid);
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    const tmp = `${bin}.tmp-${process.pid}`;
+    const fd = fs.openSync(tmp, 'w');
+    for (const a of [grid.O, grid.H, grid.L, grid.C, grid.V]) fs.writeSync(fd, Buffer.from(a.buffer, a.byteOffset, a.byteLength));
+    fs.writeSync(fd, Buffer.from(grid.has.buffer, grid.has.byteOffset, grid.has.byteLength));
+    fs.writeSync(fd, Buffer.from(JSON.stringify(grid.counts), 'utf8'));
+    fs.closeSync(fd);
+    fs.renameSync(tmp, bin);
+  }
+  return grid;
+}
+
 /**
  * Reads a coin's cached archives into a CoinData ending at `endMs`. 1 m bars come from the monthly archives, and from
  * the daily ones for days no monthly archive of the cache covers (2019-12-31, the venue's first). Null when the cache
@@ -138,34 +172,31 @@ export function loadCoin(coin: string, endMs: number, root: string = cacheRoot()
   const met = cachedPeriods(root, 'metrics', sym).filter((p) => periodStartMs(p) < endMs);
   const t0Ms = Math.min(...[...monthly, ...daily].map(periodStartMs));
   const key = crypto.createHash('sha256').update(JSON.stringify([endMs, all.map((f) => path.basename(f))])).digest('hex').slice(0, 16);
-  const bin = path.join(root, 'grid', `${sym}-${key}.bin`);
-  const n = Math.floor((endMs - t0Ms) / MIN_MS);
-  let grid: Grid;
-  if (fs.existsSync(bin)) {
-    const buf = fs.readFileSync(bin);
-    grid = emptyGrid({ t0Ms, n });
-    const f64 = (k: number): Float64Array => new Float64Array(buf.buffer.slice(buf.byteOffset + k * n * 8, buf.byteOffset + (k + 1) * n * 8));
-    grid.O = f64(0); grid.H = f64(1); grid.L = f64(2); grid.C = f64(3); grid.V = f64(4);
-    grid.has = new Uint8Array(buf.buffer.slice(buf.byteOffset + 5 * n * 8, buf.byteOffset + 5 * n * 8 + n));
-    grid.counts = JSON.parse(buf.subarray(5 * n * 8 + n).toString('utf8'));
-    finishGrid(grid);
-  } else {
-    grid = emptyGrid({ t0Ms, n });
-    for (const f of all) { grid.counts.months++; putCsv(grid, readZipText(f)); }
-    finishGrid(grid);
-    fs.mkdirSync(path.dirname(bin), { recursive: true });
-    const tmp = `${bin}.tmp-${process.pid}`;
-    const fd = fs.openSync(tmp, 'w');
-    for (const a of [grid.O, grid.H, grid.L, grid.C, grid.V]) fs.writeSync(fd, Buffer.from(a.buffer, a.byteOffset, a.byteLength));
-    fs.writeSync(fd, Buffer.from(grid.has.buffer, grid.has.byteOffset, grid.has.byteLength));
-    fs.writeSync(fd, Buffer.from(JSON.stringify(grid.counts), 'utf8'));
-    fs.closeSync(fd);
-    fs.renameSync(tmp, bin);
-  }
+  const grid = cachedGrid(root, sym, key, all, t0Ms, endMs);
   return {
     venue: VENUE, coin, sym, endMs, grid,
     funding: parseFunding(fund.map((p) => readZipText(localPath(root, 'funding', sym, p)))),
     oi: parseMetrics(met.map((p) => readZipText(localPath(root, 'metrics', sym, p)))),
     files: { klines: all.length, funding: fund.length, metrics: met.length },
+  };
+}
+
+/**
+ * ρ̂'s source: a coin's cached SPOT 1 m months whose first day lies in [fromMs, endMs), read into a CoinData ending
+ * at `endMs` (venue BINANCE_SPOT). Spot has no funding and no open interest: both series are empty, and the ρ̂ pass
+ * simulates with no funding term (fundingR = 0). Null when the cache holds no spot month of the coin in the window.
+ */
+export function loadSpotCoin(coin: string, fromMs: number, endMs: number, root: string = cacheRoot()): CoinData | null {
+  const sym = spotSymbolOf(coin);
+  const months = cachedPeriods(root, 'spot-klines-1m', sym).filter((p) => periodStartMs(p) >= fromMs && periodStartMs(p) < endMs);
+  if (months.length === 0) return null;
+  const files = months.map((p) => localPath(root, 'spot-klines-1m', sym, p));
+  const key = crypto.createHash('sha256').update(JSON.stringify(['spot', endMs, months])).digest('hex').slice(0, 16);
+  const grid = cachedGrid(root, `spot-${sym}`, key, files, periodStartMs(months[0]), endMs);
+  const none = { ms: new Float64Array(0), rejected: 0 };
+  return {
+    venue: 'BINANCE_SPOT', coin, sym, endMs, grid,
+    funding: { ...none, rate: new Float64Array(0) }, oi: { ...none, oi: new Float64Array(0) },
+    files: { klines: files.length, funding: 0, metrics: 0 },
   };
 }

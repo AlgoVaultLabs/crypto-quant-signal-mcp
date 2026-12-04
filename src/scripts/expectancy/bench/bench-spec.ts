@@ -20,6 +20,12 @@ export const DAY_MS = 86_400_000;
 export const T_DIAG_END_MS = Date.UTC(2026, 8, 26, 6, 0, 0);
 /** The corpus's first entry instant. */
 export const CORPUS_FROM_MS = Date.UTC(2020, 0, 1);
+/**
+ * ρ̂'s window (lead ruling 2026-12-04T20:23): random entries on the Binance SPOT 1 m archive from 2019-01-01T00:00Z,
+ * every hold ending by 2020-01-01T00:00Z — before the corpus, so no corpus outcome and no hold past T_DIAG_END is
+ * read. Spot has no funding: fundingR = 0 there. No call is scored.
+ */
+export const RHO_WINDOW = Object.freeze({ fromMs: Date.UTC(2019, 0, 1), endMs: CORPUS_FROM_MS });
 
 /**
  * The production flags the served scorer reads, by NAME, as the host's running container carried them at the
@@ -116,23 +122,27 @@ export interface Registered {
 }
 /** The registration's UNDERPOWERED table (§5), by timeframe|side: the cells not read on BINANCE. */
 const UNDERPOWERED_BY: Readonly<Record<string, string>> = Object.freeze({
-  '1m|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@4h, S7@8h, S7@24h, S7@72h, S8@8h, S8@24h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
-  '5m|short': 'S3@24h, S3@72h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, X1@8h, X1@24h, X2@4h, X2@8h, X2@24h, X2@72h',
-  '15m|long': 'X2@24h',
-  '15m|short': 'X2@24h, X2@72h',
-  '30m|long': 'X2@24h, X2@72h',
-  '30m|short': 'S4@24h, S5@24h, S5@72h, X2@8h, X2@24h, X2@72h',
-  '1h|long': 'S5@24h, X2@24h, X2@72h',
-  '1h|short': 'S4@24h, S4@72h, S5@24h, S5@72h, X1@24h, X2@8h, X2@24h, X2@72h',
-  '2h|long': 'S3@8h, S4@24h, S4@72h, S5@24h, X2@24h, X2@72h',
-  '2h|short': 'S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
-  '4h|long': 'S3@72h, S5@72h, X2@24h, X2@72h',
-  '4h|short': 'S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@4h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
-  '8h|long': 'S4@24h, S4@72h, S5@24h, X1@24h, X2@8h, X2@24h, X2@72h',
-  '8h|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
-  '12h|long': 'S3@24h, S3@72h, S4@24h, S4@72h, S5@24h, S5@72h, X1@8h, X1@24h, X2@8h, X2@24h, X2@72h',
-  '12h|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@24h, S7@0.5h, S7@4h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
-  '1d|long': 'S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '1m|long': 'X2@72h',
+  '1m|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@4h, S7@8h, S7@24h, S7@72h, S8@8h, S8@24h, S9@8h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '3m|long': 'S4@72h, S5@24h, S5@72h, X2@24h, X2@72h',
+  '3m|short': 'S4@72h, S5@24h, S5@72h, X2@24h, X2@72h',
+  '5m|long': 'S4@72h, S5@24h, S5@72h, X2@24h, X2@72h',
+  '5m|short': 'S2@24h, S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@8h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '15m|long': 'S4@24h, S4@72h, S5@24h, S5@72h, X2@8h, X2@24h, X2@72h',
+  '15m|short': 'S3@24h, S3@72h, S4@24h, S4@72h, S5@24h, S5@72h, X2@24h, X2@72h',
+  '30m|long': 'S4@24h, S4@72h, S5@24h, S5@72h, X2@8h, X2@24h, X2@72h',
+  '30m|short': 'S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@24h, S5@72h, S7@72h, X1@24h, X1@72h, X2@8h, X2@24h, X2@72h',
+  '1h|long': 'S3@24h, S4@8h, S4@24h, S4@72h, S5@24h, S5@72h, S7@72h, X1@72h, X2@8h, X2@24h, X2@72h',
+  '1h|short': 'S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@72h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '2h|long': 'S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '2h|short': 'S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@4h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '4h|long': 'S3@8h, S3@24h, S3@72h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@24h, X1@72h, X2@8h, X2@24h, X2@72h',
+  '4h|short': 'S1@8h, S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@4h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '8h|long': 'S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@8h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '8h|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '12h|long': 'S2@24h, S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@4h, X1@8h, X1@24h, X1@72h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '12h|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@24h, S7@4h, S7@8h, S7@24h, S7@72h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '1d|long': 'S1@24h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
   '1d|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@0.5h, S7@4h, S7@8h, S7@24h, S7@72h, S8@4h, S8@8h, S9@8h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
 });
 export const REGISTERED: Registered | null = Object.freeze({
