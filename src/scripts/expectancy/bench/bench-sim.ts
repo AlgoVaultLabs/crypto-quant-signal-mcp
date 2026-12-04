@@ -117,15 +117,34 @@ export function simulateEntry(px: PathIndex, f: FundingSeries | null, m: number,
 }
 
 /**
- * The directionless upper bound on a `both` at an entry (CH2's m, when no pre-2020 archive serves the rate): whether
- * any 1 m bar of the hold spans stop + target, (H − L) ≥ (stop + target) % of the entry. Reads ranges, never a side or
- * a barrier crossing. Needs an eligible entry.
+ * The directionless upper bound on a `both` at an entry (CH2's m, when no pre-2020 archive serves the rate). With a =
+ * min(stop, target) and b = max(stop, target) in % of the entry, every side's first passage falls between τ_a, the
+ * first bar whose high or low reaches a distance a from the entry, and τ_b, the first that reaches b (or the hold's last
+ * bar). A `both` needs its deciding bar to span stop + target, (H − L) ≥ (stop + target) % of the entry. So the bound is
+ * whether any bar of [τ_a, τ_b] spans it. It reads ranges and symmetric distances only — the same for long and short,
+ * never a side or a barrier crossing. A bound over the whole hold is useless for a tight bracket on a long hold (it
+ * nears 1); this window is the tightest that holds for both sides. Needs an eligible entry.
  */
 export function spansBoth(px: PathIndex, m: number, b: Barriers): boolean {
   const g = px.g;
-  const need = ((b.stopPct + b.targetPct) / 100) * g.C[m - 1];
+  const e = g.C[m - 1];
+  const a = Math.min(b.stopPct, b.targetPct) / 100, z = Math.max(b.stopPct, b.targetPct) / 100;
+  const aHi = e * (1 + a), aLo = e * (1 - a), zHi = e * (1 + z), zLo = e * (1 - z);
+  const need = ((b.stopPct + b.targetPct) / 100) * e;
   const end = m + b.holdMin;
-  for (let i = m; i < end; i++) if (g.H[i] - g.L[i] >= need) return true;
+  let i = m;
+  for (; i < end;) {
+    if ((i & (BLOCK - 1)) === 0 && i + BLOCK <= end) {
+      const k = i / BLOCK;
+      if (px.bHi[k] < aHi && px.bLo[k] > aLo) { i += BLOCK; continue; }
+    }
+    if (g.H[i] >= aHi || g.L[i] <= aLo) break;
+    i++;
+  }
+  for (; i < end; i++) {
+    if (g.H[i] - g.L[i] >= need) return true;
+    if (g.H[i] >= zHi || g.L[i] <= zLo) return false;
+  }
   return false;
 }
 

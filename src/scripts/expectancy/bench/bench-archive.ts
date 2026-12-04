@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { emptyGrid, finishGrid, putCsv, unzipSingle, type Grid } from '../../regime-diag/archive.js';
 import { toBinanceSymbol } from '../../../lib/adapters/binance.js';
-import { DAY_MS, MIN_MS } from './bench-spec.js';
+import { DAY_MS, MIN_MS, VENUE } from './bench-spec.js';
 
 export const ORIGIN = 'https://data.binance.vision';
 export type Kind = 'klines-1m' | 'klines-1m-daily' | 'funding' | 'metrics';
@@ -110,6 +110,8 @@ export function lastAtOrBefore(xs: Float64Array, x: number): number {
 
 /** One coin's archive series, up to (not including) `endMs`. The grid's origin is its first archive's UTC midnight. */
 export interface CoinData {
+  /** The venue whose series these are: BINANCE from the archive, a check venue from its REST loader. */
+  venue: string;
   coin: string; sym: string; endMs: number;
   grid: Grid;
   funding: FundingSeries;
@@ -161,7 +163,7 @@ export function loadCoin(coin: string, endMs: number, root: string = cacheRoot()
     fs.renameSync(tmp, bin);
   }
   return {
-    coin, sym, endMs, grid,
+    venue: VENUE, coin, sym, endMs, grid,
     funding: parseFunding(fund.map((p) => readZipText(localPath(root, 'funding', sym, p)))),
     oi: parseMetrics(met.map((p) => readZipText(localPath(root, 'metrics', sym, p)))),
     files: { klines: all.length, funding: fund.length, metrics: met.length },

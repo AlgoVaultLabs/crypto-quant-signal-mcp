@@ -62,7 +62,7 @@ export function scoreDecision(d: DecisionInputs): Decision | null {
   if (emitted.length < SERVED_REQUIRED_CANDLES) return null;
   const mode = getBookLivenessMode();
   const bl = mode === 'off' ? null : assessBookLiveness(candles);
-  const price = livePriceOf({ coin: d.coin, timeframe: d.timeframe, candles, servedStepMs: servedCandleStepMs(VENUE, d.timeframe) }, { lastTrade: undefined }, VENUE, d.nowMs);
+  const price = livePriceOf({ coin: d.coin, timeframe: d.timeframe, candles, servedStepMs: servedCandleStepMs(d.venue ?? VENUE, d.timeframe) }, { lastTrade: undefined }, d.venue ?? VENUE, d.nowMs);
   const priceChange = d.prevDayPx > 0 ? (price - d.prevDayPx) / d.prevDayPx : 0;
   const inputs = { fundingRateAnnualized: d.fundingRateAnnualized, priceChange, openInterest: d.openInterest, trendMode: true };
   let closedScores: IndicatorScores | null = null;

@@ -51,7 +51,7 @@ export function applyServedFlags(env: NodeJS.ProcessEnv = process.env, flags: Re
  * The decision-time grid of a served timeframe: t = UTC midnight + offsetMin + j · cadenceMin, inside the day.
  * Source: the promoted seed lane of the host crontab (`seed-signals.js --timeframe <tf> --status promoted`), the
  * cadence that produced the recorded population (R0). `1m` has no seed lane (its seed is decommissioned): its grid is
- * every minute, offset 0, pending the lead's ruling (R0 /q).
+ * every minute, offset 0, a named deviation of the registration (§8).
  */
 export interface GridTf { readonly tf: string; readonly cadenceMin: number; readonly offsetMin: number }
 export const DECISION_GRID: readonly GridTf[] = Object.freeze([
@@ -77,6 +77,11 @@ export function dayGrid(g: GridTf): number[] {
   return out;
 }
 
+/** A cell's ΔE is identifiable only when its UTC day holds more than one decision time. With one (1d), the random
+ *  arm's pool is the cell's own entry, so every random entry repeats it and ΔE ≡ 0 by construction: such a cell is
+ *  read NOT_IDENTIFIABLE → INDETERMINATE, its E reported alone (PROCEDURE §4c, applied to the baseline). */
+export const identifiable = (tf: string): boolean => { const g = gridOf(tf); return g !== null && dayGrid(g).length > 1; };
+
 /**
  * The served path's candle-count floor: getTradeSignal throws InsufficientCandlesError below 30 emitted candles. It is
  * a function-local constant there (no export exists), so it is declared here and pinned against the served path by
@@ -85,8 +90,9 @@ export function dayGrid(g: GridTf): number[] {
 export const SERVED_REQUIRED_CANDLES = 30;
 
 /**
- * The registration's numbers (CH2): null until audits/aoe-expectancy-bench-preregistration-<date>.md lands, and the
- * read refuses (INDETERMINATE) while it is null. Every field is declared there, in its §4f and §5, and nowhere else.
+ * The registration's numbers (CH2), set in the same commit as audits/aoe-expectancy-bench-preregistration-2026-12-04.md
+ * and pinned to it number for number by tests/unit/expectancy-bench.test.ts. The read refuses (INDETERMINATE) while
+ * this is null, and also unless HEAD is an ancestor of origin/main, so nothing is read before the registration lands.
  */
 export interface Registered {
   /** The registration file, repo-relative. */
@@ -108,4 +114,35 @@ export interface Registered {
   /** The cells listed UNDERPOWERED in the registration (powerAt multiple > 1): `tf|side|bracket`. Not read. */
   readonly underpowered: readonly string[];
 }
-export const REGISTERED: Registered | null = null;
+/** The registration's UNDERPOWERED table (§5), by timeframe|side: the cells not read on BINANCE. */
+const UNDERPOWERED_BY: Readonly<Record<string, string>> = Object.freeze({
+  '1m|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@4h, S7@8h, S7@24h, S7@72h, S8@8h, S8@24h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '5m|short': 'S3@24h, S3@72h, S4@24h, S4@72h, S5@8h, S5@24h, S5@72h, X1@8h, X1@24h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '15m|long': 'X2@24h',
+  '15m|short': 'X2@24h, X2@72h',
+  '30m|long': 'X2@24h, X2@72h',
+  '30m|short': 'S4@24h, S5@24h, S5@72h, X2@8h, X2@24h, X2@72h',
+  '1h|long': 'S5@24h, X2@24h, X2@72h',
+  '1h|short': 'S4@24h, S4@72h, S5@24h, S5@72h, X1@24h, X2@8h, X2@24h, X2@72h',
+  '2h|long': 'S3@8h, S4@24h, S4@72h, S5@24h, X2@24h, X2@72h',
+  '2h|short': 'S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '4h|long': 'S3@72h, S5@72h, X2@24h, X2@72h',
+  '4h|short': 'S2@4h, S2@8h, S2@24h, S2@72h, S3@4h, S3@8h, S3@24h, S3@72h, S4@4h, S4@8h, S4@24h, S4@72h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '8h|long': 'S4@24h, S4@72h, S5@24h, X1@24h, X2@8h, X2@24h, X2@72h',
+  '8h|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '12h|long': 'S3@24h, S3@72h, S4@24h, S4@72h, S5@24h, S5@72h, X1@8h, X1@24h, X2@8h, X2@24h, X2@72h',
+  '12h|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@24h, S7@0.5h, S7@4h, S7@8h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '1d|long': 'S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S7@24h, S7@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+  '1d|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@0.5h, S7@4h, S7@8h, S7@24h, S7@72h, S8@4h, S8@8h, S9@8h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
+});
+export const REGISTERED: Registered | null = Object.freeze({
+  path: 'audits/aoe-expectancy-bench-preregistration-2026-12-04.md',
+  m: 9,
+  seed: 'AOE-EXPECTANCY-BENCH-W1',
+  B: 2000,
+  minNEff: 50,
+  slippagePct: Object.freeze({ BINANCE: 0.05, BYBIT: 0.05, OKX: 0.05, BITGET: 0.05 }),
+  skeletonSha: '95f9a755ac9bf7800fab701546e769bb7be1b26f4ad8fc4c019dd2b788a6f12c',
+  deltaR: 0.1,
+  underpowered: Object.freeze(Object.entries(UNDERPOWERED_BY).flatMap(([k, v]) => v.split(', ').map((b) => `${k}|${b}`))),
+});

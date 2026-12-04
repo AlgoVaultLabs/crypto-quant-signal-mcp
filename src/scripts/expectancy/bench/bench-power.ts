@@ -18,13 +18,13 @@ import { DAY_MS, VENUE } from './bench-spec.js';
 /** One cell of the realized skeleton, by stratum (UTC day, coin): [day, coin, eligible entries], with the summed cost
  *  c in R (expectancy.ts `costR` per entry) and the summed stop % of its entries. Calls only, no outcome. */
 export interface CellSkeleton {
-  tf: string; side: TradeSide; bracket: string;
+  tf: string; side: TradeSide; bracket: string; venue: string;
   strata: ReadonlyArray<readonly [number, string, number]>;
   cSum: number; stopSum: number;
 }
 
 /** The cell skeleton of eligible entries [UTC day, stop %, coin]; strata in (day, coin) order. */
-export function cellSkeletonOf(tf: string, side: TradeSide, bracket: string, entries: Iterable<readonly [number, number, string]>, slippagePct: number): CellSkeleton {
+export function cellSkeletonOf(tf: string, side: TradeSide, bracket: string, entries: Iterable<readonly [number, number, string]>, slippagePct: number, venue: string = VENUE): CellSkeleton {
   const m = new Map<string, [number, string, number]>();
   let cSum = 0, stopSum = 0;
   for (const [d, stop, coin] of entries) {
@@ -32,11 +32,11 @@ export function cellSkeletonOf(tf: string, side: TradeSide, bracket: string, ent
     const g = m.get(k) ?? [d, coin, 0];
     g[2]++;
     m.set(k, g);
-    cSum += costR(VENUE, stop, 'taker', slippagePct) ?? NaN;
+    cSum += costR(venue, stop, 'taker', slippagePct) ?? NaN;
     stopSum += stop;
   }
   const strata = [...m.values()].sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-  return { tf, side, bracket, strata, cSum, stopSum };
+  return { tf, side, bracket, venue, strata, cSum, stopSum };
 }
 export const entriesOf = (c: CellSkeleton): number => c.strata.reduce((s, x) => s + x[2], 0);
 
@@ -85,7 +85,7 @@ export function powerOf(c: CellSkeleton, o: PowerOpts): Power {
   // Each simulated entry's net R is sd · (√ρ · day effect + √(1 − ρ) · own noise): its gross R is its own cost plus
   // that, so the stop it carries cancels. A fixed-% bracket carries its stop; a σ bracket its cell's mean stop.
   const stop = br.sigma ? c.stopSum / n : br.stop;
-  const c0 = costR(VENUE, stop, 'taker', o.slippagePct)!;
+  const c0 = costR(c.venue, stop, 'taker', o.slippagePct)!;
   const sd = (k + 1) * Math.sqrt(Math.max(0, pStar * (1 - pStar)));
   const rnd = rngFor(`${o.seed}|power|${c.tf}|${c.side}|${c.bracket}`);
   const gauss = (): number => { let u = 0; while (u === 0) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd()); };
@@ -94,7 +94,7 @@ export function powerOf(c: CellSkeleton, o: PowerOpts): Power {
   let day = NaN, f0 = 0, f1 = 0;
   for (const [d, coin, ns] of c.strata) {
     if (d !== day) { day = d; f0 = gauss(); f1 = gauss(); }
-    const trade = (f: number): Trade => ({ kind: 'timeout', stopPct: stop, markPct: (c0 + sd * (sr * f + se1 * gauss())) * stop, bracket: br.id, k, venue: VENUE, coin, side: c.side, tier: 'taker', slippagePct: o.slippagePct, fundingR: 0, entryMs: d * DAY_MS + 1 });
+    const trade = (f: number): Trade => ({ kind: 'timeout', stopPct: stop, markPct: (c0 + sd * (sr * f + se1 * gauss())) * stop, bracket: br.id, k, venue: c.venue, coin, side: c.side, tier: 'taker', slippagePct: o.slippagePct, fundingR: 0, entryMs: d * DAY_MS + 1 });
     for (let j = 0; j < ns; j++) cell.push(trade(f0));
     for (let j = 0; j < o.m * ns; j++) random.push(trade(f1));
   }
@@ -102,4 +102,35 @@ export function powerOf(c: CellSkeleton, o: PowerOpts): Power {
   if (!Number.isFinite(v.lbDeltaE) || !Number.isFinite(v.ubDeltaE)) return { ...base, cMean, pStar, reason: v.reason || 'no bound' };
   const se = (v.ubDeltaE - v.lbDeltaE) / (2 * zOf(1 - ALPHA));
   return { ...base, cMean, pStar, se, multiple: (2.8 * se) / o.deltaR, reason: days < o.minDays ? `under-clustered: ${days} day(s)` : '' };
+}
+
+/**
+ * ρ̂: the within-UTC-day (intraclass) correlation of net R, by the one-way ANOVA estimator over day groups, and the
+ * upper 97.5 % bound from a seeded bootstrap of the days (`B` resamples; the bound is floored at 0). §5 sizes power at
+ * that bound. Groups are the days' net R values; a day with one value adds no within-day pair but counts as a day.
+ */
+export function iccOf(groups: readonly Float64Array[], B: number, seed: string): { rho: number; upper: number; days: number; n: number } {
+  const D = groups.length;
+  if (D < 2) throw new Error(`iccOf: ${D} day(s); at least 2 days are needed`);
+  const est = (gs: readonly Float64Array[]): number => {
+    let N = 0, S = 0, Q = 0, sq = 0, ss = 0;
+    for (const g of gs) { let s = 0; for (const x of g) s += x; N += g.length; S += s; Q += g.length * g.length; sq += (s * s) / g.length; for (const x of g) ss += x * x; }
+    const d = gs.length;
+    if (N - d < 1) throw new Error('iccOf: no within-day pair (every day holds one value)');
+    const ssb = sq - (S * S) / N, ssw = ss - sq;
+    const msb = ssb / (d - 1), msw = ssw / (N - d), n0 = (N - Q / N) / (d - 1);
+    const den = msb + (n0 - 1) * msw;
+    return den === 0 ? 0 : (msb - msw) / den;
+  };
+  const rho = est(groups);
+  const rnd = rngFor(`${seed}|icc`);
+  const rs: number[] = [];
+  for (let b = 0; b < B; b++) {
+    const pick: Float64Array[] = [];
+    for (let i = 0; i < D; i++) pick.push(groups[Math.floor(rnd() * D)]);
+    try { rs.push(est(pick)); } catch { /* a resample of single-value days holds no pair: skipped */ }
+  }
+  rs.sort((x, y) => x - y);
+  const q = rs.length > 0 ? rs[Math.min(rs.length - 1, Math.ceil(0.975 * rs.length) - 1)] : NaN;
+  return { rho, upper: Math.min(1, Math.max(0, q)), days: D, n: groups.reduce((s, g) => s + g.length, 0) };
 }

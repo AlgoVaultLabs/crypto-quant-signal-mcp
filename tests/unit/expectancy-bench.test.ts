@@ -341,3 +341,204 @@ describe('CH2 machinery on synthetic skeletons — m and the powerAt multiple', 
     expect(again.se).toBe(small.se);
   });
 });
+
+import { iccOf } from '../../src/scripts/expectancy/bench/bench-power.js';
+
+describe('CH2 ρ̂ — the within-UTC-day correlation of random-entry R and its upper 97.5 % bound', () => {
+  it('identical values within each day read ρ = 1; a day-free design reads ρ ≤ 0 and an upper bound near 0', () => {
+    const same = Array.from({ length: 30 }, (_, d) => Float64Array.from([d, d, d, d, d]));
+    expect(iccOf(same, 200, 'icc').rho).toBe(1);
+    expect(iccOf(same, 200, 'icc').upper).toBe(1);
+    const flat = Array.from({ length: 30 }, () => Float64Array.from([-1, 1, -1, 1]));
+    const f = iccOf(flat, 200, 'icc');
+    expect(f.rho).toBeCloseTo(-1 / 3, 12); // MSB = 0 → −1/(n0 − 1), n0 = 4
+    expect(f.upper).toBe(0);
+  });
+  it('is seeded: the same seed gives the same bound; fewer than 2 days or no within-day pair refuses', () => {
+    const g = Array.from({ length: 40 }, (_, d) => Float64Array.from([d % 3, (d * 7) % 5, (d * 11) % 4]));
+    expect(iccOf(g, 300, 's').upper).toBe(iccOf(g, 300, 's').upper);
+    expect(() => iccOf([Float64Array.from([1, 2])], 10, 's')).toThrow(/days/);
+    expect(() => iccOf([Float64Array.from([1]), Float64Array.from([2])], 10, 's')).toThrow(/within-day/);
+  });
+});
+
+import { identifiable } from '../../src/scripts/expectancy/bench/bench-spec.js';
+
+describe('CH2 identifiability of ΔE per timeframe', () => {
+  it('1d decides once per UTC day (the random arm is the cell itself): not identifiable; 12h and finer are', () => {
+    expect(identifiable('1d')).toBe(false);
+    for (const tf of ['12h', '8h', '4h', '2h', '1h', '30m', '15m', '5m', '3m', '1m']) expect(identifiable(tf)).toBe(true);
+    expect(identifiable('2d')).toBe(false);
+  });
+});
+
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { bybitPath, fetchBybitMonth, loadBybitCoin } from '../../src/scripts/expectancy/bench/bench-bybit.js';
+
+describe('CH2 check venue BYBIT — the REST source, paged backward and cached as the archive CoinData', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('pages a month backward by end: rows ascending, deduplicated, inside the month; stops at the month start', async () => {
+    const month = Date.UTC(2021, 5, 1), next = Date.UTC(2021, 6, 1);
+    const ends: number[] = [];
+    // Full pages of 200 back across the month start (hourly stamps from the month end to 5 h before its start).
+    const stamps = Array.from({ length: 800 }, (_, i) => next - 1 - i * 3_600_000).filter((t) => t >= month - 5 * 3_600_000);
+    vi.stubGlobal('fetch', async (url: string) => {
+      const end = Number(new URL(url).searchParams.get('endTime'));
+      ends.push(end);
+      const page = stamps.filter((t) => t <= end).slice(0, 200).map((t) => ({ fundingRateTimestamp: String(t), fundingRate: '0.0001' }));
+      return { status: 200, json: async () => ({ retCode: 0, retMsg: 'OK', result: { list: page } }) };
+    });
+    const rows = await fetchBybitMonth('funding', 'BTCUSDT', month);
+    const ts = rows.map((r) => Number(r[0]));
+    expect(ts.every((t) => t >= month && t < next)).toBe(true);
+    expect(ts).toEqual([...new Set(ts)].sort((a, b) => a - b));
+    expect(ts.length).toBe(stamps.filter((t) => t >= month).length);
+    for (let i = 1; i < ends.length; i++) expect(ends[i]).toBeLessThan(ends[i - 1]);
+  });
+
+  it('retries a transient venue error (retCode 10006 rate limit, 10016 service error); refuses any other retCode', async () => {
+    vi.useFakeTimers();
+    try {
+      const codes = [10016, 10006, 0];
+      vi.stubGlobal('fetch', async () => { const c = codes.shift()!; return { status: 200, json: async () => ({ retCode: c, retMsg: c ? 'err' : 'OK', result: { list: [] } }) }; });
+      const p = fetchBybitMonth('oi', 'BTCUSDT', Date.UTC(2021, 5, 1));
+      await vi.runAllTimersAsync();
+      await expect(p).resolves.toEqual([]);
+      expect(codes).toEqual([]);
+      vi.stubGlobal('fetch', async () => ({ status: 200, json: async () => ({ retCode: 10001, retMsg: 'params error', result: { list: [] } }) }));
+      await expect(fetchBybitMonth('oi', 'BTCUSDT', Date.UTC(2021, 5, 1))).rejects.toThrow(/retCode 10001/);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('loads the cache as CoinData: venue BYBIT, the grid from the first kline month, series sorted, rows at or after end rejected', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bench-bybit-'));
+    try {
+      const m0 = Date.UTC(2021, 0, 1), end = Date.UTC(2021, 1, 1);
+      const put = (kind: 'kline' | 'funding' | 'oi', rows: string[][]): void => {
+        const f = bybitPath(root, kind, 'BTCUSDT', m0);
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, JSON.stringify(rows));
+      };
+      put('kline', [0, 1, 2].map((i) => [String(m0 + i * MIN), '100', '101', '99', '100', '5']));
+      put('funding', [[String(m0 + 8 * 3_600_000), '0.0002'], [String(m0), '0.0001'], [String(end), '0.9']]);
+      put('oi', [[String(m0), '10']]);
+      const cd = loadBybitCoin('BTC', end, root)!;
+      expect(cd.venue).toBe('BYBIT');
+      expect(cd.grid.span.t0Ms).toBe(m0);
+      expect(cd.grid.span.n).toBe((end - m0) / MIN);
+      expect([cd.grid.first, cd.grid.last]).toEqual([0, 2]);
+      expect(Array.from(cd.funding.ms)).toEqual([m0, m0 + 8 * 3_600_000]);
+      expect(Array.from(cd.funding.rate)).toEqual([0.0001, 0.0002]);
+      expect(cd.funding.rejected).toBe(1);
+      expect(Array.from(cd.oi.oi)).toEqual([10]);
+      expect(loadBybitCoin('ETH', end, root)).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+import { REGISTERED, DECISION_GRID } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
+
+describe('CH2 the registration and bench-spec REGISTERED carry the same numbers', () => {
+  const R = REGISTERED;
+  const md = R ? readFileSync(join(HERE, '..', '..', R.path), 'utf8') : '';
+  const line = (key: string): string => (new RegExp(`^${key}:(.*)$`, 'm').exec(md)?.[1] ?? '').replace(/`/g, '').trim();
+  /** The rows of the first table after a heading matching `re`, as trimmed cells. */
+  const table = (re: RegExp): string[][] => {
+    const m = re.exec(md);
+    if (!m) return [];
+    const after = md.slice(m.index + m[0].length);
+    const end = after.search(/^#{1,6}\s/m);
+    const lines = (end === -1 ? after : after.slice(0, end)).split('\n').map((l) => l.trim()).filter((l) => l.startsWith('|'));
+    return lines.slice(2).map((l) => l.split('|').slice(1, -1).map((c) => c.trim()));
+  };
+
+  it('is set, and its file exists', () => {
+    expect(R).not.toBeNull();
+    expect(md.length).toBeGreaterThan(0);
+  });
+  it('BASELINE m and seed, the bracket menu and the skeleton sha are the registered ones', () => {
+    const base = line('BASELINE');
+    expect(Number(/(?:^|[\s·])m:\s*(\d+)/.exec(base)?.[1])).toBe(R!.m);
+    expect(/(?:^|[\s·])seed:\s*([^\s·,;|]+)/.exec(base)?.[1]).toBe(R!.seed);
+    expect(line('BRACKET_MENU').split(/[\s,]+/).filter(Boolean)).toEqual(BRACKET_MENU.map((b) => b.id));
+    expect(R!.skeletonSha).toMatch(/^[0-9a-f]{64}$/);
+    expect(md).toContain(`\`${R!.skeletonSha}\``);
+  });
+  it('the decision grid table is bench-spec DECISION_GRID, row for row', () => {
+    const rows = table(/^- \*\*The decision-time grid\*\*.*$/m).map(([tf, c, o]) => ({ tf, cadenceMin: Number(c), offsetMin: Number(o) }));
+    expect(rows).toEqual(DECISION_GRID.map((g) => ({ ...g })));
+  });
+  it('the UNDERPOWERED table is REGISTERED.underpowered, cell for cell', () => {
+    const cells = table(/^### UNDERPOWERED cells.*$/m).flatMap(([tf, side, brs]) => brs.split(/[\s,]+/).filter(Boolean).map((b) => `${tf}|${side}|${b}`));
+    expect([...cells].sort()).toEqual([...R!.underpowered].sort());
+    expect(new Set(cells).size).toBe(cells.length);
+  });
+  it('the §5 floors and the slippage are the registered ones', () => {
+    expect(md).toMatch(new RegExp(`\\*\\*minNEff\\*\\* = ${R!.minNEff} trades`));
+    expect(md).toMatch(new RegExp(`\\*\\*B\\*\\* = ${R!.B} day resamples`));
+    expect(md).toMatch(new RegExp(`\\*\\*δ\\*\\* = ${R!.deltaR.toFixed(2)}R`));
+    for (const v of ['BINANCE', 'BYBIT', 'OKX', 'BITGET']) expect(R!.slippagePct[v]).toBe(0.05);
+    expect(md).toContain('**0.05 % of notional over the round trip** on every venue');
+  });
+});
+
+import { spansBoth } from '../../src/scripts/expectancy/bench/bench-sim.js';
+
+describe('CH2 the directionless both bound — a spanning bar between the first touches of the nearer and farther distance', () => {
+  // S1: stop 0.5 %, target 0.75 %: a = 0.5, b = 0.75, a spanning bar needs (H − L) ≥ 1.25 % of the entry (100).
+  const b = barriersOf(bracketById('S1@4h')!, null)!;
+  const m = 600;
+  const path = (moves: Record<number, [number, number]>) =>
+    pathIndex(grid(2 * 1440, 100, (i) => { const r = moves[i]; return r ? [100, r[0], r[1], 100, 1] : [100, 100, 100, 100, 1]; }));
+
+  it('the first bar to reach the nearer distance spans stop + target: counted, the same up or down', () => {
+    expect(spansBoth(path({ [m + 5]: [101, 99.7] }), m, b)).toBe(true);
+    expect(spansBoth(path({ [m + 5]: [100.3, 99] }), m, b)).toBe(true);
+  });
+  it('a spanning bar after the farther distance was first reached is not counted (the trade had already exited)', () => {
+    // bar m+3 reaches 0.8 % up (≥ b), spanning 0.8 % only; bar m+20 spans 2 %.
+    expect(spansBoth(path({ [m + 3]: [100.8, 100], [m + 20]: [101, 99] }), m, b)).toBe(false);
+    expect(spansBoth(path({ [m + 3]: [100, 99.2], [m + 20]: [101, 99] }), m, b)).toBe(false);
+  });
+  it('between the two first touches a spanning bar is counted; nothing reaches the nearer distance → not counted', () => {
+    // bar m+3 reaches 0.6 % (≥ a, < b); bar m+9 spans 1.4 %.
+    expect(spansBoth(path({ [m + 3]: [100.6, 100], [m + 9]: [100.7, 99.3] }), m, b)).toBe(true);
+    expect(spansBoth(path({ [m + 3]: [100.4, 99.6] }), m, b)).toBe(false);
+  });
+  it('only the hold is read: a spanning bar after the hold is not counted', () => {
+    expect(spansBoth(path({ [m + b.holdMin]: [101, 99] }), m, b)).toBe(false);
+    expect(spansBoth(path({ [m + b.holdMin - 1]: [101, 99] }), m, b)).toBe(true);
+  });
+});
+
+describe('CH2 the both bound is a bound: every simulated both, long or short, is counted (synthetic paths)', () => {
+  it('on a seeded random walk with heavy bars, both ⇒ spansBoth for every bracket shape and side; and it is not vacuous', () => {
+    let s = 7;
+    const rnd = (): number => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
+    let p = 100;
+    const g = grid(3 * 1440, 100, () => {
+      const o = p, c = o * (1 + (rnd() - 0.5) * 0.006 + (rnd() < 0.01 ? (rnd() - 0.5) * 0.06 : 0));
+      const hi = Math.max(o, c) * (1 + rnd() * 0.004 * (rnd() < 0.05 ? 5 : 1)), lo = Math.min(o, c) * (1 - rnd() * 0.004 * (rnd() < 0.05 ? 5 : 1));
+      p = c;
+      return [o, hi, lo, c, 1];
+    });
+    const px = pathIndex(g);
+    let boths = 0, counted = 0, n = 0;
+    for (const id of ['S1@4h', 'S2@4h', 'S6@24h', 'S8@8h', 'X1@4h']) {
+      const b = barriersOf(bracketById(id)!, null)!;
+      for (let m = 1; m + b.holdMin < g.span.n; m += 7) {
+        const bound = spansBoth(px, m, b);
+        n++; if (bound) counted++;
+        for (const side of ['long', 'short'] as const) {
+          const r = simulateEntry(px, null, m, side, b, T0 + 30 * DAY);
+          if (typeof r !== 'string' && r.kind === 'both') { boths++; expect(bound).toBe(true); }
+        }
+      }
+    }
+    expect(boths).toBeGreaterThan(0);
+    expect(counted).toBeLessThan(n);
+  });
+});

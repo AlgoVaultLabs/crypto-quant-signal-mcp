@@ -15,7 +15,7 @@
 //   fundingZ     null: the served z reads the server's own funding_history table, which has no archive.
 // An input with no archive at t takes the value the served path uses when the venue omits it: 0 for funding, open
 // interest and prevDayPx (src/lib/adapters/binance.ts `?? 0`), null for the funding z (a failed lookup).
-import type { Candle } from '../../../types.js';
+import type { Candle, ExchangeId } from '../../../types.js';
 import { TRADE_CALL_CANDLE_COUNT } from '../../../lib/serving-windows.js';
 import { intervalMsFor } from '../../../lib/candle-guard.js';
 import { sigma1hFromVolatilityRatio } from '../../../lib/pre-trade-calc.js';
@@ -37,6 +37,8 @@ export const DAY_MIN = 1440;
 
 /** The inputs of one served call, as bench-score.ts `scoreDecision` takes them. */
 export interface DecisionInputs {
+  /** The venue the call is served on (its candle step and live-price rule are the served ones for that venue). */
+  venue?: ExchangeId;
   coin: string;
   timeframe: string;
   nowMs: number;
@@ -106,7 +108,7 @@ export function inputsAt(cd: CoinData, tb: TfBars, m: number): DecisionInputs {
   const d = m - DAY_MIN;
   const prevDayPx = d >= 0 && g.has[d] ? g.O[d] : 0;
   return {
-    coin: cd.coin, timeframe: tb.tf, nowMs: t,
+    venue: cd.venue as ExchangeId, coin: cd.coin, timeframe: tb.tf, nowMs: t,
     candles: candlesAt(g, tb, m),
     fundingRate, fundingRateAnnualized: fundingRate * FUNDING_ANNUALIZATION,
     openInterest, prevDayPx, fundingZScore: null,

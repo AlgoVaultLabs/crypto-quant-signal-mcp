@@ -69,10 +69,10 @@ export async function runShards(mode: string, args: readonly string[], jobs: num
 export const shardOf = <T>(xs: readonly T[], i: number, n: number): T[] => xs.filter((_, k) => k % n === i);
 
 // ── skeleton ────────────────────────────────────────────────────────────────────────────────────────────────────
-export interface CoinSkeleton { coin: string; t0Ms: number; tfs: Record<string, { decisions: number; refused: number[]; calls: Array<[number, 0 | 1, number]> }> }
+export interface CoinSkeleton { venue?: string; coin: string; t0Ms: number; tfs: Record<string, { decisions: number; refused: number[]; calls: Array<[number, 0 | 1, number]> }> }
 
 export function skeletonOfCoin(cd: CoinData, tfs: readonly string[]): CoinSkeleton {
-  const out: CoinSkeleton = { coin: cd.coin, t0Ms: cd.grid.span.t0Ms, tfs: {} };
+  const out: CoinSkeleton = { venue: cd.venue, coin: cd.coin, t0Ms: cd.grid.span.t0Ms, tfs: {} };
   for (const tf of tfs) {
     const tb = tfBars(cd.grid, tf);
     const ms = decisionMinutes(cd, tf, CORPUS_FROM_MS, T_DIAG_END_MS);
@@ -94,7 +94,7 @@ export function skeletonLines(sks: readonly CoinSkeleton[]): string[] {
     for (const [tf, t] of Object.entries(sk.tfs)) {
       const per = new Map<string, number>();
       for (const [m, s] of t.calls) {
-        const k = `${tf}|${Math.floor((sk.t0Ms + m * MIN_MS) / DAY_MS)}|${VENUE}|${sk.coin}|${SIDES[s]}`;
+        const k = `${tf}|${Math.floor((sk.t0Ms + m * MIN_MS) / DAY_MS)}|${sk.venue ?? VENUE}|${sk.coin}|${SIDES[s]}`;
         per.set(k, (per.get(k) ?? 0) + 1);
       }
       for (const [k, n] of per) lines.push(`${k}|${n}`);
@@ -156,7 +156,7 @@ export function cellEntriesOfCoin(c: CoinCtx, tf: string, brackets: readonly Bra
         entries.push([Math.floor((c.cd.grid.span.t0Ms + m * MIN_MS) / DAY_MS), b.stopPct, c.cd.coin]);
         if (spansBoth(c.px, m, b)) spans++;
       }
-      out.push({ sk: cellSkeletonOf(tf, side, br.id, entries, slippagePct), drops, spans });
+      out.push({ sk: cellSkeletonOf(tf, side, br.id, entries, slippagePct, c.cd.venue), drops, spans });
     }
   }
   return out;
@@ -184,7 +184,7 @@ export function readOfCoin(c: CoinCtx, coinIdx: number, tf: string, br: Bracket,
     const drop = entryDrop(c, br, mm, side);
     if (drop !== null) { drops[drop] = (drops[drop] ?? 0) + 1; continue; }
     put(0, mm);
-    const key = stratumKey(c.cd.grid.span.t0Ms + mm * MIN_MS, VENUE, c.cd.coin, side);
+    const key = stratumKey(c.cd.grid.span.t0Ms + mm * MIN_MS, c.cd.venue, c.cd.coin, side);
     const g = byDay.get(key) ?? { n: 0, any: mm };
     g.n++;
     byDay.set(key, g);
@@ -208,12 +208,12 @@ export function sortRecords(recs: Float64Array): Float64Array {
 }
 
 /** The T1 trades of one arm from shard records, each built by bench-sim.ts `toTrade` (the one constructor). */
-export function tradesOf(recs: Float64Array, arm: number, br: Bracket, coins: readonly string[], side: TradeSide, slippagePct: number): Trade[] {
+export function tradesOf(recs: Float64Array, arm: number, br: Bracket, coins: readonly string[], side: TradeSide, slippagePct: number, venue: string = VENUE): Trade[] {
   const out: Trade[] = [];
   for (let i = 0; i < recs.length; i += REC) {
     if (recs[i] !== arm) continue;
     const r = { kind: KINDS[recs[i + 1]], stopPct: recs[i + 2], markPct: Number.isNaN(recs[i + 3]) ? null : recs[i + 3], fundingPct: recs[i + 4], exitIdx: -1 };
-    out.push(toTrade(r, br, VENUE, coins[recs[i + 6]], side, slippagePct, recs[i + 5]));
+    out.push(toTrade(r, br, venue, coins[recs[i + 6]], side, slippagePct, recs[i + 5]));
   }
   return out;
 }
