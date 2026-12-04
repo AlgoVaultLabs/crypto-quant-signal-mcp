@@ -438,8 +438,9 @@ describe('CH2 check venue BYBIT — the REST source, paged backward and cached a
   });
 });
 
-import { REGISTERED, DECISION_GRID } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { REGISTERED, DECISION_GRID, CORPUS_FROM_MS } from '../../src/scripts/expectancy/bench/bench-spec.js';
 import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
+import { CLUSTER_EDGE_CONTRACT } from '../../src/scripts/dwr-cluster-edge.js';
 
 describe('CH2 the registration and bench-spec REGISTERED carry the same numbers', () => {
   const R = REGISTERED;
@@ -483,6 +484,16 @@ describe('CH2 the registration and bench-spec REGISTERED carry the same numbers'
     for (const v of ['BINANCE', 'BYBIT', 'OKX', 'BITGET']) expect(R!.slippagePct[v]).toBe(0.05);
     expect(md).toContain('**0.05 % of notional over the round trip** on every venue');
   });
+  // AOE-EXPECTANCY-BENCH-W1-R2 contract item 1: every study setting a pass takes comes from REGISTERED — ρ̂'s draws K,
+  // the day floor and the windows join it, each the number the registration already names (none moves).
+  it('R2: REGISTERED carries ρ̂\'s K, the day floor and the windows, each the one the registration names', () => {
+    expect(md).toContain(`, ${R!.rhoK} per (coin, UTC day, bracket, side),`);
+    expect(R!.minDays).toBe(CLUSTER_EDGE_CONTRACT.minClusters);
+    expect(md).toMatch(new RegExp(`\\*\\*minDays\\*\\* = \`CLUSTER_EDGE_CONTRACT\\.minClusters\`.*imported \\(${R!.minDays}\\)`));
+    expect(R!.windows).toEqual({ corpusFromMs: CORPUS_FROM_MS, tDiagEndMs: T_DIAG_END_MS, rhoFromMs: RHO_WINDOW.fromMs, rhoEndMs: RHO_WINDOW.endMs });
+    expect(md).toContain(`**Entries** from ${new Date(R!.windows.corpusFromMs).toISOString().slice(0, 16)}Z`);
+    expect(md).toContain(`T_DIAG_END = ${new Date(R!.windows.tDiagEndMs).toISOString().slice(0, 16)}Z`);
+  });
   it('§5 and §8.1 name the ρ̂ window: Binance spot 1 m, 2019-01-01 → 2020-01-01, fundingR = 0', () => {
     const from = new Date(RHO_WINDOW.fromMs).toISOString().slice(0, 16), to = new Date(RHO_WINDOW.endMs).toISOString().slice(0, 16);
     const rho = /^- \*\*ρ\.\*\*.*$/m.exec(md)?.[0] ?? '';
@@ -494,8 +505,22 @@ describe('CH2 the registration and bench-spec REGISTERED carry the same numbers'
     }
     expect(rho).toContain('fundingR = 0');
   });
+  // AOE-EXPECTANCY-BENCH-W1-R2: §1 lists the refusals as bench-pass.ts has them — the one source of settings (each
+  // REGISTERED field a setting argument would have set), the operational arguments, the stamp, the pass manifest and
+  // the clean tree; none of W1's retired arguments or manifest keys.
+  it('R2: §1 lists the refusals as the code has them', () => {
+    const s1 = /^## 1\. Ordering[^\n]*\n([\s\S]*?)^## 2\./m.exec(md)?.[1] ?? '';
+    expect(s1).toContain('`bench-pass.ts settingsOf`');
+    for (const f of new Set(Object.values(SETTING_ARGS).map((v) => /REGISTERED\.(\w+)/.exec(v)![1]))) expect(s1, f).toContain(`\`${f}\``);
+    for (const a of new Set(Object.values(OPERATIONAL_ARGS).flat())) expect(s1, a).toContain(`\`${a}\``);
+    expect(s1).toContain(`{${STAMP_FIELDS.join(', ')}}`);
+    expect(s1).toContain('manifest {jobs, stamp}');
+    expect(s1).toContain('`git status --porcelain --untracked-files=no`');
+    for (const gone of ['--panel', '--cells', 'panel sha']) expect(s1, gone).not.toContain(gone);
+  });
 });
 
+import { OPERATIONAL_ARGS, SETTING_ARGS, STAMP_FIELDS } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { RHO_WINDOW, T_DIAG_END_MS } from '../../src/scripts/expectancy/bench/bench-spec.js';
 import { loadSpotCoin, spotSymbolOf, urlOf, localPath } from '../../src/scripts/expectancy/bench/bench-archive.js';
 import { zipSingle } from '../fixtures/regime-diag/synth-study.js';

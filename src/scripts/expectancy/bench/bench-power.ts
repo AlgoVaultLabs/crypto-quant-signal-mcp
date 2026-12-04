@@ -13,7 +13,7 @@ import { bracketById, kOf } from '../brackets.js';
 import { costR, pStarOf, versusBaseline, type Trade, type TradeSide } from '../expectancy.js';
 import { ALPHA } from '../../regime-diag/diag-spec.js';
 import { rngFor } from '../../regime-diag/rng.js';
-import { DAY_MS, VENUE } from './bench-spec.js';
+import { identifiable, DAY_MS, VENUE } from './bench-spec.js';
 
 /** One cell of the realized skeleton, by stratum (UTC day, coin): [day, coin, eligible entries], with the summed cost
  *  c in R (expectancy.ts `costR` per entry) and the summed stop % of its entries. Calls only, no outcome. */
@@ -133,4 +133,25 @@ export function iccOf(groups: readonly Float64Array[], B: number, seed: string):
   rs.sort((x, y) => x - y);
   const q = rs.length > 0 ? rs[Math.min(rs.length - 1, Math.ceil(0.975 * rs.length) - 1)] : NaN;
   return { rho, upper: Math.min(1, Math.max(0, q)), days: D, n: groups.reduce((s, g) => s + g.length, 0) };
+}
+
+// ── AOE-EXPECTANCY-BENCH-W1-R2: one m ──────────────────────────────────────────────────────────────────────────────
+/**
+ * The cells pass's power table at the registered m (`o.m`, REGISTERED.m): every venue's power and its read use one m.
+ * `mSkeleton` is the m this skeleton alone would give (`mOf`), reported beside it, never used; `expected` is the
+ * expected count of empty strata at `o.m`.
+ */
+export function cellsPowerOf(
+  all: ReadonlyArray<CellSkeleton & { drops: Partial<Record<string, number>> }>,
+  q: (bracket: string) => number,
+  o: Omit<PowerOpts, 'rho'> & { rhoOf: (c: CellSkeleton) => number },
+): { m: number; mSkeleton: number | null; expected: number; rows: Array<{ cell: string; identifiable: boolean; rho: number; n: number; strata: number; days: number; cMean: number; pStar: number; se: number; multiple: number; underpowered: boolean; drops: Partial<Record<string, number>>; reason: string }> } {
+  let mSkeleton: number | null;
+  try { mSkeleton = mOf(all, q).m; } catch { mSkeleton = null; }
+  const rows = all.map((c) => {
+    const rho = o.rhoOf(c);
+    const p = powerOf(c, { m: o.m, rho, B: o.B, seed: o.seed, slippagePct: o.slippagePct, minDays: o.minDays, deltaR: o.deltaR });
+    return { cell: `${c.tf}|${c.side}|${c.bracket}`, identifiable: identifiable(c.tf), rho, n: p.n, strata: p.strata, days: p.days, cMean: p.cMean, pStar: p.pStar, se: p.se, multiple: p.multiple, underpowered: !(p.multiple <= 1), drops: c.drops, reason: p.reason };
+  });
+  return { m: o.m, mSkeleton, expected: expectedEmpty(all, q, o.m), rows };
 }

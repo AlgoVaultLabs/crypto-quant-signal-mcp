@@ -4,9 +4,12 @@
 // once, and the registration (audits/aoe-expectancy-bench-preregistration-<date>.md) cites this file. Nothing here
 // is an outcome, a research figure or a vault figure.
 //
+// The one import is the estate's day floor (dwr-cluster-edge.ts), which REGISTERED.minDays carries: imported, not copied.
+//
 // WHAT IS NOT HERE, ON PURPOSE. The scorer, the verdict tail, the rule registry, the thresholds' fallbacks, the
 // candle-window split, the book-liveness test, the live-price rule and the interval table are imported from the
 // served tree by bench-score.ts and bench-window.ts. A copy here would drift; the parity tests would not see it.
+import { CLUSTER_EDGE_CONTRACT } from '../../dwr-cluster-edge.js';
 
 export const WAVE = 'AOE-EXPECTANCY-BENCH-W1';
 /** The fit venue (PROCEDURE §4e `FIT_VENUE: BINANCE`). */
@@ -109,7 +112,7 @@ export interface Registered {
   readonly seed: string;
   /** Bootstrap resamples of the UTC days. */
   readonly B: number;
-  /** n_eff floor in trades (§5). minDays is CLUSTER_EDGE_CONTRACT.minClusters, imported where it is used. */
+  /** n_eff floor in trades (§5). */
   readonly minNEff: number;
   /** Declared slippage, % of notional over the round trip, per venue (FEE_TIER text). */
   readonly slippagePct: Readonly<Record<string, number>>;
@@ -125,6 +128,13 @@ export interface Registered {
   /** sha256 of the R0 panel and pairs files per venue (registration §3 "Pinned inputs"): the only ones a pass takes
    *  (bench-pass.ts `beginPass`). */
   readonly inputs: Readonly<Record<string, { readonly panel: string; readonly pairs: string }>>;
+  /** ρ̂'s random entries per (coin, UTC day, bracket, side) (§5). AOE-EXPECTANCY-BENCH-W1-R2: every study setting a pass
+   *  takes comes from here (bench-pass.ts `settingsOf`), never from the CLI. */
+  readonly rhoK: number;
+  /** The day floor (§5): `CLUSTER_EDGE_CONTRACT.minClusters`, imported. */
+  readonly minDays: number;
+  /** The corpus and ρ̂ windows (§3, §5): this file's constants, carried here so the registration's sha binds them. */
+  readonly windows: Readonly<{ corpusFromMs: number; tDiagEndMs: number; rhoFromMs: number; rhoEndMs: number }>;
 }
 /** The registration's UNDERPOWERED table (§5), by timeframe|side: the cells not read on BINANCE. */
 const UNDERPOWERED_BY: Readonly<Record<string, string>> = Object.freeze({
@@ -166,4 +176,7 @@ export const REGISTERED: Registered | null = Object.freeze({
     BINANCE: Object.freeze({ panel: '6cfd462838e6bfbc8920dbae0f2aa1489a6df8352c673ba33074f644e47267d5', pairs: '962051ebc7f27bfe000bfecdfefa77d9a5130e6a84b9474671ab08ea4d8c6f85' }),
     BYBIT: Object.freeze({ panel: '27f17b6730a10a40c511eee4553acfa04b5c5acefbf7b71d65c651a8a9443bd4', pairs: '6b7a7d854d91cea83c27220dc64c5783772259b39bf7008f469169c92ee647ed' }),
   }),
+  rhoK: 4,
+  minDays: CLUSTER_EDGE_CONTRACT.minClusters,
+  windows: Object.freeze({ corpusFromMs: CORPUS_FROM_MS, tDiagEndMs: T_DIAG_END_MS, rhoFromMs: RHO_WINDOW.fromMs, rhoEndMs: RHO_WINDOW.endMs }),
 });
