@@ -119,6 +119,9 @@ export interface Registered {
   readonly deltaR: number;
   /** The cells listed UNDERPOWERED in the registration (powerAt multiple > 1): `tf|side|bracket`. Not read. */
   readonly underpowered: readonly string[];
+  /** sha256 of the registered ρ̂ output (`bench-run.ts rho`, RHO_WINDOW): the only ρ̂ file a cells pass takes once
+   *  registered (bench-pass.ts `rhoArgRefusal`). */
+  readonly rhoSha256: string;
 }
 /** The registration's UNDERPOWERED table (§5), by timeframe|side: the cells not read on BINANCE. */
 const UNDERPOWERED_BY: Readonly<Record<string, string>> = Object.freeze({
@@ -155,4 +158,5 @@ export const REGISTERED: Registered | null = Object.freeze({
   skeletonSha: '95f9a755ac9bf7800fab701546e769bb7be1b26f4ad8fc4c019dd2b788a6f12c',
   deltaR: 0.1,
   underpowered: Object.freeze(Object.entries(UNDERPOWERED_BY).flatMap(([k, v]) => v.split(', ').map((b) => `${k}|${b}`))),
+  rhoSha256: 'b96be56dd54889c6d7e4a89720332a14a6d77636fe3f84e806b2bc70d0833361',
 });
