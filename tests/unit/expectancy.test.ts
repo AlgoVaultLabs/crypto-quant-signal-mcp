@@ -21,10 +21,13 @@ const T0 = Date.UTC(2025, 0, 6);
 
 /** The registered bracket each k of these tests trades: a σ bracket where one exists (each trade carries its own stop %). */
 const BRACKET_OF_K: Record<number, string> = { 0.5: 'S9@24h', 1: 'S7@24h', 1.5: 'S1@24h', 2: 'S5@24h', 3: 'X2@24h' };
-/** A Binance taker trade at a 1 % stop (c = 0.10R) on its k's bracket, no slippage, no funding, unless overridden. */
+/** A long BTC Binance taker trade at a 1 % stop (c = 0.10R) on its k's bracket, no slippage, no funding, unless overridden. */
 function trade(o: Partial<Trade> & Pick<TradeOutcome, 'kind'>): Trade {
   const k = o.k ?? 2;
-  return { stopPct: 1, markPct: null, k, bracket: BRACKET_OF_K[k] ?? 'S5@24h', venue: 'BINANCE', tier: 'taker', slippagePct: 0, fundingR: 0, entryMs: T0, ...o };
+  return {
+    stopPct: 1, markPct: null, k, bracket: BRACKET_OF_K[k] ?? 'S5@24h', venue: 'BINANCE', coin: 'BTC', side: 'long', tier: 'taker',
+    slippagePct: 0, fundingR: 0, entryMs: T0, ...o,
+  };
 }
 const many = (n: number, o: Partial<Trade> & Pick<TradeOutcome, 'kind'>): Trade[] => Array.from({ length: n }, (_, i) => trade({ entryMs: T0 + i * 60_000, ...o }));
 const OPTS = { minNEff: 10, B: 2000, seed: 20261204 } as const;
@@ -91,8 +94,9 @@ describe('p* — the break-even target rate (1 + c) / (1 + k)', () => {
   });
 
   it('netE reports the same p* from its own mean cost (2 % and 0.5 % stops at the Binance taker fee)', () => {
-    for (const [stop, c] of [[2, 0.05], [0.5, 0.2]] as const) {
-      for (const k of [0.5, 1, 1.5, 2, 3]) {
+    // k = 1.5 is S1 alone, a fixed 0.5 % stop: the menu has no k = 1.5 bracket at a 2 % stop, so it is read at 0.5 % only.
+    for (const [stop, c, ks] of [[2, 0.05, [0.5, 1, 2, 3]], [0.5, 0.2, [0.5, 1, 1.5, 2, 3]]] as const) {
+      for (const k of ks) {
         const r = netE([trade({ kind: 'target', k, stopPct: stop }), trade({ kind: 'stop', k, stopPct: stop })]);
         expect(r.cMean).toBeCloseTo(c, 12);
         expect(r.pStar, `k ${k}, stop ${stop}`).toBeCloseTo(pStarOf(c, k), 12);
@@ -172,6 +176,23 @@ describe('netE — E = mean(R − fundingR − c)', () => {
     // A `both` is dropped from E, but its bracket is still the arm's: a bad one is counted all the same.
     expect(netE([...ok, trade({ kind: 'both', bracket: 'S2@12h' })]).counts.unbracketed).toBe(1);
   });
+
+  it('a fixed-% bracket fixes the stop: a trade at another stop % is unbracketed; a σ bracket\'s stop stays per trade', () => {
+    for (const [label, t, bad] of [
+      ['S2@24h at its 1 % stop', trade({ kind: 'target', bracket: 'S2@24h', stopPct: 1 }), 0],
+      ['S2@24h at 0.25 %', trade({ kind: 'target', bracket: 'S2@24h', stopPct: 0.25 }), 1],
+      ['S1@24h (k 1.5) at its 0.5 % stop', trade({ kind: 'stop', k: 1.5, stopPct: 0.5 }), 0],
+      ['S1@24h (k 1.5) at 1 %', trade({ kind: 'stop', k: 1.5, stopPct: 1 }), 1],
+      ['X1@72h at its 1 % stop', trade({ kind: 'timeout', k: 3, bracket: 'X1@72h', stopPct: 1, markPct: 0.3 }), 0],
+      ['X1@72h at 2 %', trade({ kind: 'timeout', k: 3, bracket: 'X1@72h', stopPct: 2, markPct: 0.3 }), 1],
+      ['a σ bracket (S5@24h) at 0.25 %', trade({ kind: 'target', bracket: 'S5@24h', stopPct: 0.25 }), 0],
+      ['a σ bracket (X2@24h) at 3.7 %', trade({ kind: 'stop', k: 3, stopPct: 3.7 }), 0],
+    ] as Array<[string, Trade, number]>) {
+      const r = netE([t]);
+      expect(r.counts.unbracketed, label).toBe(bad);
+      expect(Number.isNaN(r.e), label).toBe(bad === 1);
+    }
+  });
 });
 
 /** A simple symmetric walk from 0 to +k·s (target) or −s (stop), in whole steps: P(target first) = 1/(1 + k). */
@@ -235,7 +256,7 @@ describe('versusBaseline — E, E_random, ΔE and their lower bounds, clustered 
     for (let d = 0; d < 30; d++) {
       const kind = d % 5 < 3 ? 'target' : 'stop';
       for (let i = 0; i < 50; i++) cell.push(trade({ kind, k: 1, stopPct: 1, entryMs: T0 + d * DAY + i * 60_000 }));
-      random.push(trade({ kind: 'target', k: 1, entryMs: T0 + d * DAY + 7 }), trade({ kind: 'stop', k: 1, entryMs: T0 + d * DAY + 11 }));
+      for (let i = 0; i < 50; i++) random.push(trade({ kind: i % 2 ? 'target' : 'stop', k: 1, entryMs: T0 + d * DAY + i * 60_000 + 7 }));
     }
     const v = versusBaseline(cell, random, OPTS);
     expect(v.n).toBe(1500);
@@ -349,7 +370,116 @@ describe('versusBaseline — E, E_random, ΔE and their lower bounds, clustered 
       const late = trade({ kind: 'target', entryMs: T0 + 400 * DAY });
       const v = versusBaseline([...cell, late], random, OPTS);
       expect(v.verdict).toBe('INDETERMINATE');
-      expect(v.reason).toMatch(/1 cell day\(s\) have no random entry/);
+      expect(v.reason).toMatch(/1 stratum\(s\) .* in one arm only/);
+      // Entries match stratum for stratum, but every random entry of one day touched both barriers: that day has no null.
+      const day0 = (t: Trade): boolean => Math.floor(t.entryMs / DAY) === Math.floor(T0 / DAY);
+      const w = versusBaseline(cell, random.map((t) => (day0(t) ? { ...t, kind: 'both' as const } : t)), OPTS);
+      expect(w.verdict).toBe('INDETERMINATE');
+      expect(w.reason).toMatch(/1 cell day\(s\) have no random entry/);
+    });
+
+    it('a fixed-% bracket at another stop in either arm → INDETERMINATE (identical outcomes cannot PASS on a stop)', () => {
+      // Both arms S2@24h (k = 2, a 1 % stop), identical outcomes: 4 targets in 6 and 2 in 6 on alternate days.
+      const arm = (stopPct: number): Trade[] => {
+        const out: Trade[] = [];
+        for (let d = 0; d < 40; d++) {
+          for (let i = 0; i < 6; i++) out.push(trade({ kind: i < (d % 2 ? 2 : 4) ? 'target' : 'stop', bracket: 'S2@24h', stopPct, entryMs: T0 + d * DAY + i * 60_000 }));
+        }
+        return out;
+      };
+      const same = versusBaseline(arm(1), arm(1), OPTS);
+      expect(same.verdict).toBe('FAIL');
+      expect(same.deltaE).toBeCloseTo(0, 12);
+      for (const [label, c, r] of [['random at 0.25 %', arm(1), arm(0.25)], ['cell at 2 %', arm(2), arm(1)]] as Array<[string, Trade[], Trade[]]>) {
+        const v = versusBaseline(c, r, OPTS);
+        expect(v.verdict, label).toBe('INDETERMINATE');
+        expect(v.reason, label).toMatch(/bracket/);
+      }
+    });
+
+    describe('the random arm is stratum-proportional: one whole m ≥ 1 per (UTC day, venue, coin, side)', () => {
+      /** Each trade of `ts` repeated m times inside its own stratum (the same day, venue, coin and side). */
+      const times = (ts: Trade[], m: number): Trade[] => ts.flatMap((t) => Array.from({ length: m }, (_, j) => ({ ...t, entryMs: t.entryMs + 1 + j })));
+      const mixed: Trade[] = [];
+      for (let d = 0; d < 30; d++) {
+        for (let i = 0; i < 8; i++) {
+          mixed.push(trade({
+            kind: (d + i) % 3 === 0 ? 'target' : 'stop', entryMs: T0 + d * DAY + i * 60_000,
+            venue: i % 2 ? 'BITGET' : 'BINANCE', coin: i % 4 < 2 ? 'BTC' : 'ETH', side: i % 3 ? 'long' : 'short',
+          }));
+        }
+      }
+
+      it('a multi-venue, multi-coin, two-sided cell reads against its m-fold draw, and the comparator\'s own delta is zero', () => {
+        for (const m of [1, 2, 3]) {
+          const v = versusBaseline(mixed, times(mixed, m), OPTS);
+          expect(v.verdict, `m ${m}`).not.toBe('INDETERMINATE');
+          expect(v.m, `m ${m}`).toBe(m);
+          expect(v.deltaE, `m ${m}`).toBeCloseTo(0, 12);
+          expect(v.eRandom, `m ${m}`).toBeCloseTo(netE(mixed).e, 12);
+        }
+      });
+
+      it('a BINANCE cell against a BITGET random arm, a coin or a side mismatch → INDETERMINATE', () => {
+        const on = (ts: Trade[], o: Partial<Trade>): Trade[] => ts.map((t) => ({ ...t, ...o }));
+        const c = on(mixed, { venue: 'BINANCE' });
+        for (const [label, r] of [
+          ['random on BITGET', on(c, { venue: 'BITGET' })],
+          ['random on ETH only', on(c, { coin: 'ETH' })],
+          ['random short only', on(c, { side: 'short' })],
+          ['random with the sides swapped', c.map((t) => ({ ...t, side: t.side === 'long' ? 'short' as const : 'long' as const }))],
+        ] as Array<[string, Trade[]]>) {
+          const v = versusBaseline(c, r, OPTS);
+          expect(v.verdict, label).toBe('INDETERMINATE');
+          expect(v.reason, label).toMatch(/stratum/);
+        }
+      });
+
+      it('a missing stratum, an extra one, or a stratum in one arm only → INDETERMINATE', () => {
+        const r2 = times(mixed, 2);
+        const drop = (ts: Trade[], f: (t: Trade) => boolean): Trade[] => ts.filter((t) => !f(t));
+        const ethShortDay3 = (t: Trade): boolean => t.coin === 'ETH' && t.side === 'short' && Math.floor(t.entryMs / DAY) === Math.floor(T0 / DAY) + 3;
+        expect(mixed.some(ethShortDay3)).toBe(true);
+        for (const [label, c, r] of [
+          ['random lacks one stratum', mixed, drop(r2, ethShortDay3)],
+          ['cell lacks one stratum', drop(mixed, ethShortDay3), r2],
+          ['random has a day the cell has not', mixed, [...r2, trade({ kind: 'stop', entryMs: T0 + 90 * DAY }), trade({ kind: 'stop', entryMs: T0 + 90 * DAY + 1 })]],
+        ] as Array<[string, Trade[], Trade[]]>) {
+          const v = versusBaseline(c, r, OPTS);
+          expect(v.verdict, label).toBe('INDETERMINATE');
+          expect(v.reason, label).toMatch(/one arm only/);
+        }
+      });
+
+      it('a non-whole, uneven or sub-unit multiple → INDETERMINATE', () => {
+        const half = mixed.filter((_, i) => i % 2 === 0);
+        const evenDay = (t: Trade): boolean => Math.floor(t.entryMs / DAY) % 2 === 0;
+        for (const [label, c, r] of [
+          ['m = 1.5', times(half, 2), times(half, 3)],
+          ['m = 2 on even days, 3 on odd', mixed, [...times(mixed.filter(evenDay), 2), ...times(mixed.filter((t) => !evenDay(t)), 3)]],
+          ['m = 1 in one stratum, 2 in the rest', mixed, [...times(mixed.slice(0, 1), 1), ...times(mixed.slice(1), 2)]],
+          ['m = 1/2', times(mixed, 2), mixed],
+        ] as Array<[string, Trade[], Trade[]]>) {
+          const v = versusBaseline(c, r, OPTS);
+          expect(v.verdict, label).toBe('INDETERMINATE');
+          expect(v.reason, label).toMatch(/not stratum-proportional/);
+        }
+      });
+
+      it('a trade without a stratum key, or a declared slippage that differs inside a stratum → INDETERMINATE', () => {
+        for (const [label, c, r, why] of [
+          ['a cell trade with no coin', [...mixed.slice(1), { ...mixed[0], coin: '' }], mixed, /stratum key/],
+          ['a random trade with side BUY', mixed, [...mixed.slice(1), { ...mixed[0], side: 'BUY' as never }], /stratum key/],
+          ['the random arm at another slippage', mixed, mixed.map((t) => ({ ...t, slippagePct: 0.05 })), /slippage/],
+        ] as Array<[string, Trade[], Trade[], RegExp]>) {
+          const v = versusBaseline(c, r, OPTS);
+          expect(v.verdict, label).toBe('INDETERMINATE');
+          expect(v.reason, label).toMatch(why);
+        }
+        // A slippage declared per venue, alike in both arms, is a declaration, not a mismatch.
+        const perVenue = mixed.map((t) => ({ ...t, slippagePct: t.venue === 'BITGET' ? 0.04 : 0.02 }));
+        expect(versusBaseline(perVenue, times(perVenue, 2), OPTS).verdict).not.toBe('INDETERMINATE');
+      });
     });
   });
 });

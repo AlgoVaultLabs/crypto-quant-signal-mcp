@@ -17,7 +17,7 @@
 //
 // THE CLAIM A CELL PROVES (versusBaseline): LB(E) > 0 AND LB(ΔE) > 0, ΔE = E − E_random, one-sided at diag-spec.ts
 // `ALPHA`, clustered by the UTC day of entry. Three states: PASS · FAIL · INDETERMINATE (n_eff below the declared
-// floor, or any NaN / ±Infinity / unpriced input, or a baseline that is not matched on bracket, fee tier and entry day).
+// floor, or any NaN / ±Infinity / unpriced input, or a baseline that is not matched on bracket, fee tier and stratum).
 //
 // THE CLUSTERED STATISTIC (R0). The paired day-cluster bootstrap of regime-challenge/paired-stats.ts: `pairedStat`
 // (θ = cell − random, both arms re-evaluated on the same resample) under regime-diag/engine.ts `bootstrap` (whole
@@ -29,16 +29,20 @@
 // (ports of cluster-perm-stats.py). src/scripts/edge-stats.ts holds no clustered statistic (Wilson, PT, BH and
 // Bonferroni are row-level), so it is not used. No interval is implemented here.
 //
-// THE COMPARATOR IS MATCHED ON THE CLUSTER. E_random is the random arm's per-day mean weighted by the CELL's trades
-// per day, so the cell and its null weigh every day alike and the comparator moves with the day mix by construction
-// (a cross-population delta is about the thing under test only when the comparator's own delta is zero). When the
-// random draw is day-proportional it equals the random arm's own E. A cell day without a random entry has no null:
-// the baseline is not matched on entry day (BASELINE: match keys) and the reading is INDETERMINATE.
-//
-// THE COMPARATOR IS MATCHED ON THE BRACKET AND THE TIER. Every trade names its bracket id; the id resolves through
-// brackets.ts `bracketById` and the trade's k must be `kOf` of that bracket, or the trade is UNBRACKETED and poisons
-// its arm, as an unpriced one does. versusBaseline reads only when both arms together carry exactly one bracket id
-// and one fee tier. k alone is no match: S2@24h, S2@4h and S5@24h all have k = 2 and are three different exits.
+// THE COMPARATOR'S OWN DELTA IS ZERO BY CONSTRUCTION. A cross-population delta is about the thing under test only
+// when nothing but the entry differs between the arms, so versusBaseline reads only when every declared input matches:
+//   - THE BRACKET AND THE TIER. Every trade names its bracket id; the id resolves through brackets.ts `bracketById`,
+//     the trade's k must be `kOf` of that bracket, and a fixed-% bracket (every bracket but a σ one) fixes the stop,
+//     so the trade's stop % must be the bracket's; otherwise the trade is UNBRACKETED and poisons its arm, as an
+//     unpriced one does. Both arms together carry exactly one bracket id and one fee tier. k alone is no match:
+//     S2@24h, S2@4h and S5@24h all have k = 2. A σ bracket's stop is each trade's own multiple of σ_H.
+//   - THE STRATUM. A stratum is (UTC day of entry, venue, coin, side). The random arm is STRATUM-PROPORTIONAL: one
+//     whole m ≥ 1 with n_random(s) = m · n_cell(s) in every stratum s, counted over entries (a `both` is an entry),
+//     and no stratum in one arm only. Then the plain means are mix-matched in day, venue, coin and side, fees
+//     included, and a multi-venue study stays legal. The declared slippage is one value per stratum across both arms.
+// E_random is the random arm's per-day mean weighted by the CELL's scored trades per day, so the cell and its null
+// weigh every day alike; on a stratum-proportional draw it equals the random arm's own E. A cell day whose random
+// entries were all dropped (`both`) has no null and the reading is INDETERMINATE.
 import { bracketById, kOf } from './brackets.js';
 import { VENUE_FEE_ROWS, takerFeeBps } from '../../lib/venue-fees.js';
 import { iccAnova, kishNEff, mStar } from '../ads1/core.js';
@@ -60,20 +64,27 @@ export interface TradeOutcome {
   readonly markPct: number | null;
 }
 
+export type TradeSide = 'long' | 'short';
+
 /** One scored trade of a cell or of its random baseline. No field has a default. */
 export interface Trade extends TradeOutcome {
-  /** The registered bracket the trade exits on (brackets.ts `BRACKET_MENU` id, e.g. `S2@24h`). */
+  /** The registered bracket the trade exits on (brackets.ts `BRACKET_MENU` id, e.g. `S2@24h`). A fixed-% bracket's
+   *  trade carries the bracket's own stop as `stopPct`. */
   readonly bracket: string;
   /** The bracket's R:R, target ÷ stop: must equal brackets.ts `kOf(bracketById(bracket))`. */
   readonly k: number;
-  /** The venue whose fee row prices the round trip (venue-fees.ts `exchange`). */
+  /** The venue whose fee row prices the round trip (venue-fees.ts `exchange`). A stratum key. */
   readonly venue: string;
+  /** The traded coin. A stratum key. */
+  readonly coin: string;
+  /** The side of the entry. A stratum key. */
+  readonly side: TradeSide;
   readonly tier: FeeTier;
-  /** Declared slippage and spread, % of notional over the whole round trip. */
+  /** Declared slippage and spread, % of notional over the whole round trip: one value per stratum across both arms. */
   readonly slippagePct: number;
   /** Funding over the hold, in R, by side: + paid, − received. */
   readonly fundingR: number;
-  /** Entry instant, epoch ms. Its UTC day is the independence unit. */
+  /** Entry instant, epoch ms. Its UTC day is the independence unit and a stratum key. */
   readonly entryMs: number;
 }
 
@@ -125,7 +136,8 @@ export interface NetE {
   k: number;
   pStar: number;
   cMean: number;
-  /** `unbracketed`: the bracket id does not resolve, or the trade's k is not that bracket's k. */
+  /** `unbracketed`: the bracket id does not resolve, the trade's k is not that bracket's k, or a fixed-% bracket's
+   *  trade is at another stop %. */
   counts: { target: number; stop: number; timeout: number; both: number; unpriced: number; nonFinite: number; unbracketed: number };
 }
 
@@ -140,7 +152,7 @@ function score(trades: readonly Trade[]): Scored {
   for (const t of trades) {
     brackets.add(String(t.bracket)); tiers.add(String(t.tier));
     const br = bracketById(t.bracket);
-    if (br === null || t.k !== kOf(br)) { counts.unbracketed++; continue; }
+    if (br === null || t.k !== kOf(br) || (!br.sigma && t.stopPct !== br.stop)) { counts.unbracketed++; continue; }
     const r = tradeR(t, t.k);
     if (r === null) { counts.both++; continue; }
     const c = costR(t.venue, t.stopPct, t.tier, t.slippagePct);
@@ -180,6 +192,43 @@ function nEffOf(v: readonly number[], day: readonly number[]): number | null {
   return kishNEff(v.length, sizes, rho);
 }
 
+const SIDES: ReadonlySet<unknown> = new Set<TradeSide>(['long', 'short']);
+/** The stratum of an entry: UTC day, venue, coin, side; null when any part is missing. */
+function stratumOf(t: Trade): string | null {
+  const d = utcDay(t.entryMs);
+  const named = (x: unknown): boolean => typeof x === 'string' && x !== '';
+  if (!Number.isFinite(d) || !named(t.venue) || !named(t.coin) || !SIDES.has(t.side)) return null;
+  return JSON.stringify([d, t.venue, t.coin, t.side]);
+}
+
+/** The random arm's one whole multiple m of the cell, stratum for stratum, or the reason there is none. */
+function strataMultiple(cell: readonly Trade[], random: readonly Trade[]): { m: number } | { reason: string } {
+  const n = new Map<string, [number, number]>(), slip = new Map<string, Set<number>>();
+  let unkeyed = 0;
+  for (const [arm, ts] of [[0, cell], [1, random]] as const) {
+    for (const t of ts) {
+      const s = stratumOf(t);
+      if (s === null) { unkeyed++; continue; }
+      const c = n.get(s) ?? [0, 0];
+      c[arm]++;
+      n.set(s, c);
+      slip.set(s, (slip.get(s) ?? new Set<number>()).add(t.slippagePct));
+    }
+  }
+  if (unkeyed > 0) return { reason: `${unkeyed} trade(s) without a stratum key (UTC day, venue, coin, side long | short)` };
+  const oneArm = [...n.values()].filter(([c, r]) => c === 0 || r === 0).length;
+  if (oneArm > 0) return { reason: `the baseline is not stratum-matched: ${oneArm} stratum(s) (UTC day, venue, coin, side) in one arm only` };
+  const slipped = [...slip.values()].filter((x) => x.size > 1).length;
+  if (slipped > 0) return { reason: `the declared slippage differs inside ${slipped} stratum(s): one value per stratum across both arms` };
+  const ms = new Set([...n.values()].map(([c, r]) => r / c));
+  const m = [...ms][0];
+  if (ms.size !== 1 || !Number.isInteger(m) || m < 1) {
+    const shown = [...ms].slice(0, 4).map((x) => +x.toFixed(4)).join(', ');
+    return { reason: `the random arm is not stratum-proportional: n_random ÷ n_cell is ${shown}${ms.size > 4 ? ', …' : ''} across strata, not one whole m ≥ 1` };
+  }
+  return { m };
+}
+
 export interface VersusOpts {
   /** The cell's n_eff floor, in trades (the registration's §5 floor). No default. */
   readonly minNEff: number;
@@ -200,6 +249,8 @@ export interface Versus {
   lbE: number; ubE: number; lbRandom: number; ubRandom: number; lbDeltaE: number; ubDeltaE: number;
   /** The cell's scored trades, its n_eff, the random arm's scored trades, and the cell's UTC days. */
   n: number; nEff: number | null; nRandom: number; days: number;
+  /** The random arm's entries per cell entry in every stratum; NaN until the strata match. */
+  m: number;
   B: number;
   cell: NetE; random: NetE;
 }
@@ -223,7 +274,7 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
   const out: Versus = {
     verdict: 'INDETERMINATE', reason: '', alpha: ALPHA,
     e: NaN, eRandom: NaN, deltaE: NaN, lbE: NaN, ubE: NaN, lbRandom: NaN, ubRandom: NaN, lbDeltaE: NaN, ubDeltaE: NaN,
-    n: a.v.length, nEff: null, nRandom: b.v.length, days: 0, B: 0, cell: read(a), random: read(b),
+    n: a.v.length, nEff: null, nRandom: b.v.length, days: 0, m: NaN, B: 0, cell: read(a), random: read(b),
   };
   const refuse = (reason: string): Versus => ({ ...out, verdict: 'INDETERMINATE', reason });
 
@@ -240,6 +291,9 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
   if (ids.size !== 1) return refuse(`the baseline is not same-bracket: the arms carry ${ids.size} bracket ids (${[...ids].join(', ')})`);
   const tiers = new Set([...a.tiers, ...b.tiers]);
   if (tiers.size !== 1) return refuse(`the baseline is not same-tier: the arms carry ${tiers.size} fee tiers (${[...tiers].join(', ')})`);
+  const strata = strataMultiple(cell, random);
+  if ('reason' in strata) return refuse(strata.reason);
+  out.m = strata.m;
 
   // Per UTC day of the cell: Σ net R and n of the cell, and the random arm's mean on that day weighted by the cell's n.
   const sum = (s: Scored): Map<number, { s: number; n: number }> => {

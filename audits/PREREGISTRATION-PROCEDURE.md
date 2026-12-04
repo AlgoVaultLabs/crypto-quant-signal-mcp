@@ -141,7 +141,7 @@ _Origin: `OPS-PREREG-FIT-VENUE-GATE-W1`. Mr.1's ruling of 2026-11-18 (vault `Cow
 - **R**: +k on the target, −1 on the stop, the mark-to-market return over the stop at the hold end. A bar that touches both barriers has no R; it is dropped and counted.
 - **c**: (2 × the venue's per-side fee + the declared slippage) ÷ the trade's own stop, all in percent. The fee is the venue's row in `src/lib/venue-fees.ts`; a venue with no row is unpriced, never priced at a default.
 - **E** = mean(R − funding in R − c), funding per trade and by side. The break-even target rate is p* = (1 + c̄) ÷ (1 + k).
-- **The claim a cell proves**: LB(E) > 0 and LB(E − E_random) > 0, one-sided at the registered α, clustered by the UTC day of entry, with n_eff beside n. Below the declared n_eff floor, or on any non-finite or unpriced input, the reading is INDETERMINATE.
+- **The claim a cell proves**: LB(E) > 0 and LB(E − E_random) > 0, one-sided at the registered α, clustered by the UTC day of entry, with n_eff beside n. Below the declared n_eff floor, on any non-finite or unpriced input, or against a baseline that is not matched (below), the reading is INDETERMINATE.
 
 The bracket menu is frozen in `src/scripts/expectancy/brackets.ts`: the regime diagnostic's shapes at each of its holds, imported from `src/scripts/regime-diag/diag-spec.ts`, plus two extras at k = 3 (`X1` 1 % / 3 %, `X2` 1σ_H / 3σ_H) at every hold. A bracket id names a shape at a hold: `S2@24h`, `X2@0.5h`.
 
@@ -151,12 +151,12 @@ The bracket menu is frozen in `src/scripts/expectancy/brackets.ts`: the regime d
 EXPECTANCY_STUDY: <the study, in a phrase>
 BRACKET_MENU: S2@24h, S5@24h, X1@24h, X2@24h
 FEE_TIER: taker · BINANCE, BYBIT, OKX, BITGET
-BASELINE: same-bracket random entry · match: coin, entry day, side mix, bracket · seed: <seed>
+BASELINE: same-bracket random entry · match: coin, venue, entry day, side mix, bracket · seed: <seed>
 ```
 
 - **`BRACKET_MENU:`** names every bracket the study reads, by id; every id must resolve through `bracketById`. An id outside the menu is refused, never read as its nearest neighbour; a new bracket enters the menu in its own wave first.
 - **`FEE_TIER:`** names `taker` or `maker`, then the venues whose fee rows price the round trip; each must have a row in `src/lib/venue-fees.ts`. Slippage has no measured figure, so the registration states its assumption in its own text.
-- **`BASELINE:`** names the `same-bracket random entry`, its match keys — `coin`, `entry day`, `side mix` and `bracket`, each required, more allowed — and its `seed`. Matching on entry day is what lets E_random weigh the days as the cell does: the comparator is matched on the cluster, so a cell day with no random entry makes the reading INDETERMINATE.
+- **`BASELINE:`** names the `same-bracket random entry`, its match keys — `coin`, `entry day`, `side mix` and `bracket`, each required, and `venue`, which the module matches in every study; more allowed — and its `seed`. The match is stratum for stratum. A stratum is (UTC day of entry, venue, coin, side), and the bench draws one whole multiple **m** ≥ 1 of random entries per real entry, inside that entry's stratum: n_random = m · n_cell in every stratum, and no stratum in one arm only. Then the comparator's own delta is zero by construction — day mix, venue fees, coin and side alike — and a multi-venue study stays legal. The random arm also carries the cell's bracket, its fixed stop (a σ bracket's stop is each entry's own), its fee tier, and one declared slippage per stratum. `versusBaseline` reads a baseline matched any other way as INDETERMINATE, as it does a cell day whose random entries all touched both barriers.
 
 The separator is free and tokens may be backticked. A mention mid-line, indented or quoted is not a declaration.
 
