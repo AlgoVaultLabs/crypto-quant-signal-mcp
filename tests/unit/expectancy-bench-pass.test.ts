@@ -5,13 +5,13 @@
 //   R2: (1) one source for settings · (2) one stamp {pass, venue, head, registrationSha, inputs} · (3) a clean tree for
 //   every pass · (4) the read shard's skip, tested · (5) the class test over every (pass × consumed artifact × field).
 import { describe, it, expect, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import {
   beginPass, beginShard, BINDING, canonicalJson, cellsFileOf, INPUT_FILE, MANIFEST, notReadOf, openPass, OPERATIONAL_ARGS, PASS_DIR, PASS_INPUTS,
-  readPass, readPreflight, readShardCoins, registrationShaOf, rhoArgRefusal, settingsOf, SETTING_ARGS, sha256Hex, SHARD_ARGS, skeletonFilesSha,
+  readPass, readPreflight, readShardCoins, registrationShaOf, repoPathRefusal, rhoArgRefusal, settingsOf, SETTING_ARGS, sha256Hex, SHARD_ARGS, skeletonFilesSha,
   STAMP_FIELDS, stampOf, type Begun, type Exec, type InputName, type PassCtx, type PassManifest, type PassName, type ShardCtx, type Stamp,
 } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { cellSkeletonOf, cellsPowerOf, mOf, powerOf } from '../../src/scripts/expectancy/bench/bench-power.js';
@@ -647,5 +647,98 @@ describe('the CLI passes: once registered, operational arguments only, every inp
     expect(cli(['rho', ...common, '--out', join(cache, 'r.json')], cache)).toMatch(/^EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — panel .*≠ registered/);
     expect(cli(['cells', ...common], cache)).toMatch(/^EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — panel .*≠ registered/);
     expect(existsSync(run)).toBe(false);
+  });
+});
+
+describe('R2 review-3 F2 — no bench output resolves under the repository (repoPathRefusal)', () => {
+  const ROOT = realpathSync(join(__dirname, '..', '..'));
+  it('refuses a path whose realpath (or the realpath of its nearest existing parent) is under the repository; not one outside it', () => {
+    const out = tmp('bench-repo-');
+    symlinkSync(ROOT, join(out, 'link'));
+    const under: Array<[string, string]> = [
+      ['the repository root', ROOT],
+      ['an existing file', join(ROOT, 'package.json')],
+      ['a new file at the root', join(ROOT, '.bench-repo-probe.json')],
+      ['a new path under an existing directory', join(ROOT, 'audits', 'no-such-dir', 'x.json')],
+      ['a relative path', relative(process.cwd(), join(ROOT, 'audits', 'x.json')) || '.'],
+      ['a new path through a symlink outside the repository', join(out, 'link', 'no-such-dir', 'x.json')],
+      ['an existing directory through that symlink', join(out, 'link', 'audits')],
+    ];
+    for (const [why, p] of under) expect(repoPathRefusal('--out', p, ROOT), why).toMatch(/^--out .+ resolves under the repository /);
+    expect(repoPathRefusal('--run', join(ROOT, 'x'), join(out, 'link')), 'the repository named through a symlink').toMatch(/^--run /);
+    const outside: Array<[string, string]> = [
+      ['a temporary directory', join(out, 'run')],
+      ['a sibling whose name starts with the root name', `${ROOT}-sibling/x.json`],
+      ['the parent of the repository', dirname(ROOT)],
+    ];
+    for (const [why, p] of outside) expect(repoPathRefusal('--out', p, ROOT), why).toBeNull();
+  });
+
+  const cli = (args: string[], cache: string): Promise<{ code: number | null; out: string; err: string }> => new Promise((res) => {
+    const p = spawn(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(ROOT, 'src/scripts/expectancy/bench/bench-run.ts'), ...args], { cwd: ROOT, env: { ...process.env, EXPECTANCY_BENCH_CACHE: cache } });
+    let out = '', err = '';
+    p.stdout.on('data', (b) => { out += String(b); });
+    p.stderr.on('data', (b) => { err += String(b); });
+    p.on('close', (code) => res({ code, out: out.trim(), err }));
+  });
+  /** At most `n` at once: each case is one tsx process. */
+  const pooled = async <T, R>(xs: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> => {
+    const rs: R[] = new Array(xs.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: n }, async () => { while (next < xs.length) { const i = next++; rs[i] = await f(xs[i]); } }));
+    return rs;
+  };
+  it('every --out and --run (its default included) of every pass is refused under the repository by the token of its mode, naming the flag, exit 3; outside it is not', { timeout: 180_000 }, async () => {
+    const cache = tmp('bench-cli-repo-'), run = join(cache, 'run');
+    writeFileSync(join(cache, 'panel.txt'), 'AAA\n');
+    writeFileSync(join(cache, 'pairs.txt'), '');
+    writeFileSync(join(cache, 'rows.txt'), '');
+    const probe = join(ROOT, '.bench-repo-refusal-probe'), uOut = join(probe, 'o.json'), uRun = join(probe, 'run'), uCache = join(probe, 'cache');
+    const tok = (t: string): string => `EXPECTANCY_BENCH_${t}VERDICT=INDETERMINATE — `;
+    // [label, args, cache, the refusal's first words]
+    const refused: Array<[string, string[], string, string]> = [
+      ['parity --out', ['parity', '--coins', 'AAA', '--out', uOut], cache, `${tok('PARITY_')}--out ${uOut} resolves under the repository `],
+      ['agreement --out', ['agreement', '--rows', join(cache, 'rows.txt'), '--out', uOut], cache, `${tok('AGREEMENT_')}--out ${uOut} resolves under the repository `],
+      ['rho --out', ['rho', '--run', run, '--jobs', '2', '--out', uOut], cache, `${tok('RHO_')}--out ${uOut} resolves under the repository `],
+      ['rho --run', ['rho', '--run', uRun, '--jobs', '2', '--out', join(cache, 'r.json')], cache, `${tok('RHO_')}--run ${uRun} resolves under the repository `],
+      ['rho default --run', ['rho', '--jobs', '2', '--out', join(cache, 'r.json')], uCache, `${tok('RHO_')}--run (default) ${join(uCache, 'run')} resolves under the repository `],
+      ['read --out', ['read', '--run', run, '--jobs', '2', '--out', uOut], cache, `${tok('')}--out ${uOut} resolves under the repository `],
+      ['read --run', ['read', '--run', uRun, '--jobs', '2', '--out', join(cache, 'o.json')], cache, `${tok('')}--run ${uRun} resolves under the repository `],
+      ['read default --run', ['read', '--jobs', '2', '--out', join(cache, 'o.json')], uCache, `${tok('')}--run (default) ${join(uCache, 'run')} resolves under the repository `],
+      ['skeleton --run', ['skeleton', '--run', uRun, '--jobs', '2'], cache, `${tok('SKELETON_')}--run ${uRun} resolves under the repository `],
+      ['skeleton default --run', ['skeleton', '--jobs', '2'], uCache, `${tok('SKELETON_')}--run (default) ${join(uCache, 'run')} resolves under the repository `],
+      ['cells --run', ['cells', '--run', uRun, '--jobs', '2'], cache, `${tok('CELLS_')}--run ${uRun} resolves under the repository `],
+      ['cells default --run', ['cells', '--jobs', '2'], uCache, `${tok('CELLS_')}--run (default) ${join(uCache, 'run')} resolves under the repository `],
+      ['cells default --run, check venue', ['cells', '--venue', 'BYBIT', '--jobs', '2'], uCache, `${tok('CELLS_')}--run (default) ${join(uCache, 'run-BYBIT')} resolves under the repository `],
+    ];
+    const shards = (['skeleton', 'rho', 'cells', 'read'] as const).map((p): [string, string[], string] =>
+      [`${p}-shard --run`, [`${p}-shard`, '--run', uRun, '--shard', '0', '--of', '1', '--hold', String(HOLDS_H[0])], `SHARD_REFUSED — ${p} shard 0: --run ${uRun} resolves under the repository `]);
+    const notRefused: Array<[string, string[], string, string]> = [
+      ['parity --out outside: written', ['parity', '--coins', 'AAA', '--out', join(cache, 'p.json')], tok('PARITY_'), join(cache, 'p.json')],
+      ['agreement --out outside: written', ['agreement', '--rows', join(cache, 'rows.txt'), '--out', join(cache, 'a.json')], tok('AGREEMENT_'), join(cache, 'a.json')],
+      ['rho outside', ['rho', '--run', run, '--jobs', '2', '--out', join(cache, 'r.json')], tok('RHO_'), ''],
+      ['read outside', ['read', '--run', run, '--jobs', '2', '--out', join(cache, 'o.json')], tok(''), ''],
+      ['skeleton outside', ['skeleton', '--run', run, '--jobs', '2'], tok('SKELETON_'), ''],
+      ['cells outside', ['cells', '--run', run, '--jobs', '2'], tok('CELLS_'), ''],
+    ];
+    const [r1, r2, r3] = await Promise.all([
+      pooled(refused, 4, ([, a, c]) => cli(a, c)),
+      pooled(shards, 2, ([, a]) => cli(a, cache)),
+      pooled(notRefused, 2, ([, a]) => cli(a, cache)),
+    ]);
+    refused.forEach(([label, , , want], i) => {
+      expect(r1[i].out.split('\n').pop()!.slice(0, want.length), label).toBe(want);
+      expect(r1[i].code, label).toBe(3);
+    });
+    shards.forEach(([label, , want], i) => {
+      expect(r2[i].err, label).toContain(want);
+      expect(r2[i].code, label).not.toBe(0);
+    });
+    notRefused.forEach(([label, , token, written], i) => {
+      expect(r3[i].out, label).not.toContain('resolves under the repository');
+      expect(r3[i].out.split('\n').pop()!.startsWith(token), label).toBe(true);
+      if (written) expect(existsSync(written), label).toBe(true);
+    });
+    expect(existsSync(probe)).toBe(false);
   });
 });
