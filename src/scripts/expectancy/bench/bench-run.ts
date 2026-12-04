@@ -343,10 +343,10 @@ async function cells(): Promise<number> {
   const rhoMap = rhoArg !== '' && fs.existsSync(rhoArg) ? (JSON.parse(fs.readFileSync(rhoArg, 'utf8')) as { rho: Record<string, { upper: number }> }).rho : null;
   const rhoOf = (side: string, bracket: string): number => (rhoMap ? rhoMap[`${side}|${bracket}`]?.upper ?? NaN : Number(rhoArg));
   if (!out || (rhoMap === null && !Number.isFinite(Number(rhoArg))) || !Number.isFinite(slip) || seed === '') { console.log('EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — --out, --rho (FILE or NUMBER), --slippage and --seed are required'); return 3; }
-  const rhoRefusal = rhoArgRefusal(rhoArg, REGISTERED);
-  if (rhoRefusal !== null) { console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — ${rhoRefusal}`); return 3; }
   const op = openPass(path.join(run, 'cells', `slip-${slip}`), manifestOf(jobs));
   if (op.refuse !== null) { console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — ${op.refuse}`); return 3; }
+  const rhoRefusal = rhoArgRefusal(rhoArg, REGISTERED);
+  if (rhoRefusal !== null) { console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — ${rhoRefusal}`); return 3; }
   type Merged = { tf: string; side: TradeSide; bracket: string; venue: string; strata: Array<readonly [number, string, number]>; cSum: number; stopSum: number; drops: Partial<Record<string, number>>; spans: number };
   const merged = new Map<string, Merged>();
   for (const hold of HOLDS_H) {

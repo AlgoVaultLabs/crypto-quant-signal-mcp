@@ -2,6 +2,7 @@
 //   F1 pass manifests {jobs, HEAD, panel sha, REGISTERED.path}; per-cell coverage; the skeleton sha recomputed from the
 //   per-coin files · F2 a clean tracked tree · F3 the ρ̂ file is the spot window's, and the registered one.
 import { describe, it, expect, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -180,5 +181,22 @@ describe('F3 the ρ̂ a cells pass takes — the spot window, the spot source, t
   it('REGISTERED carries the registered ρ̂ output\'s sha256, and the registration names it', () => {
     expect(REGISTERED!.rhoSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(readFileSync(join(__dirname, '..', '..', REGISTERED!.path), 'utf8')).toContain(`\`${REGISTERED!.rhoSha256}\``);
+  });
+});
+
+describe('F1 the CLI passes open their dir through the manifest helper (skeleton, rho, cells)', () => {
+  const ROOT = join(__dirname, '..', '..');
+  const cli = (args: string[], cache: string): string =>
+    spawnSync(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(ROOT, 'src/scripts/expectancy/bench/bench-run.ts'), ...args], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, EXPECTANCY_BENCH_CACHE: cache } }).stdout.trim().split('\n').pop() ?? '';
+  it('a pass dir with shard outputs and no manifest is refused INDETERMINATE by each pass, and left in place', { timeout: 120_000 }, () => {
+    const cache = tmp('bench-cli-'), run = join(cache, 'run'), panel = join(cache, 'panel.txt');
+    writeFileSync(panel, 'AAA\n');
+    const seed = (rel: string): string => { const f = join(run, rel); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, '[]'); return f; };
+    const files = [seed('skeleton/AAA.json'), seed('rho/spot-2019-01-01-2020-01-01/S-0.05-4/0.5/0.json'), seed('cells/slip-0.05/0.5/0.json')];
+    const common = ['--run', run, '--jobs', '2', '--panel', panel];
+    expect(cli(['skeleton', ...common], cache)).toMatch(/^EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — .*no pass manifest/);
+    expect(cli(['rho', ...common, '--seed', 'S', '--slippage', '0.05', '--k', '4', '--out', join(cache, 'r.json')], cache)).toMatch(/^EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — .*no pass manifest/);
+    expect(cli(['cells', ...common, '--rho', '0.1', '--seed', 'S', '--slippage', '0.05', '--out', join(cache, 'c.json')], cache)).toMatch(/^EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — .*no pass manifest/);
+    for (const f of files) expect(existsSync(f)).toBe(true);
   });
 });
