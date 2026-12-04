@@ -174,7 +174,8 @@ describe('netE — E = mean(R − fundingR − c)', () => {
   it('a `both` still carries every field: a non-finite input or an unpriced venue on it poisons E, it is not dropped quietly', () => {
     const ok = [trade({ kind: 'target' }), trade({ kind: 'stop' })];
     expect(netE([...ok, trade({ kind: 'both' })]).counts).toMatchObject({ both: 1, nonFinite: 0, unpriced: 0 });
-    for (const bad of [{ fundingR: NaN }, { fundingR: -Infinity }, { entryMs: NaN }, { slippagePct: Infinity }, { markPct: NaN }]) {
+    // Non-finite inputs, and finite ones that price no round trip (a negative slippage, a zero σ stop).
+    for (const bad of [{ fundingR: NaN }, { fundingR: -Infinity }, { entryMs: NaN }, { slippagePct: Infinity }, { markPct: NaN }, { slippagePct: -1 }, { stopPct: 0 }]) {
       const r = netE([...ok, trade({ kind: 'both', ...bad })]);
       expect(r.counts.nonFinite, JSON.stringify(bad)).toBe(1);
       expect(r.counts.both, JSON.stringify(bad)).toBe(0);
@@ -183,6 +184,18 @@ describe('netE — E = mean(R − fundingR − c)', () => {
     const unpriced = netE([...ok, trade({ kind: 'both', venue: 'KRAKEN' })]);
     expect(unpriced.counts.unpriced).toBe(1);
     expect(unpriced.e).toBeNaN();
+  });
+
+  it('a timeout without a mark has no R: it is non-finite, poisons E, and refuses the reading', () => {
+    const ok = [trade({ kind: 'target' }), trade({ kind: 'stop' })];
+    const r = netE([...ok, trade({ kind: 'timeout', markPct: null })]);
+    expect(r.counts.nonFinite).toBe(1);
+    expect(r.counts.timeout).toBe(0);
+    expect(r.e).toBeNaN();
+    const cell = walkArm(31, 30, 4, 2), random = walkArm(32, 30, 4, 2);
+    const v = versusBaseline([...cell, trade({ kind: 'timeout', markPct: null })], [...random, trade({ kind: 'stop' })], OPTS);
+    expect(v.verdict).toBe('INDETERMINATE');
+    expect(v.reason).toMatch(/cell: 1 trade\(s\) with a non-finite input/);
   });
 
   it('k is the trades\' one k; mixed k has no p*', () => {
@@ -578,6 +591,18 @@ describe('R2 §4c — the random column is stratum-weighted after the drops', ()
         expect(v.ubDeltaE, `m ${m} ${label}`).toBe(0);
         expect(v.verdict, `m ${m} ${label}`).toBe('FAIL');
       }
+    }
+    // Values whose running sum is not n × their mean in floating point (1 stop and 3 timeouts at a 0.3 % mark:
+    // −0.5000000000000002 summed, −0.5000000000000001 projected): the cell's column must be the same projection.
+    const adversarial: Trade[] = [];
+    for (let d = 0; d < 25; d++) {
+      adversarial.push(...entries(d, 1, 0), ...entries(d, 3, 0, { kind: 'timeout', markPct: 0.3 }), ...entries(d, 2, 1 + (d % 2), { side: 'short' }, 1));
+    }
+    for (const m of [1, 2, 3]) {
+      const v = versusBaseline(adversarial, mFold(adversarial, m), OPTS);
+      expect(v.verdict, `adversarial m ${m}`).not.toBe('INDETERMINATE');
+      expect(v.deltaE, `adversarial m ${m}`).toBe(0);
+      expect(v.lbDeltaE, `adversarial m ${m}`).toBe(0);
     }
   });
 
