@@ -6,10 +6,19 @@
 //   a seeded driftless walk with barriers (+k·s, −s) gives E_random within its interval of −c.
 // Each registered mutation (drop c · swap k · admit `both` · drop the day cluster · drop fundingR) turns one named
 // test below red; the wave's status entry lists them.
+//
+// AOE-EXPECTANCY-CORE-W1-R2 adds the rest of the baseline contract, each rule with its own test and mutation:
+//   §4c the random column is STRATUM-weighted after the `both` drops (review 3's probe B reads FAIL with ΔE = 0), and
+//       a stratum the cell scored in but the random arm did not has no null;
+//   §4d the bounds are at diag-spec.ts ALPHA (a design whose 2.5 % and 5 % bounds straddle 0);
+//   §4e two required floors, n_eff in trades and minDays in UTC days, never below dwr-cluster-edge.ts
+//       CLUSTER_EDGE_CONTRACT.minClusters (review 3's probe A at D = 2 reads INDETERMINATE, under-clustered).
+// The false-PASS rate at the break-even boundary is tests/unit/expectancy-null-calibration.test.ts.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { VENUE_FEE_ROWS } from '../../src/lib/venue-fees.js';
+import { CLUSTER_EDGE_CONTRACT } from '../../src/scripts/dwr-cluster-edge.js';
 import { ALPHA } from '../../src/scripts/regime-diag/diag-spec.js';
 import { mulberry32 } from '../../src/scripts/regime-diag/rng.js';
 import {
@@ -18,6 +27,8 @@ import {
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2025, 0, 6);
+/** The estate's one cluster floor: a declared minDays may raise it, never lower it. */
+const MIN_DAYS = CLUSTER_EDGE_CONTRACT.minClusters;
 
 /** The registered bracket each k of these tests trades: a σ bracket where one exists (each trade carries its own stop %). */
 const BRACKET_OF_K: Record<number, string> = { 0.5: 'S9@24h', 1: 'S7@24h', 1.5: 'S1@24h', 2: 'S5@24h', 3: 'X2@24h' };
@@ -30,7 +41,7 @@ function trade(o: Partial<Trade> & Pick<TradeOutcome, 'kind'>): Trade {
   };
 }
 const many = (n: number, o: Partial<Trade> & Pick<TradeOutcome, 'kind'>): Trade[] => Array.from({ length: n }, (_, i) => trade({ entryMs: T0 + i * 60_000, ...o }));
-const OPTS = { minNEff: 10, B: 2000, seed: 20261204 } as const;
+const OPTS = { minNEff: 10, minDays: MIN_DAYS, B: 2000, seed: 20261204 } as const;
 
 describe('costR — the round-trip fee in R (venue-fees.ts rows; no default fee)', () => {
   it('Binance taker: 0.20R / 0.10R / 0.05R at 0.5 / 1 / 2 % stops', () => {
@@ -158,6 +169,20 @@ describe('netE — E = mean(R − fundingR − c)', () => {
     }
     expect(netE([]).e).toBeNaN();
     expect(netE([]).n).toBe(0);
+  });
+
+  it('a `both` still carries every field: a non-finite input or an unpriced venue on it poisons E, it is not dropped quietly', () => {
+    const ok = [trade({ kind: 'target' }), trade({ kind: 'stop' })];
+    expect(netE([...ok, trade({ kind: 'both' })]).counts).toMatchObject({ both: 1, nonFinite: 0, unpriced: 0 });
+    for (const bad of [{ fundingR: NaN }, { fundingR: -Infinity }, { entryMs: NaN }, { slippagePct: Infinity }, { markPct: NaN }]) {
+      const r = netE([...ok, trade({ kind: 'both', ...bad })]);
+      expect(r.counts.nonFinite, JSON.stringify(bad)).toBe(1);
+      expect(r.counts.both, JSON.stringify(bad)).toBe(0);
+      expect(r.e, JSON.stringify(bad)).toBeNaN();
+    }
+    const unpriced = netE([...ok, trade({ kind: 'both', venue: 'KRAKEN' })]);
+    expect(unpriced.counts.unpriced).toBe(1);
+    expect(unpriced.e).toBeNaN();
   });
 
   it('k is the trades\' one k; mixed k has no p*', () => {
@@ -307,9 +332,12 @@ describe('versusBaseline — E, E_random, ΔE and their lower bounds, clustered 
       expect(Number.isFinite(v.lbE)).toBe(true);
     });
 
-    it('opts.minNEff, B or seed missing or not finite: there is no default', () => {
+    it('opts.minNEff, minDays, B or seed missing or not finite: there is no default', () => {
       for (const opts of [
-        { B: 2000, seed: 1 }, { ...OPTS, minNEff: NaN }, { ...OPTS, minNEff: Infinity }, { ...OPTS, B: 0 }, { ...OPTS, B: 1.5 }, { ...OPTS, seed: NaN }, { minNEff: 10, B: 2000 },
+        { minDays: MIN_DAYS, B: 2000, seed: 1 }, { ...OPTS, minNEff: NaN }, { ...OPTS, minNEff: Infinity }, { ...OPTS, B: 0 }, { ...OPTS, B: 1.5 }, { ...OPTS, seed: NaN }, { minNEff: 10, minDays: MIN_DAYS, B: 2000 },
+        // R2 §4e: the day floor is required, a whole number of UTC days, and never below the estate's cluster floor.
+        { minNEff: 10, B: 2000, seed: 1 }, { ...OPTS, minDays: undefined }, { ...OPTS, minDays: MIN_DAYS - 1 }, { ...OPTS, minDays: 2 }, { ...OPTS, minDays: 0 },
+        { ...OPTS, minDays: -MIN_DAYS }, { ...OPTS, minDays: NaN }, { ...OPTS, minDays: Infinity }, { ...OPTS, minDays: MIN_DAYS + 0.5 }, { ...OPTS, minDays: String(MIN_DAYS) },
       ]) {
         const v = versusBaseline(cell, random, opts as never);
         expect(v.verdict, JSON.stringify(opts)).toBe('INDETERMINATE');
@@ -372,10 +400,11 @@ describe('versusBaseline — E, E_random, ΔE and their lower bounds, clustered 
       expect(v.verdict).toBe('INDETERMINATE');
       expect(v.reason).toMatch(/1 stratum\(s\) .* in one arm only/);
       // Entries match stratum for stratum, but every random entry of one day touched both barriers: that day has no null.
+      // (R2 §4c: the null is per stratum; this day is one stratum, so the refusal names one stratum.)
       const day0 = (t: Trade): boolean => Math.floor(t.entryMs / DAY) === Math.floor(T0 / DAY);
       const w = versusBaseline(cell, random.map((t) => (day0(t) ? { ...t, kind: 'both' as const } : t)), OPTS);
       expect(w.verdict).toBe('INDETERMINATE');
-      expect(w.reason).toMatch(/1 cell day\(s\) have no random entry/);
+      expect(w.reason).toMatch(/no null in 1 stratum\(s\)/);
     });
 
     it('a fixed-% bracket at another stop in either arm → INDETERMINATE (identical outcomes cannot PASS on a stop)', () => {
@@ -481,6 +510,182 @@ describe('versusBaseline — E, E_random, ΔE and their lower bounds, clustered 
         expect(versusBaseline(perVenue, times(perVenue, 2), OPTS).verdict).not.toBe('INDETERMINATE');
       });
     });
+  });
+});
+
+// ── AOE-EXPECTANCY-CORE-W1-R2: the rest of the baseline contract ────────────────────────────────────────────────
+
+/** `n` entries of one stratum on day `d` on S2@24h at its 1 % stop (net R +1.9 / −1.1 at the Binance taker fee):
+ *  `targets` targets, then `boths` boths, the rest stops. A long BTC Binance taker entry unless overridden. */
+function entries(d: number, n: number, targets: number, o: Partial<Trade> = {}, boths = 0): Trade[] {
+  return Array.from({ length: n }, (_, i) => trade({
+    kind: i < targets ? 'target' : i < targets + boths ? 'both' : 'stop', bracket: 'S2@24h', stopPct: 1,
+    entryMs: T0 + d * DAY + i * 1000, ...o,
+  }));
+}
+/** Each trade of `ts` repeated m times inside its own stratum (the same day, venue, coin and side). */
+const mFold = (ts: readonly Trade[], m: number): Trade[] => ts.flatMap((t) => Array.from({ length: m }, (_, j) => ({ ...t, entryMs: t.entryMs + 1 + j })));
+/** 30 days of a two-venue, two-coin, two-sided cell with some `both` entries: every stratum of it scores. */
+function mixedWithBoth(): Trade[] {
+  const out: Trade[] = [];
+  for (let d = 0; d < 30; d++) {
+    for (let i = 0; i < 12; i++) {
+      out.push(trade({
+        kind: i % 6 === 5 ? 'both' : (d + i) % 3 === 0 ? 'target' : i % 4 === 1 ? 'timeout' : 'stop', markPct: i % 4 === 1 ? ((d % 5) - 2) / 10 : null,
+        bracket: 'S2@24h', stopPct: 1, entryMs: T0 + d * DAY + i * 60_000,
+        venue: i % 2 ? 'BITGET' : 'BINANCE', coin: i % 4 < 2 ? 'BTC' : 'ETH', side: i % 3 ? 'long' : 'short',
+        fundingR: ((i % 5) - 2) / 100, slippagePct: i % 2 ? 0.03 : 0.01,
+      }));
+    }
+  }
+  return out;
+}
+
+describe('R2 §4c — the random column is stratum-weighted after the drops', () => {
+  /** One stratum of mixedWithBoth: day 3, BINANCE, ETH, short (its one entry is a target). */
+  const oneStratum = (t: Trade): boolean =>
+    t.venue === 'BINANCE' && t.coin === 'ETH' && t.side === 'short' && Math.floor(t.entryMs / DAY) === Math.floor(T0 / DAY) + 3;
+
+  it('review 3\'s probe B: the cell\'s losing side mostly `both`, identical outcomes wherever both arms score → FAIL with ΔE = 0', () => {
+    // 40 days, m = 1. BTC long: 6 entries, the same targets in both arms. BTC short: the cell's are 1 stop and 5 `both`,
+    // the random arm's 6 stops. Day-weighted, the random mean mixes in five more shorts than the cell scores and the
+    // cell "beats" it; stratum-weighted, the null carries the cell's own scored mix and the comparator's delta is 0.
+    const cell: Trade[] = [], random: Trade[] = [];
+    for (let d = 0; d < 40; d++) {
+      const wins = d % 2 ? 5 : 6;
+      cell.push(...entries(d, 6, wins), ...entries(d, 6, 0, { side: 'short' }, 5));
+      random.push(...entries(d, 6, wins), ...entries(d, 6, 0, { side: 'short' }));
+    }
+    const v = versusBaseline(cell, random, OPTS);
+    expect(v.m).toBe(1);
+    expect(v.lbE).toBeGreaterThan(0);
+    expect(v.deltaE).toBe(0);
+    expect(v.eRandom).toBe(v.e);
+    expect(v.lbDeltaE).toBe(0);
+    expect(v.verdict).toBe('FAIL');
+  });
+
+  it('on any stratum-proportional draw with identical per-stratum outcomes, ΔE = 0 exactly — `both` drops included, in any order', () => {
+    const cell = mixedWithBoth();
+    expect(cell.some((t) => t.kind === 'both')).toBe(true);
+    for (const m of [1, 2, 3, 5]) {
+      for (const [label, random] of [['in order', mFold(cell, m)], ['reversed', mFold(cell, m).reverse()]] as Array<[string, Trade[]]>) {
+        const v = versusBaseline(cell, random, OPTS);
+        expect(v.m, `m ${m} ${label}`).toBe(m);
+        expect(v.deltaE, `m ${m} ${label}`).toBe(0);
+        expect(v.eRandom, `m ${m} ${label}`).toBe(v.e);
+        expect(v.lbDeltaE, `m ${m} ${label}`).toBe(0);
+        expect(v.ubDeltaE, `m ${m} ${label}`).toBe(0);
+        expect(v.verdict, `m ${m} ${label}`).toBe('FAIL');
+      }
+    }
+  });
+
+  it('known answer: each day\'s null is Σ_s n_cell_scored(s) × the random arm\'s scored mean in s, not the random day mean', () => {
+    // Per day: cell BTC long 3 entries (3 targets), BTC short 2 entries (1 `both`, 1 stop): E = (5.7 − 1.1) ÷ 4 = 1.15;
+    // random m = 2: long 6 (2 targets, 4 stops: mean −0.1), short 4 (4 targets: mean +1.9).
+    // Stratum-weighted: (3 × −0.1 + 1 × 1.9) ÷ 4 = 0.4. The day-weighted mean would be (−0.6 + 7.6) ÷ 10 = 0.7.
+    const cell: Trade[] = [], random: Trade[] = [];
+    for (let d = 0; d < MIN_DAYS; d++) {
+      cell.push(...entries(d, 3, 3), ...entries(d, 2, 0, { side: 'short' }, 1));
+      random.push(...entries(d, 6, 2), ...entries(d, 4, 4, { side: 'short' }));
+    }
+    const v = versusBaseline(cell, random, OPTS);
+    expect(v.verdict).not.toBe('INDETERMINATE');
+    expect(v.m).toBe(2);
+    expect(v.eRandom).toBeCloseTo(0.4, 12);
+    expect(v.e).toBeCloseTo((3 * 1.9 - 1.1) / 4, 12);
+    expect(v.deltaE).toBeCloseTo(v.e - 0.4, 12);
+  });
+
+  it('a stratum the cell scored in but where every random entry touched both barriers has no null → INDETERMINATE', () => {
+    // The day keeps its other strata, so a per-day null would still read; the stratum's own null is what is missing.
+    const cell = mixedWithBoth();
+    expect(cell.filter(oneStratum).some((t) => t.kind !== 'both')).toBe(true);
+    expect(cell.some((t) => !oneStratum(t) && Math.floor(t.entryMs / DAY) === Math.floor(T0 / DAY) + 3)).toBe(true);
+    const random = mFold(cell, 2).map((t) => (oneStratum(t) ? { ...t, kind: 'both' as const } : t));
+    const v = versusBaseline(cell, random, OPTS);
+    expect(v.verdict).toBe('INDETERMINATE');
+    expect(v.reason).toMatch(/no null in 1 stratum\(s\)/);
+  });
+
+  it('a stratum whose cell entries all touched both barriers weighs nothing: the reading is the one without it', () => {
+    const base = mixedWithBoth();
+    const cell = base.map((t) => (oneStratum(t) ? { ...t, kind: 'both' as const } : t));
+    const random = mFold(base, 2).map((t) => (oneStratum(t) ? { ...t, kind: 'stop' as const, markPct: null } : t));
+    const v = versusBaseline(cell, random, OPTS);
+    const without = versusBaseline(cell.filter((t) => !oneStratum(t)), random.filter((t) => !oneStratum(t)), OPTS);
+    expect(v.verdict).not.toBe('INDETERMINATE');
+    expect(v.eRandom).toBe(without.eRandom);
+    expect(v.e).toBe(without.e);
+    expect(v.deltaE).toBe(0);
+  });
+});
+
+describe('R2 §4d — the bounds are one-sided at diag-spec.ts ALPHA', () => {
+  it('a design whose 2.5 % and 5 % bounds straddle 0 reads at ALPHA: LB(E) is the K = 5 replicate, and FAIL', () => {
+    // 20 days of 20 entries on X1@24h (k = 3, a 1 % stop: net +2.9 / −1.1). 18 days at 7 targets (day mean 0.30), 2 days
+    // all stops (−1.1). A replicate holding the bad days K times has E = 0.30 − 1.4·K/20; K ~ Bin(20, 0.1) puts
+    // P(K ≥ 5) = 4.3 % and P(K ≥ 6) = 1.1 %, so the 2.5 % bound is the K = 5 replicate, E = −0.05, while a 5 % bound
+    // would be the K = 4 one, E = +0.02, and PASS. The random arm is all stops, so ΔE clears 0 either way.
+    const cell: Trade[] = [], random: Trade[] = [];
+    for (let d = 0; d < 20; d++) {
+      cell.push(...entries(d, 20, d < 2 ? 0 : 7, { bracket: 'X1@24h', k: 3 }));
+      random.push(...entries(d, 20, 0, { bracket: 'X1@24h', k: 3 }));
+    }
+    const v = versusBaseline(cell, random, { ...OPTS, B: 20_000 });
+    expect(ALPHA).toBe(0.025);
+    expect(v.alpha).toBe(ALPHA);
+    expect(v.e).toBeCloseTo(0.3 - (1.4 * 2) / 20, 12);
+    expect(v.lbE).toBeCloseTo(-0.05, 12);
+    expect(v.lbDeltaE).toBeGreaterThan(0);
+    expect(v.verdict).toBe('FAIL');
+  });
+});
+
+describe('R2 §4e — two floors, n_eff in trades and minDays in UTC days, both declared', () => {
+  /** Review 3's probe A: 300 entries a day, 120 targets in the cell and 100 in the random arm, every day alike. */
+  function probeA(D: number): [Trade[], Trade[]] {
+    const cell: Trade[] = [], random: Trade[] = [];
+    for (let d = 0; d < D; d++) { cell.push(...entries(d, 300, 120)); random.push(...entries(d, 300, 100)); }
+    return [cell, random];
+  }
+
+  it('review 3\'s probe A at D = 2 (and 3, 5, minClusters − 1) → INDETERMINATE, under-clustered — though its bounds clear 0', () => {
+    for (const D of [2, 3, 5, MIN_DAYS - 1]) {
+      const v = versusBaseline(...probeA(D), OPTS);
+      expect(v.verdict, `D ${D}`).toBe('INDETERMINATE');
+      expect(v.reason, `D ${D}`).toMatch(/under-clustered/);
+      expect(v.days, `D ${D}`).toBe(D);
+      expect(v.nEff, `D ${D}`).toBeGreaterThanOrEqual(OPTS.minNEff);
+      expect(v.lbE, `D ${D}`).toBeGreaterThan(0);
+      expect(v.lbDeltaE, `D ${D}`).toBeGreaterThan(0);
+    }
+  });
+
+  it('the same probe at D = minClusters reads, and PASSes: the day floor is what refused it', () => {
+    const v = versusBaseline(...probeA(MIN_DAYS), OPTS);
+    expect(v.days).toBe(MIN_DAYS);
+    expect(v.verdict).toBe('PASS');
+    expect(v.e).toBeCloseTo(0.1, 12);
+    expect(v.eRandom).toBeCloseTo(-0.1, 12);
+  });
+
+  it('a declared minDays above the estate floor binds: 25 days declared, 20 read → under-clustered; 25 read → PASS', () => {
+    const opts = { ...OPTS, minDays: MIN_DAYS + 5 };
+    const short = versusBaseline(...probeA(MIN_DAYS), opts);
+    expect(short.verdict).toBe('INDETERMINATE');
+    expect(short.reason).toMatch(/under-clustered: 20 UTC day\(s\) < 25/);
+    expect(versusBaseline(...probeA(MIN_DAYS + 5), opts).verdict).toBe('PASS');
+  });
+
+  it('the day floor counts the cell\'s SCORED days: a day whose cell entries all touched both barriers is no cluster', () => {
+    const [cell, random] = probeA(MIN_DAYS);
+    const lastDay = Math.floor(T0 / DAY) + MIN_DAYS - 1;
+    const v = versusBaseline(cell.map((t) => (Math.floor(t.entryMs / DAY) === lastDay ? { ...t, kind: 'both' as const } : t)), random, OPTS);
+    expect(v.days).toBe(MIN_DAYS - 1);
+    expect(v.verdict).toBe('INDETERMINATE');
+    expect(v.reason).toMatch(/under-clustered/);
   });
 });
 

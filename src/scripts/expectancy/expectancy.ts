@@ -2,8 +2,9 @@
 // same-bracket random-entry baseline. Every read of the arc computes E through this one module (single derivation).
 //
 // PURE: no I/O, no clock, no environment. Every input is an argument and nothing has a default: the fee tier, the
-// slippage, the funding term, the n_eff floor, the resample count and the seed are declared by the caller (the
-// registration's FEE_TIER: and BASELINE:, audits/PREREGISTRATION-PROCEDURE.md §4f), or the reading is refused.
+// slippage, the funding term, the n_eff floor, the day floor, the resample count and the seed are declared by the
+// caller (the registration's FEE_TIER: and BASELINE:, audits/PREREGISTRATION-PROCEDURE.md §4f), or the reading is
+// refused.
 //
 //   R    the stop distance. Target first → +k · stop first → −1 · neither by the hold end → the side-signed
 //        mark-to-market return ÷ the stop %. Target and stop in one bar (`both`) has no R: dropped and counted, as
@@ -16,8 +17,17 @@
 //   p*   (1 + c̄) ÷ (1 + k), the break-even target rate of a fixed-k bracket; p is targets ÷ (targets + stops).
 //
 // THE CLAIM A CELL PROVES (versusBaseline): LB(E) > 0 AND LB(ΔE) > 0, ΔE = E − E_random, one-sided at diag-spec.ts
-// `ALPHA`, clustered by the UTC day of entry. Three states: PASS · FAIL · INDETERMINATE (n_eff below the declared
-// floor, or any NaN / ±Infinity / unpriced input, or a baseline that is not matched on bracket, fee tier and stratum).
+// `ALPHA`, clustered by the UTC day of entry. Three states: PASS · FAIL · INDETERMINATE (under either declared floor,
+// or any NaN / ±Infinity / unpriced input, or a baseline that is not matched on bracket, fee tier and stratum).
+//
+// TWO FLOORS, BOTH DECLARED, NEITHER WITH A DEFAULT (AOE-EXPECTANCY-CORE-W1-R2). `minNEff` is in TRADES: ADS-1's
+// design-effect count, which equals n whenever the day ICC is ≤ 0, so on its own it cannot stop a reading on two or
+// three days, where a nearest-rank bound of a D-cluster bootstrap is the worst day's mean. `minDays` is in CLUSTERS,
+// the cell's scored UTC days, and may not be declared below dwr-cluster-edge.ts `CLUSTER_EDGE_CONTRACT.minClusters`,
+// the estate's one cluster floor (PROCEDURE §5: state the cluster floor, never a row floor); fewer days than it is
+// INDETERMINATE, under-clustered. Measured without it on synthetic draws (AOE-EXPECTANCY-CORE-W1 review 3), a
+// break-even cell read PASS 18 % of the time at 2 days against a nominal 2.5 %. The size AT the floor is measured by
+// tests/unit/expectancy-null-calibration.test.ts.
 //
 // THE CLUSTERED STATISTIC (R0). The paired day-cluster bootstrap of regime-challenge/paired-stats.ts: `pairedStat`
 // (θ = cell − random, both arms re-evaluated on the same resample) under regime-diag/engine.ts `bootstrap` (whole
@@ -38,15 +48,19 @@
 //     S2@24h, S2@4h and S5@24h all have k = 2. A σ bracket's stop is each trade's own multiple of σ_H.
 //   - THE STRATUM. A stratum is (UTC day of entry, venue, coin, side). The random arm is STRATUM-PROPORTIONAL: one
 //     whole m ≥ 1 with n_random(s) = m · n_cell(s) in every stratum s, counted over entries (a `both` is an entry),
-//     and no stratum in one arm only. Then the plain means are mix-matched in day, venue, coin and side, fees
-//     included, and a multi-venue study stays legal. The declared slippage is one value per stratum across both arms.
-// E_random is the random arm's per-day mean weighted by the CELL's scored trades per day, so the cell and its null
-// weigh every day alike; on a stratum-proportional draw it equals the random arm's own E. A cell day whose random
-// entries were all dropped (`both`) has no null and the reading is INDETERMINATE.
+//     and no stratum in one arm only. The entries are then mix-matched in day, venue, coin and side, fees included,
+//     and a multi-venue study stays legal. The declared slippage is one value per stratum across both arms.
+//   - THE NULL IS STRATUM-WEIGHTED, AFTER THE DROPS. `both` entries drop out of the two arms unevenly, so matched
+//     entries do not make matched scored mixes. Each UTC day's null is Σ_s n_cell_scored(s) × the random arm's scored
+//     mean in s, over the day's strata: the null carries the cell's own scored mix, never the random arm's. A stratum
+//     the cell scored in but the random arm did not has no null, and the reading is INDETERMINATE. The cell's column
+//     is the same projection of its own scored means, and each mean is a function of the stratum's distribution alone
+//     (`distributionMean`), so a random arm with the cell's per-stratum outcomes, in any order and any multiple m, gives
+//     ΔE = 0 exactly, replicate by replicate: not a 1e-17 residue that a "> 0" bound would read as an edge.
 import { bracketById, kOf } from './brackets.js';
 import { VENUE_FEE_ROWS, takerFeeBps } from '../../lib/venue-fees.js';
 import { iccAnova, kishNEff, mStar } from '../ads1/core.js';
-import { ciLowerNearestRank } from '../dwr-cluster-edge.js';
+import { CLUSTER_EDGE_CONTRACT, ciLowerNearestRank } from '../dwr-cluster-edge.js';
 import { pairedStat } from '../regime-challenge/paired-stats.js';
 import { ALPHA } from '../regime-diag/diag-spec.js';
 import { bootstrap, type Acc, type Ctx, type Stat } from '../regime-diag/engine.js';
@@ -141,11 +155,24 @@ export interface NetE {
   counts: { target: number; stop: number; timeout: number; both: number; unpriced: number; nonFinite: number; unbracketed: number };
 }
 
-interface Scored { v: number[]; day: number[]; counts: NetE['counts']; cSum: number; k: number; brackets: Set<string>; tiers: Set<string> }
+interface Scored {
+  v: number[]; day: number[];
+  /** Per scored trade: its stratum (stratumOf), null when a key is missing — versusBaseline refuses those first. */
+  stratum: Array<string | null>;
+  counts: NetE['counts']; cSum: number; k: number; brackets: Set<string>; tiers: Set<string>;
+}
 
-/** The one per-trade derivation netE and versusBaseline share: the net R of each scored trade and its UTC day. */
+/** Every numeric input of a trade is finite; `markPct` may be null (it is read only for a timeout). */
+const finiteInputs = (t: Trade): boolean =>
+  [t.stopPct, t.slippagePct, t.fundingR, t.entryMs].every((x) => Number.isFinite(x)) && (t.markPct === null || Number.isFinite(t.markPct));
+
+/**
+ * The one per-trade derivation netE and versusBaseline share: the net R of each scored trade, its UTC day and its
+ * stratum. A `both` still carries every field: it is checked for its bracket, its inputs and its fee row before it
+ * is dropped, so a non-finite or unpriced `both` poisons its arm rather than leaving it quietly.
+ */
 function score(trades: readonly Trade[]): Scored {
-  const v: number[] = [], day: number[] = [];
+  const v: number[] = [], day: number[] = [], stratum: Array<string | null> = [];
   const counts = { target: 0, stop: 0, timeout: 0, both: 0, unpriced: 0, nonFinite: 0, unbracketed: 0 };
   const brackets = new Set<string>(), tiers = new Set<string>();
   let cSum = 0, k = NaN;
@@ -153,18 +180,19 @@ function score(trades: readonly Trade[]): Scored {
     brackets.add(String(t.bracket)); tiers.add(String(t.tier));
     const br = bracketById(t.bracket);
     if (br === null || t.k !== kOf(br) || (!br.sigma && t.stopPct !== br.stop)) { counts.unbracketed++; continue; }
-    const r = tradeR(t, t.k);
-    if (r === null) { counts.both++; continue; }
+    if (!finiteInputs(t)) { counts.nonFinite++; continue; }
     const c = costR(t.venue, t.stopPct, t.tier, t.slippagePct);
     if (c === null) { counts.unpriced++; continue; }
+    if (!Number.isFinite(c)) { counts.nonFinite++; continue; }
+    const r = tradeR(t, t.k);
+    if (r === null) { counts.both++; continue; }
     const net = r - t.fundingR - c;
-    const d = utcDay(t.entryMs);
-    if (!Number.isFinite(net) || !Number.isFinite(d)) { counts.nonFinite++; continue; }
+    if (!Number.isFinite(net)) { counts.nonFinite++; continue; }
     if (t.kind === 'target' || t.kind === 'stop' || t.kind === 'timeout') counts[t.kind]++;
     k = v.length === 0 ? t.k : k === t.k ? k : NaN;
-    v.push(net); day.push(d); cSum += c;
+    v.push(net); day.push(utcDay(t.entryMs)); stratum.push(stratumOf(t)); cSum += c;
   }
-  return { v, day, counts, cSum, k, brackets, tiers };
+  return { v, day, stratum, counts, cSum, k, brackets, tiers };
 }
 
 const read = (s: Scored): NetE => {
@@ -229,9 +257,28 @@ function strataMultiple(cell: readonly Trade[], random: readonly Trade[]): { m: 
   return { m };
 }
 
+/**
+ * The mean of `xs` as Σ over its distinct values v, ascending, of v × (count(v) ÷ n). It is a function of the
+ * DISTRIBUTION of xs alone, bit for bit: the order of xs does not enter, and repeating every value m times leaves
+ * each count ÷ n the same rational, so the same double. Two arms with one distribution in a stratum carry one mean
+ * exactly — the property the stratum-weighted null's "ΔE = 0 exactly" rests on.
+ */
+function distributionMean(xs: readonly number[]): number {
+  const count = new Map<number, number>();
+  for (const x of xs) count.set(x, (count.get(x) ?? 0) + 1);
+  let s = 0;
+  for (const x of [...count.keys()].sort((p, q) => p - q)) s += x * (count.get(x)! / xs.length);
+  return s;
+}
+
+/** The estate's one cluster floor (dwr-cluster-edge.ts): a declared minDays may raise it, never lower it. */
+const MIN_CLUSTERS = CLUSTER_EDGE_CONTRACT.minClusters;
+
 export interface VersusOpts {
-  /** The cell's n_eff floor, in trades (the registration's §5 floor). No default. */
+  /** The cell's n_eff floor, in TRADES: ADS-1's design-effect count (the registration's §5 floor). No default. */
   readonly minNEff: number;
+  /** The cell's floor in CLUSTERS: its scored UTC days. A whole number ≥ CLUSTER_EDGE_CONTRACT.minClusters. No default. */
+  readonly minDays: number;
   /** Bootstrap resamples of the UTC days. No default. */
   readonly B: number;
   /** Bootstrap seed, a uint32. No default. */
@@ -247,7 +294,8 @@ export interface Versus {
   e: number; eRandom: number; deltaE: number;
   /** One-sided bounds at `alpha`: each [lb, ub] pair is a (1 − 2α) interval. */
   lbE: number; ubE: number; lbRandom: number; ubRandom: number; lbDeltaE: number; ubDeltaE: number;
-  /** The cell's scored trades, its n_eff, the random arm's scored trades, and the cell's UTC days. */
+  /** The cell's scored trades, its n_eff, the random arm's scored trades, and the cell's scored UTC days (clusters).
+   *  `e` is the bootstrap's point, the stratum projection of the cell's scored means: netE(cell).e up to rounding. */
   n: number; nEff: number | null; nRandom: number; days: number;
   /** The random arm's entries per cell entry in every stratum; NaN until the strata match. */
   m: number;
@@ -266,8 +314,9 @@ const meanOf = (id: string): Stat => ({
 
 /**
  * E, E_random and ΔE = E − E_random of a cell against its same-bracket random-entry baseline, with one-sided bounds
- * at `ALPHA` from the paired bootstrap of the cell's UTC days, and n_eff beside n. PASS needs LB(E) > 0 and
- * LB(ΔE) > 0; INDETERMINATE is "could not read", never a pass and never a fail.
+ * at `ALPHA` from the paired bootstrap of the cell's UTC days, and n_eff beside n. E_random is the stratum-weighted
+ * null. PASS needs LB(E) > 0 and LB(ΔE) > 0, at or above both floors; INDETERMINATE is "could not read", never a
+ * pass and never a fail.
  */
 export function versusBaseline(cell: readonly Trade[], random: readonly Trade[], opts: VersusOpts): Versus {
   const a = score(cell), b = score(random);
@@ -279,12 +328,15 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
   const refuse = (reason: string): Versus => ({ ...out, verdict: 'INDETERMINATE', reason });
 
   if (!(typeof opts?.minNEff === 'number' && Number.isFinite(opts.minNEff) && opts.minNEff >= 0)) return refuse('opts.minNEff must be a finite number ≥ 0 (no default)');
+  if (!(Number.isInteger(opts.minDays) && opts.minDays >= MIN_CLUSTERS)) {
+    return refuse(`opts.minDays must be a whole number of UTC days ≥ ${MIN_CLUSTERS}, dwr-cluster-edge.ts CLUSTER_EDGE_CONTRACT.minClusters (no default)`);
+  }
   if (!(Number.isInteger(opts.B) && opts.B >= 1)) return refuse('opts.B must be a whole number ≥ 1 (no default)');
   if (!isUint32(opts.seed)) return refuse('opts.seed must be a uint32 (no default)');
   for (const [arm, s] of [['cell', a], ['random', b]] as const) {
     if (s.counts.nonFinite > 0) return refuse(`${arm}: ${s.counts.nonFinite} trade(s) with a non-finite input`);
     if (s.counts.unpriced > 0) return refuse(`${arm}: ${s.counts.unpriced} trade(s) on an unpriced venue (no fee row in venue-fees.ts)`);
-    if (s.counts.unbracketed > 0) return refuse(`${arm}: ${s.counts.unbracketed} trade(s) whose bracket id bracketById does not resolve, or whose k is not that bracket's kOf`);
+    if (s.counts.unbracketed > 0) return refuse(`${arm}: ${s.counts.unbracketed} trade(s) whose bracket id bracketById does not resolve, whose k is not that bracket's kOf, or whose stop % is not its fixed-% bracket's`);
     if (s.v.length === 0) return refuse(`${arm}: no scored trade`);
   }
   const ids = new Set([...a.brackets, ...b.brackets]);
@@ -295,24 +347,39 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
   if ('reason' in strata) return refuse(strata.reason);
   out.m = strata.m;
 
-  // Per UTC day of the cell: Σ net R and n of the cell, and the random arm's mean on that day weighted by the cell's n.
-  const sum = (s: Scored): Map<number, { s: number; n: number }> => {
-    const m = new Map<number, { s: number; n: number }>();
-    s.v.forEach((x, i) => { const g = m.get(s.day[i]) ?? { s: 0, n: 0 }; g.s += x; g.n++; m.set(s.day[i], g); });
+  // The scored net R of each arm, by stratum. A stratum the cell scored in needs the random arm's scored mean there.
+  const byStratum = (s: Scored): Map<string, { day: number; v: number[] }> => {
+    const m = new Map<string, { day: number; v: number[] }>();
+    s.v.forEach((x, i) => {
+      const key = s.stratum[i] as string;
+      const g = m.get(key) ?? { day: s.day[i], v: [] };
+      g.v.push(x);
+      m.set(key, g);
+    });
     return m;
   };
-  const cd = sum(a), rd = sum(b);
-  const days = [...cd.keys()].sort((x, y) => x - y);
-  const unmatched = days.filter((d) => !rd.has(d)).length;
-  if (unmatched > 0) return refuse(`the baseline is not matched on entry day: ${unmatched} cell day(s) have no random entry`);
+  const cs = byStratum(a), rs = byStratum(b);
+  const noNull = [...cs.keys()].filter((s) => !rs.has(s)).length;
+  if (noNull > 0) return refuse(`the baseline has no null in ${noNull} stratum(s) (UTC day, venue, coin, side): the cell scored there and every random entry touched both barriers`);
 
+  // Per UTC day of the cell, over its scored strata in one fixed order: Σ_s n_cell(s) × the cell's mean in s, Σ n_cell,
+  // Σ_s n_cell(s) × the random arm's mean in s, Σ n_cell. Both columns are one projection, so equal per-stratum
+  // distributions give bit-identical columns.
+  const perDay = new Map<number, Float64Array>();
+  for (const s of [...cs.keys()].sort()) {
+    const c = cs.get(s)!, n = c.v.length;
+    const g = perDay.get(c.day) ?? new Float64Array(4);
+    g[0] += n * distributionMean(c.v); g[1] += n; g[2] += n * distributionMean(rs.get(s)!.v); g[3] += n;
+    perDay.set(c.day, g);
+  }
+  const days = [...perDay.keys()].sort((x, y) => x - y);
   const D = days.length;
   const sums = new Float64Array(D * 4), cw = new Float64Array(D), tot = new Float64Array(4);
   days.forEach((d, i) => {
-    const c = cd.get(d)!, r = rd.get(d)!;
-    sums.set([c.s, c.n, (c.n * r.s) / r.n, c.n], i * 4);
-    cw[i] = c.n;
-    for (let j = 0; j < 4; j++) tot[j] += sums[i * 4 + j];
+    const g = perDay.get(d)!;
+    sums.set(g, i * 4);
+    cw[i] = g[1];
+    for (let j = 0; j < 4; j++) tot[j] += g[j];
   });
   const stat = pairedStat('expectancy.deltaE', meanOf('cell'), meanOf('random'), true);
   const point = new Float64Array(3);
@@ -330,6 +397,9 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
     nEff, days: D, B: opts.B,
   };
   if (![dE, eA, eR].every((xs) => xs.every(Number.isFinite))) return { ...read2, reason: 'a bootstrap replicate is undefined' };
+  if (D < opts.minDays) {
+    return { ...read2, reason: `under-clustered: ${D} UTC day(s) < ${opts.minDays} required (opts.minDays; the estate floor is CLUSTER_EDGE_CONTRACT.minClusters = ${MIN_CLUSTERS})` };
+  }
   if (nEff === null) return { ...read2, reason: 'n_eff is undefined: the ICC of the cell\'s net R by UTC day is undefined' };
   if (nEff < opts.minNEff) return { ...read2, reason: `n_eff ${nEff.toFixed(1)} of n ${a.v.length} is below the floor ${opts.minNEff}` };
   const pass = read2.lbE > 0 && read2.lbDeltaE > 0;
