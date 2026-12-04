@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MANIFEST, openPass, panelSha, readPass, readPreflight, rhoArgRefusal, sha256Hex, type Exec, type PassManifest } from '../../src/scripts/expectancy/bench/bench-pass.js';
+import { beginPass, cellsProvenance, MANIFEST, notReadOf, openPass, panelSha, PASS_INPUTS, readPass, readPreflight, rhoArgRefusal, sha256Hex, type Exec, type PassCtx, type PassManifest } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { skeletonLines, skeletonSha, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
 import { REGISTERED, RHO_WINDOW, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
 import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
@@ -64,14 +64,21 @@ describe('F1 + F2 the read on a synthetic panel — READ only on a complete, cur
   const cell = '1h|long|S2@4h', file = '1h_long_S2_4h';
   const t0 = Date.UTC(2021, 0, 1);
   const callsOf = (ci: number): Array<[number, 0 | 1, number]> => Array.from({ length: 4 }, (_, j) => [j * 1440 * 7 + ci * 60, 0, 70]);
-  /** A read pass completed at `jobs` under HEAD `head`: per coin 4 long calls at 1h, the first dropped, three simulated. */
-  function synth(jobs: number, head: string): { run: string; R: Registered; sks: CoinSkeleton[] } {
+  const every1h = BRACKET_MENU.flatMap((b) => ['long', 'short'].map((s) => `1h|${s}|${b.id}`));
+  /** A read pass completed at `jobs` under HEAD `head` on `venue`: per coin 4 long calls at 1h, the first dropped, three
+   *  simulated. Every 1h cell but `cell` is UNDERPOWERED: on BINANCE by REGISTERED, on a check venue by its cells file. */
+  function synth(jobs: number, head: string, venue = 'BINANCE'): { run: string; R: Registered; sks: CoinSkeleton[]; panel: string; cells: string } {
     const run = tmp('bench-read-');
-    const sks: CoinSkeleton[] = coins.map((coin, ci) => ({ venue: 'BINANCE', coin, t0Ms: t0, tfs: { '1h': { decisions: 100, refused: [], calls: callsOf(ci) } } }));
+    const panel = join(run, 'panel.txt');
+    writeFileSync(panel, `${coins.join('\n')}\n`);
+    const sks: CoinSkeleton[] = coins.map((coin, ci) => ({ venue, coin, t0Ms: t0, tfs: { '1h': { decisions: 100, refused: [], calls: callsOf(ci) } } }));
     mkdirSync(join(run, 'skeleton'), { recursive: true });
     for (const sk of sks) writeFileSync(join(run, 'skeleton', `${sk.coin}.json`), JSON.stringify(sk));
-    const under = BRACKET_MENU.flatMap((b) => ['long', 'short'].map((s) => `1h|${s}|${b.id}`)).filter((k) => k !== cell);
-    const R = { path: 'audits/x.md', m: 1, seed: 'T', B: 50, minNEff: 1, slippagePct: { BINANCE: 0.05 }, skeletonSha: skeletonSha(skeletonLines(sks)), deltaR: 0.1, underpowered: under, rhoSha256: 'f'.repeat(64) } as Registered;
+    const sha = skeletonSha(skeletonLines(sks)), pin = { panel: sha256Hex(readFileSync(panel)), pairs: 'q'.repeat(64) };
+    const R = { path: 'audits/x.md', m: 1, seed: 'T', B: 50, minNEff: 1, slippagePct: { BINANCE: 0.05, BYBIT: 0.05 }, skeletonSha: venue === 'BINANCE' ? sha : 'r'.repeat(64), deltaR: 0.1,
+      underpowered: every1h.filter((k) => k !== cell), rhoSha256: 'f'.repeat(64), inputs: { BINANCE: pin, BYBIT: pin } } as Registered;
+    const cells = join(run, 'cells.json');
+    writeFileSync(cells, JSON.stringify({ provenance: { venue, skeletonSha: sha, head, registration: R.path }, cells: every1h.map((k) => ({ cell: k, underpowered: k !== cell })) }));
     mkdirSync(join(run, 'read'), { recursive: true });
     writeFileSync(join(run, 'read', MANIFEST), JSON.stringify({ jobs, head, panelSha: panelSha(coins), registration: R.path }));
     for (const hold of HOLDS_H) {
@@ -87,11 +94,11 @@ describe('F1 + F2 the read on a synthetic panel — READ only on a complete, cur
         writeFileSync(join(dir, `${file}.${i}.bin`), Buffer.from(Float64Array.from(recs).buffer));
       }
     }
-    return { run, R, sks };
+    return { run, R, sks, panel, cells };
   }
-  const go = async (run: string, R: Registered, jobs: number, exec: Exec): Promise<{ code: number; last: string }> => {
+  const go = async (run: string, R: Registered, jobs: number, exec: Exec, venue = 'BINANCE', cellsFile?: string): Promise<{ code: number; last: string }> => {
     const lines: string[] = [];
-    const code = await readPass({ R, repo: '/repo', run, jobs, venue: 'BINANCE', coins, under: new Set(R.underpowered), shardArgs: [], out: join(run, 'out.json') },
+    const code = await readPass({ R, repo: '/repo', run, jobs, venue, panelFile: join(run, 'panel.txt'), cellsFile, shardArgs: [], out: join(run, 'out.json') },
       { exec, runShards: async () => { throw new Error('no shard may run here'); }, log: (l) => lines.push(l) });
     return { code, last: lines[lines.length - 1] ?? '' };
   };
@@ -152,6 +159,107 @@ describe('F1 + F2 the read on a synthetic panel — READ only on a complete, cur
     const r = await go(run, R, 3, gitAt('h1', { ancestor: false }));
     expect(r.last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — HEAD h1 is not an ancestor of origin\/main/);
   });
+
+  // review-2 F1: a check venue reads only the cells its OWN cells pass cleared.
+  it('check venue: its own cells pass (venue, skeleton sha, HEAD, registration; every read cell listed) → READ', async () => {
+    const { run, R, cells } = synth(3, 'h1', 'BYBIT');
+    const r = await go(run, R, 3, gitAt('h1'), 'BYBIT', cells);
+    expect(r.last).toMatch(/^EXPECTANCY_BENCH_VERDICT=READ — BYBIT/);
+  });
+  it('check venue: a cells input that names another venue → INDETERMINATE', async () => {
+    const { run, R, cells } = synth(3, 'h1', 'BYBIT');
+    const j = JSON.parse(readFileSync(cells, 'utf8')); j.provenance.venue = 'BINANCE'; writeFileSync(cells, JSON.stringify(j));
+    expect((await go(run, R, 3, gitAt('h1'), 'BYBIT', cells)).last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — cells .*venue "BINANCE" ≠ "BYBIT"/);
+  });
+  it('check venue: a cells input with another skeleton sha → INDETERMINATE', async () => {
+    const { run, R, cells } = synth(3, 'h1', 'BYBIT');
+    const j = JSON.parse(readFileSync(cells, 'utf8')); j.provenance.skeletonSha = 'd'.repeat(64); writeFileSync(cells, JSON.stringify(j));
+    expect((await go(run, R, 3, gitAt('h1'), 'BYBIT', cells)).last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — cells .*skeletonSha/);
+  });
+  it('check venue: a cells input from another HEAD, or with no provenance (the Binance cells.json) → INDETERMINATE', async () => {
+    const { run, R, cells } = synth(3, 'h1', 'BYBIT');
+    const j = JSON.parse(readFileSync(cells, 'utf8'));
+    writeFileSync(cells, JSON.stringify({ ...j, provenance: { ...j.provenance, head: 'h0' } }));
+    expect((await go(run, R, 3, gitAt('h1'), 'BYBIT', cells)).last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — cells .*head/);
+    writeFileSync(cells, JSON.stringify({ cells: j.cells }));
+    expect((await go(run, R, 3, gitAt('h1'), 'BYBIT', cells)).last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — cells .*no provenance/);
+  });
+  it('check venue: a cells input that omits a cell the read would read → INDETERMINATE (never read as powered)', async () => {
+    const { run, R, cells } = synth(3, 'h1', 'BYBIT');
+    const j = JSON.parse(readFileSync(cells, 'utf8'));
+    j.cells = j.cells.filter((c: { cell: string }) => c.cell !== '1h|short|S1@0.5h'); writeFileSync(cells, JSON.stringify(j));
+    expect((await go(run, R, 3, gitAt('h1'), 'BYBIT', cells)).last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — cells .*not listed.*1h\|short\|S1@0\.5h/);
+  });
+  it('check venue with no --cells input → INDETERMINATE', async () => {
+    const { run, R } = synth(3, 'h1', 'BYBIT');
+    expect((await go(run, R, 3, gitAt('h1'), 'BYBIT')).last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — cells: a check venue reads its own cells pass/);
+  });
+});
+
+describe('review-2 F1 the generator — every consumed pass output through one check (PASS_INPUTS, beginPass)', () => {
+  const coins = ['AAA', 'BBB'];
+  const setup = (o: { skeletons?: number; calls?: number } = {}): { run: string; panel: string; pairs: string; R: Registered } => {
+    const run = tmp('bench-begin-'), panel = join(run, 'panel.txt'), pairs = join(run, 'pairs.txt');
+    writeFileSync(panel, `${coins.join('\n')}\n`); writeFileSync(pairs, 'AAA|1h|3\n');
+    mkdirSync(join(run, 'skeleton'), { recursive: true });
+    coins.slice(0, o.skeletons ?? coins.length).forEach((coin) => writeFileSync(join(run, 'skeleton', `${coin}.json`), JSON.stringify({ venue: 'BYBIT', coin, t0Ms: 0, tfs: { '1h': { decisions: 5, refused: [], calls: Array.from({ length: o.calls ?? 2 }, (_, j) => [j * 60, 0, 70]) } } })));
+    const R = { path: 'audits/x.md', inputs: { BYBIT: { panel: sha256Hex(readFileSync(panel)), pairs: sha256Hex(readFileSync(pairs)) } }, rhoSha256: 'f'.repeat(64), skeletonSha: 'r'.repeat(64), underpowered: [] } as unknown as Registered;
+    return { run, panel, pairs, R };
+  };
+  const ctx = (s: ReturnType<typeof setup>, pass: keyof typeof PASS_INPUTS, extra: Partial<PassCtx> = {}): PassCtx =>
+    ({ pass, venue: 'BYBIT', run: s.run, jobs: 2, head: 'h1', panelFile: s.panel, pairsFile: s.pairs, R: s.R, dir: join(s.run, pass), ...extra });
+  it('PASS_INPUTS names every consumed input: the panel everywhere, pairs for the skeleton, the skeleton and ρ̂ for cells, the skeleton and cells for the read', () => {
+    expect(PASS_INPUTS).toEqual({ skeleton: ['panel', 'pairs'], rho: ['panel'], cells: ['panel', 'skeleton', 'rho'], read: ['panel', 'skeleton', 'cells'] });
+  });
+  it('(a) cells on a panel with no skeleton files → INDETERMINATE, and no manifest is written', () => {
+    const s = setup({ skeletons: 0 });
+    expect(beginPass(ctx(s, 'cells', { rhoArg: '0.1' })).refuse).toMatch(/^skeleton: 2 panel coin\(s\) have no per-coin file/);
+    expect(existsSync(join(s.run, 'cells', MANIFEST))).toBe(false);
+  });
+  it('cells on a skeleton missing a panel coin, or with no call at all → INDETERMINATE', () => {
+    expect(beginPass(ctx(setup({ skeletons: 1 }), 'cells', { rhoArg: '0.1' })).refuse).toMatch(/^skeleton: 1 panel coin\(s\) have no per-coin file .*BBB/);
+    expect(beginPass(ctx(setup({ calls: 0 }), 'cells', { rhoArg: '0.1' })).refuse).toMatch(/^skeleton: empty — no call/);
+  });
+  it('a skeleton file of another venue → INDETERMINATE', () => {
+    const s = setup();
+    expect(beginPass(ctx(s, 'cells', { rhoArg: '0.1', venue: 'BINANCE', R: { ...s.R, inputs: { BINANCE: (s.R as unknown as { inputs: { BYBIT: unknown } }).inputs.BYBIT } } as unknown as Registered })).refuse).toMatch(/^skeleton: .*venue BYBIT/);
+  });
+  it('the panel and pairs files must be the registered ones; a venue with none registered is refused', () => {
+    const s = setup();
+    writeFileSync(s.panel, 'AAA\nBBB\nCCC\n');
+    expect(beginPass(ctx(s, 'rho')).refuse).toMatch(/^panel .*sha256 .* ≠ registered/);
+    expect(beginPass(ctx(setup(), 'rho', { venue: 'OKX' })).refuse).toMatch(/^panel: no registered panel for OKX/);
+    const t = setup(); writeFileSync(t.pairs, 'AAA|4h|1\n');
+    expect(beginPass(ctx(t, 'skeleton')).refuse).toMatch(/^pairs .*sha256 .* ≠ registered/);
+  });
+  it('the cells pass routes its ρ̂ through the same check', () => {
+    const s = setup();
+    expect(beginPass(ctx(s, 'cells', { rhoArg: '0.1' })).refuse).toMatch(/the registered ρ̂ file is required/);
+  });
+  it('valid inputs, then the pass dir: shard outputs without a manifest are refused; a fresh dir gets one', () => {
+    const s = setup(), dir = join(s.run, 'rho-pass');
+    mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, '0.json'), '[]');
+    expect(beginPass(ctx(s, 'rho', { dir })).refuse).toMatch(/no pass manifest/);
+    const fresh = beginPass(ctx(s, 'rho', { dir: join(s.run, 'rho-fresh') }));
+    expect(fresh.refuse).toBeNull();
+    expect(fresh.coins).toEqual(coins);
+    expect(JSON.parse(readFileSync(join(s.run, 'rho-fresh', MANIFEST), 'utf8'))).toEqual({ jobs: 2, head: 'h1', panelSha: panelSha(coins), registration: 'audits/x.md' });
+  });
+  it('the provenance a cells pass writes is the one a read accepts', () => {
+    const s = setup(), cells = join(s.run, 'cells.json');
+    const sks = coins.map((coin) => JSON.parse(readFileSync(join(s.run, 'skeleton', `${coin}.json`), 'utf8')) as CoinSkeleton);
+    const prov = cellsProvenance({ venue: 'BYBIT', head: 'h1', R: s.R }, skeletonSha(skeletonLines(sks)));
+    expect(prov).toEqual({ venue: 'BYBIT', skeletonSha: skeletonSha(skeletonLines(sks)), head: 'h1', registration: 'audits/x.md' });
+    const all = BRACKET_MENU.flatMap((br) => ['long', 'short'].map((side) => `1h|${side}|${br.id}`));
+    writeFileSync(cells, JSON.stringify({ provenance: prov, cells: all.map((cell) => (cell.endsWith('S1@0.5h') ? { cell } : { cell, underpowered: false })) }));
+    const b = beginPass(ctx(s, 'read', { cellsFile: cells, dir: join(s.run, 'read') }));
+    expect(b.refuse).toBeNull();
+    // A listed cell with no `underpowered: false` is not cleared: it is not read.
+    expect([...b.under!].sort()).toEqual(['1h|long|S1@0.5h', '1h|short|S1@0.5h']);
+    expect(notReadOf(s.R, 'BYBIT', cells)('1h|long|S1@0.5h')).toBe(true);
+    expect(notReadOf(s.R, 'BYBIT', cells)('1h|long|S2@4h')).toBe(false);
+    expect(notReadOf(s.R, 'BYBIT', cells)('4h|long|S2@4h')).toBe(true);
+  });
 });
 
 describe('F3 the ρ̂ a cells pass takes — the spot window, the spot source, the registered file', () => {
@@ -178,25 +286,28 @@ describe('F3 the ρ̂ a cells pass takes — the spot window, the spot source, t
     expect(rhoArgRefusal('0.05', { rhoSha256: sha })).toMatch(/registered ρ̂ file is required/);
     expect(rhoArgRefusal('0.05', null)).toBeNull();
   });
+  it('REGISTERED pins the R0 panel and pairs files per venue, and the registration names each', () => {
+    const md = readFileSync(join(__dirname, '..', '..', REGISTERED!.path), 'utf8');
+    expect(Object.keys(REGISTERED!.inputs).sort()).toEqual(['BINANCE', 'BYBIT']);
+    for (const v of Object.values(REGISTERED!.inputs)) for (const sha of [v.panel, v.pairs]) { expect(sha).toMatch(/^[0-9a-f]{64}$/); expect(md).toContain(`\`${sha}\``); }
+  });
   it('REGISTERED carries the registered ρ̂ output\'s sha256, and the registration names it', () => {
     expect(REGISTERED!.rhoSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(readFileSync(join(__dirname, '..', '..', REGISTERED!.path), 'utf8')).toContain(`\`${REGISTERED!.rhoSha256}\``);
   });
 });
 
-describe('F1 the CLI passes open their dir through the manifest helper (skeleton, rho, cells)', () => {
+describe('F1 the CLI passes open their dir through beginPass (skeleton, rho, cells)', () => {
   const ROOT = join(__dirname, '..', '..');
   const cli = (args: string[], cache: string): string =>
     spawnSync(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(ROOT, 'src/scripts/expectancy/bench/bench-run.ts'), ...args], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, EXPECTANCY_BENCH_CACHE: cache } }).stdout.trim().split('\n').pop() ?? '';
-  it('a pass dir with shard outputs and no manifest is refused INDETERMINATE by each pass, and left in place', { timeout: 120_000 }, () => {
+  it('an unregistered panel is refused INDETERMINATE by each pass before its pass dir is opened', { timeout: 120_000 }, () => {
     const cache = tmp('bench-cli-'), run = join(cache, 'run'), panel = join(cache, 'panel.txt');
     writeFileSync(panel, 'AAA\n');
-    const seed = (rel: string): string => { const f = join(run, rel); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, '[]'); return f; };
-    const files = [seed('skeleton/AAA.json'), seed('rho/spot-2019-01-01-2020-01-01/S-0.05-4/0.5/0.json'), seed('cells/slip-0.05/0.5/0.json')];
     const common = ['--run', run, '--jobs', '2', '--panel', panel];
-    expect(cli(['skeleton', ...common], cache)).toMatch(/^EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — .*no pass manifest/);
-    expect(cli(['rho', ...common, '--seed', 'S', '--slippage', '0.05', '--k', '4', '--out', join(cache, 'r.json')], cache)).toMatch(/^EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — .*no pass manifest/);
-    expect(cli(['cells', ...common, '--rho', '0.1', '--seed', 'S', '--slippage', '0.05', '--out', join(cache, 'c.json')], cache)).toMatch(/^EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — .*no pass manifest/);
-    for (const f of files) expect(existsSync(f)).toBe(true);
+    expect(cli(['skeleton', ...common], cache)).toMatch(/^EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — panel .*≠ registered/);
+    expect(cli(['rho', ...common, '--seed', 'S', '--slippage', '0.05', '--k', '4', '--out', join(cache, 'r.json')], cache)).toMatch(/^EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — panel .*≠ registered/);
+    expect(cli(['cells', ...common, '--rho', '0.1', '--seed', 'S', '--slippage', '0.05', '--out', join(cache, 'c.json')], cache)).toMatch(/^EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — panel .*≠ registered/);
+    expect(existsSync(run)).toBe(false);
   });
 });

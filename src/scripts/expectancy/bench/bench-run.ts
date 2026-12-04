@@ -12,7 +12,8 @@
 //   A check venue adds `--venue BYBIT` (its REST cache: `fetch-bybit --jobs N`), its own panel, and on `read` its own
 //   cells pass (`--cells FILE`). OKX and BITGET have no source that reaches the corpus window (R0).
 //
-// Every pass dir (skeleton, rho, cells, read) carries a manifest {jobs, HEAD, panel sha, registration} (bench-pass.ts
+// Every pass checks every input it consumes in one place (bench-pass.ts `beginPass`, `PASS_INPUTS`), then opens its
+// pass dir: a manifest {jobs, HEAD, panel sha, registration} (bench-pass.ts
 // `openPass`): its shard outputs are reused only under the same manifest, never wiped; a mismatch is INDETERMINATE.
 // Every mode sets the served flags by name first (bench-spec.ts `applyServedFlags`). Archives come from the cache
 // (bench-archive.ts `cacheRoot`); outputs go where --out says, never into the repository (the caller names a vault or
@@ -33,7 +34,7 @@ import type { TradeSide } from '../expectancy.js';
 import { HOLDS_H } from '../../regime-diag/diag-spec.js';
 import { CLUSTER_EDGE_CONTRACT } from '../../dwr-cluster-edge.js';
 import { netE } from '../expectancy.js';
-import { execGit, headOf, openPass, panelSha, readPass, readPreflight, rhoArgRefusal, shardsDone, type PassManifest } from './bench-pass.js';
+import { beginPass, cellsProvenance, execGit, headOf, notReadOf, readPass, readPreflight, shardsDone, type PassName } from './bench-pass.js';
 import { inputsAt, sigma1hAt, tfBars, type TfBars } from './bench-window.js';
 import { BRACKET_MENU } from '../brackets.js';
 import { aggregate } from '../../regime-diag/archive.js';
@@ -46,14 +47,6 @@ export const arg = (k: string, argv: readonly string[] = process.argv): string |
 const venueOf = (): string => arg('--venue') ?? VENUE;
 const passPanel = (): string[] => ['--panel', '--venue', '--cells'].flatMap((k) => (arg(k) ? [k, arg(k)!] : []));
 const venueFile = (base: string): string => path.join(cacheRoot(), venueOf() === VENUE ? `${base}.txt` : `${base}-${venueOf()}.txt`);
-/** The cells not read: the registration's UNDERPOWERED list on BINANCE; on a check venue, its own powerAt from its
- *  cells pass (`--cells FILE`, the frozen settings' power on that venue's skeleton). */
-const underpoweredOf = (R: Registered): Set<string> => {
-  if (venueOf() === VENUE) return new Set(R.underpowered);
-  const f = arg('--cells');
-  if (!f) throw new Error('a check venue reads its own powerAt: --cells FILE (its cells pass) is required');
-  return new Set((JSON.parse(fs.readFileSync(f, 'utf8')) as { cells: Array<{ cell: string; underpowered: boolean }> }).cells.filter((c) => c.underpowered).map((c) => c.cell));
-};
 const runOf = (): string => runDir(arg('--run') ?? (venueOf() === VENUE ? undefined : path.join(cacheRoot(), `run-${venueOf()}`)));
 /** One coin's corpus series on the pass's venue: the Binance archive, or a check venue's REST cache (R0). */
 const corpusCoin = (coin: string): CoinData | null => {
@@ -64,9 +57,11 @@ const corpusCoin = (coin: string): CoinData | null => {
 };
 const pairsFile = (): string => venueFile('pairs');
 const REPO = path.resolve(__dirname, '..', '..', '..', '..');
-/** A pass dir's manifest for this invocation (bench-pass.ts `openPass`): --jobs, HEAD, the panel, the registration. */
-const manifestOf = (jobs: number): PassManifest => ({ jobs, head: headOf(REPO), panelSha: panelSha(panelCoins()), registration: REGISTERED?.path ?? null });
-const panelCoins = (): string[] => fs.readFileSync(arg('--panel') ?? venueFile('panel'), 'utf8').split('\n').map((l) => l.split('|')[0].trim()).filter(Boolean);
+const panelFileOf = (): string => arg('--panel') ?? venueFile('panel');
+/** Every input a pass consumes, checked in one place, then its pass dir (bench-pass.ts `beginPass`). */
+const begin = (pass: PassName, dir: string, jobs: number, more: { rhoArg?: string } = {}) =>
+  beginPass({ pass, venue: venueOf(), run: runOf(), jobs, head: headOf(REPO), panelFile: panelFileOf(), pairsFile: pairsFile(), R: REGISTERED, dir, ...more });
+const panelCoins = (): string[] => fs.readFileSync(panelFileOf(), 'utf8').split('\n').map((l) => l.split('|')[0].trim()).filter(Boolean);
 
 function throughput(): number {
   const coin = arg('--coin') ?? 'BTC', month = arg('--month') ?? '2024-03';
@@ -219,10 +214,10 @@ function agreement(): number {
 // ── CH2: the skeleton (calls per stratum; no outcome) ────────────────────────────────────────────────────────────
 async function skeleton(): Promise<number> {
   const run = runOf(), jobs = Number(arg('--jobs') ?? '10');
-  const op = openPass(skeletonDir(run), manifestOf(jobs));
-  if (op.refuse !== null) { console.log(`EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — ${op.refuse}`); return 3; }
+  const bp = begin('skeleton', skeletonDir(run), jobs);
+  if (bp.refuse !== null) { console.log(`EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — ${bp.refuse}`); return 3; }
   await runShards('skeleton-shard', ['--run', run, ...passPanel()], jobs);
-  const sks = panelCoins().map((c) => readSkeleton(run, c)).filter((x): x is CoinSkeleton => x !== null);
+  const sks = bp.coins.map((c) => readSkeleton(run, c)).filter((x): x is CoinSkeleton => x !== null);
   const lines = skeletonLines(sks);
   const sha = skeletonSha(lines);
   const byTf: Record<string, { decisions: number; refused: number; long: number; short: number; coins: number }> = {};
@@ -293,8 +288,8 @@ async function rhoPass(): Promise<number> {
   const run = runOf(), jobs = Number(arg('--jobs') ?? '10'), out = arg('--out'), seed = arg('--seed') ?? '';
   const slip = Number(arg('--slippage') ?? 'NaN'), K = Number(arg('--k') ?? '4'), B = Number(arg('--B') ?? '2000');
   if (!out || seed === '' || !Number.isFinite(slip)) { console.log('EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — --out, --seed and --slippage are required'); return 3; }
-  const op = openPass(path.join(run, 'rho', RHO_TAG, `${seed}-${slip}-${K}`), manifestOf(jobs));
-  if (op.refuse !== null) { console.log(`EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — ${op.refuse}`); return 3; }
+  const bp = begin('rho', path.join(run, 'rho', RHO_TAG, `${seed}-${slip}-${K}`), jobs);
+  if (bp.refuse !== null) { console.log(`EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — ${bp.refuse}`); return 3; }
   const per = new Map<string, Map<number, number[]>>();
   for (const hold of HOLDS_H) {
     const dir = path.join(run, 'rho', RHO_TAG, `${seed}-${slip}-${K}`, String(hold));
@@ -343,10 +338,8 @@ async function cells(): Promise<number> {
   const rhoMap = rhoArg !== '' && fs.existsSync(rhoArg) ? (JSON.parse(fs.readFileSync(rhoArg, 'utf8')) as { rho: Record<string, { upper: number }> }).rho : null;
   const rhoOf = (side: string, bracket: string): number => (rhoMap ? rhoMap[`${side}|${bracket}`]?.upper ?? NaN : Number(rhoArg));
   if (!out || (rhoMap === null && !Number.isFinite(Number(rhoArg))) || !Number.isFinite(slip) || seed === '') { console.log('EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — --out, --rho (FILE or NUMBER), --slippage and --seed are required'); return 3; }
-  const op = openPass(path.join(run, 'cells', `slip-${slip}`), manifestOf(jobs));
-  if (op.refuse !== null) { console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — ${op.refuse}`); return 3; }
-  const rhoRefusal = rhoArgRefusal(rhoArg, REGISTERED);
-  if (rhoRefusal !== null) { console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — ${rhoRefusal}`); return 3; }
+  const bp = begin('cells', path.join(run, 'cells', `slip-${slip}`), jobs, { rhoArg });
+  if (bp.refuse !== null) { console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — ${bp.refuse}`); return 3; }
   type Merged = { tf: string; side: TradeSide; bracket: string; venue: string; strata: Array<readonly [number, string, number]>; cSum: number; stopSum: number; drops: Partial<Record<string, number>>; spans: number };
   const merged = new Map<string, Merged>();
   for (const hold of HOLDS_H) {
@@ -376,7 +369,7 @@ async function cells(): Promise<number> {
     return { cell: `${c.tf}|${c.side}|${c.bracket}`, identifiable: identifiable(c.tf), rho, n: p.n, strata: p.strata, days: p.days, cMean: p.cMean, pStar: p.pStar, se: p.se, multiple: p.multiple, underpowered: !(p.multiple <= 1), drops: c.drops, reason: p.reason };
   });
   const qTable = Object.fromEntries([...span.entries()].sort().map(([b, s]) => [b, { spans: s[0], entries: s[1], q: s[1] > 0 ? s[0] / s[1] : 0 }]));
-  writeJson(out, { m, expectedEmpty: expected, minDays, rho: rhoMap ? rhoArg : Number(rhoArg), slippagePct: slip, B, seed, qTable, cells: rows });
+  writeJson(out, { provenance: cellsProvenance({ venue: venueOf(), head: bp.manifest!.head, R: REGISTERED }, bp.skeletonSha!), m, expectedEmpty: expected, minDays, rho: rhoMap ? rhoArg : Number(rhoArg), slippagePct: slip, B, seed, qTable, cells: rows });
   const under = rows.filter((r) => r.underpowered).length;
   console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=PASS — cells=${rows.length} m=${m} expected_empty=${expected.toExponential(3)} underpowered=${under}`);
   return 0;
@@ -387,7 +380,7 @@ function readShard(): number {
   const R = REGISTERED;
   if (R === null) throw new Error('read-shard: no registration');
   const run = runOf(), i = Number(arg('--shard')), n = Number(arg('--of')), hold = Number(arg('--hold'));
-  const brs = bracketsOfHold(hold), coins = panelCoins(), under = underpoweredOf(R);
+  const brs = bracketsOfHold(hold), coins = panelCoins(), notRead = notReadOf(R, venueOf(), arg('--cells'));
   const dir = path.join(run, 'read', String(hold));
   fs.mkdirSync(dir, { recursive: true });
   // A shard starts clean (its own files only) and appends coin by coin, so it holds one coin's records at a time.
@@ -400,7 +393,7 @@ function readShard(): number {
     const c = coinCtx(corpusCoin(coin)!, sk, brs.some((b) => b.sigma));
     for (const tf of Object.keys(sk.tfs)) for (const br of brs) for (const side of SIDES) {
       const k = `${tf}|${side}|${br.id}`;
-      if (under.has(k)) continue;
+      if (notRead(k)) continue;
       const r = readOfCoin(c, ci, tf, br, side, R.m, R.seed);
       if (r.recs.length > 0) fs.appendFileSync(path.join(dir, `${k.replace(/[|@]/g, '_')}.${i}.bin`), Buffer.from(Float64Array.from(r.recs).buffer));
       const d = drops.get(k) ?? {}; for (const [x, v] of Object.entries(r.drops)) d[x] = (d[x] ?? 0) + (v ?? 0); drops.set(k, d);
@@ -419,7 +412,7 @@ async function read(): Promise<number> {
   // The skeleton pass of this run (its own manifest); the read then recomputes its sha from the per-coin files.
   if ((await skeleton()) !== 0) return ind('the skeleton pass refused (its line above)');
   return readPass(
-    { R, repo: REPO, run: runOf(), jobs: Number(arg('--jobs') ?? '10'), venue: venueOf(), coins: panelCoins(), under: underpoweredOf(R), shardArgs: passPanel(), out },
+    { R, repo: REPO, run: runOf(), jobs: Number(arg('--jobs') ?? '10'), venue: venueOf(), panelFile: panelFileOf(), cellsFile: arg('--cells'), shardArgs: passPanel(), out },
     { exec: execGit, runShards, log: (l) => console.log(l) },
   );
 }

@@ -122,6 +122,9 @@ export interface Registered {
   /** sha256 of the registered ρ̂ output (`bench-run.ts rho`, RHO_WINDOW): the only ρ̂ file a cells pass takes once
    *  registered (bench-pass.ts `rhoArgRefusal`). */
   readonly rhoSha256: string;
+  /** sha256 of the R0 panel and pairs files per venue (registration §3 "Pinned inputs"): the only ones a pass takes
+   *  (bench-pass.ts `beginPass`). */
+  readonly inputs: Readonly<Record<string, { readonly panel: string; readonly pairs: string }>>;
 }
 /** The registration's UNDERPOWERED table (§5), by timeframe|side: the cells not read on BINANCE. */
 const UNDERPOWERED_BY: Readonly<Record<string, string>> = Object.freeze({
@@ -159,4 +162,8 @@ export const REGISTERED: Registered | null = Object.freeze({
   deltaR: 0.1,
   underpowered: Object.freeze(Object.entries(UNDERPOWERED_BY).flatMap(([k, v]) => v.split(', ').map((b) => `${k}|${b}`))),
   rhoSha256: 'b96be56dd54889c6d7e4a89720332a14a6d77636fe3f84e806b2bc70d0833361',
+  inputs: Object.freeze({
+    BINANCE: Object.freeze({ panel: '6cfd462838e6bfbc8920dbae0f2aa1489a6df8352c673ba33074f644e47267d5', pairs: '962051ebc7f27bfe000bfecdfefa77d9a5130e6a84b9474671ab08ea4d8c6f85' }),
+    BYBIT: Object.freeze({ panel: '27f17b6730a10a40c511eee4553acfa04b5c5acefbf7b71d65c651a8a9443bd4', pairs: '6b7a7d854d91cea83c27220dc64c5783772259b39bf7008f469169c92ee647ed' }),
+  }),
 });
