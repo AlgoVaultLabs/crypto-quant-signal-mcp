@@ -1,0 +1,105 @@
+// expectancy/bench/bench-power.ts — AOE-EXPECTANCY-BENCH-W1 CH2: m and the power of each cell, from the realized
+// skeleton alone (no outcome).
+//
+//   m        the smallest whole m ≥ 1 at which the expected count of strata with cell entries and no scored random
+//            entry, Σ_cells Σ_s q_b^(m · n(s)), is below `threshold` (0.01). q_b is the bracket's `both` rate, or its
+//            directionless upper bound (bench-sim.ts `spansBoth`) when no pre-2020 archive serves the rate.
+//   power    the null simulated on the cell's realized strata and stops, through expectancy.ts `versusBaseline`'s own
+//            bootstrap: each entry's R is the break-even bracket's mean and variance (target w.p. p* = (1 + c̄)/(1 + k)),
+//            with a within-UTC-day correlation ρ̂ drawn independently per arm (no cancellation credited to the pairing),
+//            carried as a timeout at markPct = R × stop. SE = (UB − LB of ΔE) ÷ (2 z), z the one-sided ALPHA quantile.
+//            The powerAt multiple is 2.80 · SE ÷ δ; above 1 the cell is UNDERPOWERED and not read.
+import { bracketById, kOf } from '../brackets.js';
+import { costR, pStarOf, versusBaseline, type Trade, type TradeSide } from '../expectancy.js';
+import { ALPHA } from '../../regime-diag/diag-spec.js';
+import { rngFor } from '../../regime-diag/rng.js';
+import { DAY_MS, VENUE } from './bench-spec.js';
+
+/** One cell of the realized skeleton, by stratum (UTC day, coin): [day, coin, eligible entries], with the summed cost
+ *  c in R (expectancy.ts `costR` per entry) and the summed stop % of its entries. Calls only, no outcome. */
+export interface CellSkeleton {
+  tf: string; side: TradeSide; bracket: string;
+  strata: ReadonlyArray<readonly [number, string, number]>;
+  cSum: number; stopSum: number;
+}
+
+/** The cell skeleton of eligible entries [UTC day, stop %, coin]; strata in (day, coin) order. */
+export function cellSkeletonOf(tf: string, side: TradeSide, bracket: string, entries: Iterable<readonly [number, number, string]>, slippagePct: number): CellSkeleton {
+  const m = new Map<string, [number, string, number]>();
+  let cSum = 0, stopSum = 0;
+  for (const [d, stop, coin] of entries) {
+    const k = `${d}|${coin}`;
+    const g = m.get(k) ?? [d, coin, 0];
+    g[2]++;
+    m.set(k, g);
+    cSum += costR(VENUE, stop, 'taker', slippagePct) ?? NaN;
+    stopSum += stop;
+  }
+  const strata = [...m.values()].sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  return { tf, side, bracket, strata, cSum, stopSum };
+}
+export const entriesOf = (c: CellSkeleton): number => c.strata.reduce((s, x) => s + x[2], 0);
+
+/** Σ over cells and their strata of q^(m · n(s)). */
+export function expectedEmpty(cells: readonly CellSkeleton[], q: (bracket: string) => number, m: number): number {
+  let s = 0;
+  for (const c of cells) { const qb = q(c.bracket); if (qb <= 0) continue; for (const [, , n] of c.strata) s += qb ** (m * n); }
+  return s;
+}
+
+export function mOf(cells: readonly CellSkeleton[], q: (bracket: string) => number, threshold = 0.01, maxM = 64): { m: number; expected: number } {
+  for (let m = 1; m <= maxM; m++) { const e = expectedEmpty(cells, q, m); if (e < threshold) return { m, expected: e }; }
+  throw new Error(`mOf: no m ≤ ${maxM} brings the expected empty strata below ${threshold}`);
+}
+
+/** The one-sided ALPHA normal quantile (Acklam's rational approximation; |error| < 1.2e-9). */
+export function zOf(p: number): number {
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const q = Math.min(p, 1 - p);
+  let x: number;
+  if (q < 0.02425) {
+    const r = Math.sqrt(-2 * Math.log(q));
+    x = (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) / ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+  } else {
+    const r = q - 0.5, s = r * r;
+    x = ((((((a[0] * s + a[1]) * s + a[2]) * s + a[3]) * s + a[4]) * s + a[5]) * r) / (((((b[0] * s + b[1]) * s + b[2]) * s + b[3]) * s + b[4]) * s + 1);
+  }
+  return p > 0.5 ? -x : x;
+}
+
+export interface PowerOpts { m: number; rho: number; B: number; seed: string; slippagePct: number; minDays: number; deltaR: number }
+export interface Power { n: number; strata: number; days: number; cMean: number; pStar: number; se: number; multiple: number; reason: string }
+
+export function powerOf(c: CellSkeleton, o: PowerOpts): Power {
+  const br = bracketById(c.bracket);
+  if (br === null) throw new Error(`powerOf: unknown bracket ${c.bracket}`);
+  const k = kOf(br);
+  const n = entriesOf(c);
+  const days = new Set(c.strata.map((s) => s[0])).size;
+  const base = { n, strata: c.strata.length, days, cMean: NaN, pStar: NaN, se: NaN, multiple: Infinity };
+  if (n === 0) return { ...base, reason: 'no eligible entry' };
+  const cMean = c.cSum / n, pStar = pStarOf(cMean, k);
+  // Each simulated entry's net R is sd · (√ρ · day effect + √(1 − ρ) · own noise): its gross R is its own cost plus
+  // that, so the stop it carries cancels. A fixed-% bracket carries its stop; a σ bracket its cell's mean stop.
+  const stop = br.sigma ? c.stopSum / n : br.stop;
+  const c0 = costR(VENUE, stop, 'taker', o.slippagePct)!;
+  const sd = (k + 1) * Math.sqrt(Math.max(0, pStar * (1 - pStar)));
+  const rnd = rngFor(`${o.seed}|power|${c.tf}|${c.side}|${c.bracket}`);
+  const gauss = (): number => { let u = 0; while (u === 0) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd()); };
+  const sr = Math.sqrt(o.rho), se1 = Math.sqrt(1 - o.rho);
+  const cell: Trade[] = [], random: Trade[] = [];
+  let day = NaN, f0 = 0, f1 = 0;
+  for (const [d, coin, ns] of c.strata) {
+    if (d !== day) { day = d; f0 = gauss(); f1 = gauss(); }
+    const trade = (f: number): Trade => ({ kind: 'timeout', stopPct: stop, markPct: (c0 + sd * (sr * f + se1 * gauss())) * stop, bracket: br.id, k, venue: VENUE, coin, side: c.side, tier: 'taker', slippagePct: o.slippagePct, fundingR: 0, entryMs: d * DAY_MS + 1 });
+    for (let j = 0; j < ns; j++) cell.push(trade(f0));
+    for (let j = 0; j < o.m * ns; j++) random.push(trade(f1));
+  }
+  const v = versusBaseline(cell, random, { minNEff: 0, minDays: o.minDays, B: o.B, seed: rngFor(`${o.seed}|power-boot|${c.tf}|${c.side}|${c.bracket}`)() * 0xffffffff >>> 0 });
+  if (!Number.isFinite(v.lbDeltaE) || !Number.isFinite(v.ubDeltaE)) return { ...base, cMean, pStar, reason: v.reason || 'no bound' };
+  const se = (v.ubDeltaE - v.lbDeltaE) / (2 * zOf(1 - ALPHA));
+  return { ...base, cMean, pStar, se, multiple: (2.8 * se) / o.deltaR, reason: days < o.minDays ? `under-clustered: ${days} day(s)` : '' };
+}

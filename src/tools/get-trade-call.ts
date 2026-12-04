@@ -183,8 +183,8 @@ const WEIGHTS = {
 // not exist today. Related coupling: `MAX_RAW_SCORE = 89` is itself derived from these same
 // weights (30+10+20+9+20), and it is PUBLIC-COPY — so a retune also moves every published
 // confidence number. One retune, three things to re-derive.
-const BUY_BASE_THRESHOLD = 40;
-const SELL_THRESHOLD_GATED = 55;
+export const BUY_BASE_THRESHOLD = 40;
+export const SELL_THRESHOLD_GATED = 55;
 
 // ── R4 funding-z gate constants (OPS-R4-RELAX-RETIRE-W1, 2026-08-30) ──
 // Formerly resolved through the 2-flag firewall `src/lib/r4-relax-flag.ts`

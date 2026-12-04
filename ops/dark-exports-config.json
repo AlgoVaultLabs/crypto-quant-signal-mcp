@@ -211,14 +211,6 @@
     {
       "symbol": "renderAccountFaqSurfaces",
       "reason": "DOCS-ACCOUNT-FAQ-W1 CH1. The /docs Account & Billing answers' build-facing entry point. Consumed by the BUILD path only: scripts/build_docs.mjs (fills SCHEMA:account-faq in docs-src/partials/account-billing.html) and, from CH2, the FAQPage JSON-LD head block and the llms-full.txt BUILD:LLMS_FULL_ACCOUNT_FAQ region — all through dist/lib/account-faq.js via createRequire. No server route renders the FAQ. Exercised by tests/unit/account-faq.test.ts and by build_docs --check, which prepublishOnly runs."
-    },
-    {
-      "symbol": "netE",
-      "reason": "AOE-EXPECTANCY-CORE-W1 (ARC-AOE-AUTOTUNE T1; lead ruling 2026-12-04T11:35:23+0800, review-1 FIX). Net expectancy in R of one arm, mean(R − fundingR − c) after fees, with p, k, p* and the dropped and poisoned counts: src/scripts/expectancy/expectancy.ts. Built ahead of its readers by the arc's plan: its forward src consumers are ARC-AOE-AUTOTUNE T4 (the Binance baseline bench), T6 (the condition registry's scorer) and T7 (the promotion gate), none of which exists yet, and every one reads E through this module (single derivation). Until then its consumer is tests/unit/expectancy.test.ts. T4's spec removes this row once it consumes the symbol. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run, and only `dark` scores the promotion criterion."
-    },
-    {
-      "symbol": "versusBaseline",
-      "reason": "AOE-EXPECTANCY-CORE-W1 (ARC-AOE-AUTOTUNE T1; lead ruling 2026-12-04T11:35:23+0800, review-1 FIX). A cell's net E against its same-bracket, same-tier random-entry baseline on the paired day-cluster bootstrap, PASS / FAIL / INDETERMINATE: src/scripts/expectancy/expectancy.ts. Built ahead of its readers by the arc's plan: its forward src consumers are ARC-AOE-AUTOTUNE T4 (the Binance baseline bench), T6 (the condition registry's scorer) and T7 (the promotion gate), none of which exists yet, and every one reads E through this module (single derivation). Until then its consumer is tests/unit/expectancy.test.ts. T4's spec removes this row once it consumes the symbol. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run, and only `dark` scores the promotion criterion."
     }
   ]
 }
