@@ -673,6 +673,37 @@ describe('R2 review-3 F2 — no bench output resolves under the repository (repo
     ];
     for (const [why, p] of outside) expect(repoPathRefusal('--out', p, ROOT), why).toBeNull();
   });
+  it('review-4 F1 — a path resolves physically, as realpath(3) does; a path that cannot be resolved is refused (fail closed)', () => {
+    const out = tmp('bench-repo-phys-');
+    symlinkSync(join(ROOT, 'audits'), join(out, 'sub'));
+    symlinkSync(join(ROOT, 'audits', 'no-such-r4c.json'), join(out, 'dl.json'));
+    symlinkSync(join(out, 'nowhere', 'x.json'), join(out, 'dlo.json'));
+    symlinkSync(join(out, 'loop2'), join(out, 'loop1'));
+    symlinkSync(join(out, 'loop1'), join(out, 'loop2'));
+    writeFileSync(join(out, 'f.txt'), '');
+    // One letter's case flipped in the root's last component: the same directory on a case-insensitive volume only.
+    const variant = ROOT.replace(/[a-zA-Z](?=[^/]*$)/, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+    const ci = variant !== ROOT && existsSync(variant);
+    // [label, path, repo, refused?] — paths are strings, never path.join: `..` must reach the resolver as written.
+    const rows: Array<[string, string, string, boolean]> = [
+      ['a symlink to a repository subdirectory, then ..', `${out}/sub/../r4a.json`, ROOT, true],
+      [`the repository path with one letter case changed (case-insensitive volume: ${ci})`, `${variant}/audits/r4b.json`, ROOT, ci],
+      [`the repository argument with one letter case changed (case-insensitive volume: ${ci})`, `${ROOT}/audits/r4b.json`, variant, ci],
+      ['a dangling symlink whose target is under the repository', `${out}/dl.json`, ROOT, true],
+      ['a name inside the repository that starts with ..', `${ROOT}/..x/o.json`, ROOT, true],
+      ['a symlink to a repository subdirectory, then ../.. (the parent of the repository)', `${out}/sub/../../r4.json`, ROOT, false],
+      ['a dangling symlink whose target is outside', `${out}/dlo.json`, ROOT, false],
+    ];
+    const wrong = rows.filter(([, p, repo, want]) => (repoPathRefusal('--out', p, repo) !== null) !== want).map(([why]) => why);
+    expect(wrong).toEqual([]);
+    for (const [why, p, repo, want] of rows) if (want) expect(repoPathRefusal('--out', p, repo), why).toMatch(/^--out .+ resolves under the repository /);
+    const closed: Array<[string, string]> = [
+      ['a symlink loop', `${out}/loop1/x.json`],
+      ['a regular file used as a directory', `${out}/f.txt/x.json`],
+    ];
+    const open = closed.filter(([, p]) => !/^--out .+ could not be resolved/.test(repoPathRefusal('--out', p, ROOT) ?? '')).map(([why]) => why);
+    expect(open).toEqual([]);
+  });
 
   const cli = (args: string[], cache: string): Promise<{ code: number | null; out: string; err: string }> => new Promise((res) => {
     const p = spawn(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(ROOT, 'src/scripts/expectancy/bench/bench-run.ts'), ...args], { cwd: ROOT, env: { ...process.env, EXPECTANCY_BENCH_CACHE: cache } });

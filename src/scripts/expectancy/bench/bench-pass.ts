@@ -210,24 +210,41 @@ export function readPreflight(repo: string, exec: Exec = execGit): { head: strin
   return { head, refuse: t };
 }
 
-/** Where a path lands: its realpath, or, for a path not created yet, its nearest existing parent's realpath joined
- *  with the rest — so a symlink above it is followed. */
-function resolvedPath(p: string): string {
-  let cur = path.resolve(p);
-  const rest: string[] = [];
-  for (;;) {
-    try { return path.join(fs.realpathSync(cur), ...rest); } catch { /* not there yet: one level up */ }
-    const up = path.dirname(cur);
-    if (up === cur) return path.join(cur, ...rest);
-    rest.unshift(path.basename(cur));
-    cur = up;
+const errCode = (e: unknown): string => (e as NodeJS.ErrnoException | null)?.code ?? String(e);
+/** Where a path physically lands, as realpath(3) walks it (review-4 F1). The path is made absolute but never
+ *  normalized, and its raw components are walked one at a time from the root:
+ *  - an existing name → `fs.realpathSync.native`, so a symlink is followed before any `..` after it, and letter case
+ *    is the volume's own;
+ *  - `..` → the parent of the physical directory reached so far;
+ *  - a symlink that does not resolve (dangling) → continues from its target, as a write through it would;
+ *  - a name not created yet → kept as written, as `mkdir -p` would create it.
+ *  Any other error (a loop, a file used as a directory, no access) throws: the caller refuses (fail closed). */
+function physicalPath(p: string, hops = 0): string {
+  const abs = path.isAbsolute(p) ? p : `${process.cwd()}${path.sep}${p}`;
+  let cur = fs.realpathSync.native(path.parse(abs).root);
+  for (const c of abs.split(path.sep).filter((x) => x !== '' && x !== '.')) {
+    if (c === '..') { cur = path.dirname(cur); continue; }
+    const next = path.join(cur, c);
+    try { cur = fs.realpathSync.native(next); continue; } catch (e) { if (errCode(e) !== 'ENOENT') throw e; }
+    let link: string | null = null;
+    try { if (fs.lstatSync(next).isSymbolicLink()) link = fs.readlinkSync(next); } catch (e) { if (errCode(e) !== 'ENOENT') throw e; }
+    if (link === null) { cur = next; continue; }
+    if (hops >= 40) throw Object.assign(new Error('more than 40 dangling-symlink hops'), { code: 'ELOOP' });
+    cur = physicalPath(path.isAbsolute(link) ? link : `${cur}${path.sep}${link}`, hops + 1);
   }
+  return cur;
 }
 /** review-3 F2: a bench output never goes in the repository (it is public; every figure is vault-only). The refusal for
- *  a path the CLI writes to (`--out`, `--run` and its default) that resolves under the repository root, else null. */
+ *  a path the CLI writes to (`--out`, `--run` and its default) whose physical location is under the repository root,
+ *  judged by path segment; a path that cannot be resolved is refused, not judged. Else null. */
 export function repoPathRefusal(flag: string, p: string, repo: string): string | null {
-  const at = resolvedPath(p), rel = path.relative(resolvedPath(repo), at);
-  const under = rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  let at: string, root: string;
+  try { at = physicalPath(p); root = physicalPath(repo); } catch (e) {
+    return `${flag} ${p} could not be resolved (${errCode(e)}): refused, not judged — a bench output never goes in the repository`;
+  }
+  const seg = (x: string): string[] => x.split(path.sep).filter((s) => s !== '');
+  const a = seg(at), r = seg(root);
+  const under = a.length >= r.length && r.every((s, i) => s === a[i]);
   return under ? `${flag} ${p} resolves under the repository (${at}): a bench output never goes in the repository` : null;
 }
 
