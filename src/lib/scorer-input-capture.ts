@@ -20,7 +20,7 @@
  * Capture is ON by default: it is this wave's deliverable, it is forward-only, and every day it
  * does not run is a day of permanently lost data.
  */
-import { scorerCaptureEnabled, type ScorerParts } from './scorer-input-codes.js';
+import { scorerCaptureEnabled, type ScorerParts, type RawDecisionInputs } from './scorer-input-codes.js';
 import type { VerdictRuleStamp, VerdictRuleCaptureRow } from './verdict-rule-registry.js';
 import { resolveCaptureArm, type CaptureArm } from './hold-decision-capture.js';
 
@@ -47,6 +47,12 @@ export interface ScorerInputCapture {
    */
   stamp: VerdictRuleStamp;
   capture: VerdictRuleCaptureRow;
+  /**
+   * AOE-RAW-INPUT-CAPTURE-W1 — the call's raw decision-time inputs and their missing-codes.
+   * REQUIRED, like `parts`. `capture.rsiValue` / `capture.fundingZ` are projected from this same
+   * object at the call site, so the emitted arm's pre-existing columns cannot disagree with it.
+   */
+  raw: RawDecisionInputs;
 }
 
 /**

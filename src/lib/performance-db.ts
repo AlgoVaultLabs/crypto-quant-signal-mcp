@@ -16,7 +16,7 @@ import { EXCHANGE_COUNT } from './capabilities.js';
 import { EVAL_CANDLES, maturityHorizonS, isMatureAtS } from './pfe-mae.js';
 import { buildPastReachClause, SQL_VENUE_EXPR } from './venue-candle-reach.js';
 import { SQL_PUBLISHED_POPULATION, sqlPublishedPopulation, isPublishedPopulation, MIN_TRACKABLE_CONFIDENCE } from './published-population.js';
-import { scorerCaptureEnabled, type ScorerParts } from './scorer-input-codes.js';
+import { scorerCaptureEnabled, type ScorerParts, type RawDecisionInputs } from './scorer-input-codes.js';
 import { formatWriteLossLog } from './log-redact.js';
 // The funding z-score window lives in its own dependency-free leaf: `reasoning` cites
 // it in public copy, and every trade-call test mocks THIS module wholesale — so a
@@ -709,6 +709,54 @@ const SIGNAL_MIGRATIONS: MigrationDescriptor[] = [
   // means "attempted before W2" — which still COUNTS as attempted. A DEFAULT would stamp those rows with a
   // class they never had.
   { table: 'signals', column: 'backfill_fail_class', type: 'TEXT' },
+  // ── AOE-RAW-INPUT-CAPTURE-W1 — the raw decision-time inputs, on all three arms.
+  //
+  // Mirrors migrations/059_raw_decision_inputs.sql, PRE-APPLIED to prod over SSH before the code
+  // lands (the runner here is fire-and-forget, so an INSERT naming a column the background ALTER has
+  // not yet added would throw into the seam's fail-open catch and lose the row's capture). On PG this
+  // list is an idempotent no-op; it owns the SQLite fixture schema.
+  //
+  // EVERY ONE IS NULLABLE WITH NO DEFAULT: catalog-only on PG16, and the previously deployed INSERTs
+  // keep working across the ALTER. NULL `raw_missing` means "written before this capture, or with
+  // the kill switch off"; a captured row carries '' or its codes. `rsi_value` / `funding_z` /
+  // `rule_config_id` already exist on `signal_scorer_inputs` (046) and are added to the two siblings
+  // under the same names, so the three arms stay column-for-column comparable.
+  { table: 'signal_scorer_inputs', column: 'ema_spread_frac', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'signal_scorer_inputs', column: 'funding_per_hour', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'signal_scorer_inputs', column: 'oi_change_pct_contracts', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'signal_scorer_inputs', column: 'price_change_frac', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'signal_scorer_inputs', column: 'volume_ratio', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'signal_scorer_inputs', column: 'hurst_value', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'signal_scorer_inputs', column: 'squeeze_flag', type: 'BOOLEAN', sqliteType: 'INTEGER' },
+  { table: 'signal_scorer_inputs', column: 'sigma_atrp', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'signal_scorer_inputs', column: 'candle_basis', type: 'TEXT' },
+  { table: 'signal_scorer_inputs', column: 'raw_missing', type: 'TEXT' },
+  { table: 'hold_decisions', column: 'ema_spread_frac', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'funding_per_hour', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'oi_change_pct_contracts', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'price_change_frac', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'volume_ratio', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'hurst_value', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'squeeze_flag', type: 'BOOLEAN', sqliteType: 'INTEGER' },
+  { table: 'hold_decisions', column: 'sigma_atrp', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'candle_basis', type: 'TEXT' },
+  { table: 'hold_decisions', column: 'raw_missing', type: 'TEXT' },
+  { table: 'band_signals', column: 'ema_spread_frac', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'funding_per_hour', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'oi_change_pct_contracts', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'price_change_frac', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'volume_ratio', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'hurst_value', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'squeeze_flag', type: 'BOOLEAN', sqliteType: 'INTEGER' },
+  { table: 'band_signals', column: 'sigma_atrp', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'candle_basis', type: 'TEXT' },
+  { table: 'band_signals', column: 'raw_missing', type: 'TEXT' },
+  { table: 'hold_decisions', column: 'rsi_value', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'funding_z', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'hold_decisions', column: 'rule_config_id', type: 'TEXT' },
+  { table: 'band_signals', column: 'rsi_value', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'funding_z', type: 'DOUBLE PRECISION', sqliteType: 'REAL' },
+  { table: 'band_signals', column: 'rule_config_id', type: 'TEXT' },
 ];
 
 /**
@@ -1911,12 +1959,16 @@ export function recordBandSignal(
   parts: ScorerParts,
   // SIGNAL-VERDICT-RULE-REGISTRY-W1 ruling Q4 = A: the band writer takes the stamp argument only.
   verdictRuleVersion: VerdictRuleVersion,
+  // AOE-RAW-INPUT-CAPTURE-W1 — the raw decision inputs. Trailing and REQUIRED, like `parts`.
+  raw: RawDecisionInputs,
 ): void {
   const b = getBackend();
   const createdAt = Math.floor(Date.now() / 1000);
   b.run(
-    `INSERT INTO band_signals (coin, signal, confidence, timeframe, exchange, price_at_signal, created_at, regime, regime_rule_version, verdict_rule_version, arm, is_bot_internal, rsi_score, ema_score, funding_score, oi_score, volume_score, raw0, funding_delta, hurst_delta, squeeze_delta, raw_final, funding_adjust_code, hurst_adjust_code, squeeze_adjust_code)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO band_signals (coin, signal, confidence, timeframe, exchange, price_at_signal, created_at, regime, regime_rule_version, verdict_rule_version, arm, is_bot_internal, rsi_score, ema_score, funding_score, oi_score, volume_score, raw0, funding_delta, hurst_delta, squeeze_delta, raw_final, funding_adjust_code, hurst_adjust_code, squeeze_adjust_code,
+       ${RAW_INPUT_COLUMNS_SQL}, ${RAW_SIBLING_COLUMNS_SQL})
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             ${binds(RAW_INPUT_BIND_COUNT)}, ${binds(RAW_SIBLING_BIND_COUNT)})`,
     coin, signal, confidence, timeframe, exchange, priceAtSignal, createdAt, regime ?? null,
     REGIME_RULE_VERSION,
     verdictRuleVersion,
@@ -1929,6 +1981,8 @@ export function recordBandSignal(
       ? null
       : (isPg ? isBotInternal : (isBotInternal ? 1 : 0)),
     ...scorerPartsBinds(parts),
+    ...rawInputBinds(raw),
+    ...rawSiblingBinds(raw),
   );
 }
 
@@ -2257,6 +2311,46 @@ function scorerPartsBinds(parts: ScorerParts): Array<number | null> {
   ];
 }
 
+/**
+ * AOE-RAW-INPUT-CAPTURE-W1 — the raw decision inputs, as positional binds, for ALL THREE writers.
+ *
+ * ONE column list and ONE bind order, for the same reason `scorerPartsBinds` exists: a transposed
+ * pair of DOUBLE PRECISION binds (`hurst_value` / `sigma_atrp`) would still look like data. Under
+ * the same ONE kill switch as the parts: capture off ⇒ every raw column is NULL, `raw_missing`
+ * included, so the row reads "not captured" rather than "captured with gaps".
+ *
+ * A caller that reaches a writer WITHOUT `raw` (only an untyped one can — `tests/` is outside
+ * `tsconfig`) also gets NULLs, `raw_missing` included. That is deliberate rather than lenient: a
+ * captured row with NULL fields and no code is exactly the defect the raw-input canary pages on,
+ * so the omission is visible where it lands instead of crashing the decision row's write.
+ */
+const RAW_INPUT_COLUMNS_SQL =
+  'ema_spread_frac, funding_per_hour, oi_change_pct_contracts, price_change_frac, volume_ratio, ' +
+  'hurst_value, squeeze_flag, sigma_atrp, candle_basis, raw_missing';
+const RAW_INPUT_BIND_COUNT = 10;
+/** The three the emitted arm already carries (046) and the two siblings gain here. */
+const RAW_SIBLING_COLUMNS_SQL = 'rsi_value, funding_z, rule_config_id';
+const RAW_SIBLING_BIND_COUNT = 3;
+
+function rawInputBinds(raw: RawDecisionInputs | undefined): Array<number | string | boolean | null> {
+  if (!scorerCaptureEnabled() || !raw) return new Array(RAW_INPUT_BIND_COUNT).fill(null);
+  return [
+    raw.emaSpreadFrac, raw.fundingPerHour, raw.oiChangePctContracts, raw.priceChangeFrac, raw.volumeRatio,
+    raw.hurstValue,
+    // SQLite binds no booleans — the same 0/1 coercion every sibling flag in this file applies.
+    isPg ? raw.squeezeFlag : (raw.squeezeFlag ? 1 : 0),
+    raw.sigmaAtrp, raw.candleBasis, raw.rawMissing,
+  ];
+}
+
+function rawSiblingBinds(raw: RawDecisionInputs | undefined): Array<number | string | null> {
+  if (!scorerCaptureEnabled() || !raw) return new Array(RAW_SIBLING_BIND_COUNT).fill(null);
+  return [raw.rsiValue, raw.fundingZ, raw.ruleConfigId];
+}
+
+/** `?, ?, …` for `n` binds. */
+const binds = (n: number): string => new Array(n).fill('?').join(', ');
+
 export function recordHoldDecisionImpl(c: {
   decidedAt: number;
   coin: string;
@@ -2273,6 +2367,8 @@ export function recordHoldDecisionImpl(c: {
   // the decision. No join, and no fourth id space to collide with the three that already
   // overlap numerically (see migration 036's header).
   parts: ScorerParts;
+  // AOE-RAW-INPUT-CAPTURE-W1 — the raw decision inputs, same row. REQUIRED, like `parts`.
+  raw: RawDecisionInputs;
 }): void {
   try {
     const b = getBackend();
@@ -2281,12 +2377,16 @@ export function recordHoldDecisionImpl(c: {
       `INSERT INTO hold_decisions
          (decided_at, coin, timeframe, exchange, regime, would_be_side, confidence,
           price_at_decision, arm, is_bot_internal, suppression_reason,
-          rsi_score, ema_score, funding_score, oi_score, volume_score, raw0, funding_delta, hurst_delta, squeeze_delta, raw_final, funding_adjust_code, hurst_adjust_code, squeeze_adjust_code)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          rsi_score, ema_score, funding_score, oi_score, volume_score, raw0, funding_delta, hurst_delta, squeeze_delta, raw_final, funding_adjust_code, hurst_adjust_code, squeeze_adjust_code,
+          ${RAW_INPUT_COLUMNS_SQL}, ${RAW_SIBLING_COLUMNS_SQL})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+               ${binds(RAW_INPUT_BIND_COUNT)}, ${binds(RAW_SIBLING_BIND_COUNT)})
        ON CONFLICT DO NOTHING`,
       c.decidedAt, c.coin, c.timeframe, c.exchange, c.regime, c.wouldBeSide, c.confidence,
       c.priceAtDecision, c.arm, botValue, c.suppressionReason,
       ...scorerPartsBinds(c.parts),
+      ...rawInputBinds(c.raw),
+      ...rawSiblingBinds(c.raw),
     );
   } catch (e) {
     console.warn(`[hold-decision-capture] record failed (fail-open): ${(e as Error).message}`);
@@ -4538,6 +4638,9 @@ export function recordScorerInputs(c: {
   // SIGNAL-VERDICT-RULE-REGISTRY-W1 R3/R4: the stamp + the forward test's capture (registration §3).
   stamp: VerdictRuleStamp;
   capture: VerdictRuleCaptureRow;
+  // AOE-RAW-INPUT-CAPTURE-W1 — the raw decision inputs. Its rsi_value / funding_z / rule_config_id
+  // are already written below from `capture` / `stamp`, which the call site projects from this.
+  raw: RawDecisionInputs;
 }): void {
   const b = getBackend();
   const p = c.parts;
@@ -4550,9 +4653,10 @@ export function recordScorerInputs(c: {
         raw0, funding_delta, hurst_delta, squeeze_delta, raw_final,
         funding_adjust_code, hurst_adjust_code, squeeze_adjust_code,
         rule_config_id, trend_decisive, v1_signal, v1_raw_final,
-        verdict_m, verdict_f, verdict_h, rsi_value, rsi_score_pre, funding_z)
+        verdict_m, verdict_f, verdict_h, rsi_value, rsi_score_pre, funding_z,
+        ${RAW_INPUT_COLUMNS_SQL})
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${binds(RAW_INPUT_BIND_COUNT)})
      ON CONFLICT DO NOTHING`,
     c.decidedAt, c.signalHash, c.coin, c.signal, c.confidence, c.timeframe, c.exchange,
     c.regime ?? null, c.arm,
@@ -4572,6 +4676,7 @@ export function recordScorerInputs(c: {
     isPg ? k.trendDecisive : (k.trendDecisive ? 1 : 0),
     k.v1Signal, k.v1RawFinal, k.verdictM, k.verdictF, k.verdictH,
     k.rsiValue, k.rsiScorePre, k.fundingZ,
+    ...rawInputBinds(c.raw),
   );
 }
 

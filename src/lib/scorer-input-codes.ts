@@ -190,6 +190,231 @@ export function toScorerParts(
 }
 
 /**
+ * ── AOE-RAW-INPUT-CAPTURE-W1 — THE RAW DECISION INPUTS, beside the parts ─────────────────────
+ *
+ * `ScorerParts` stores the score BUCKETS. A condition on a VALUE ("RSI above 72", "funding above
+ * 0.01%/h", "Hurst below 0.45") cannot be replayed from a bucket, so every served call also stores
+ * the values the scorer read, raw, on all three arms. Everything here is read off locals the
+ * scorer already computed for this call; nothing is re-fetched and nothing is recomputed.
+ *
+ * A field whose input did not exist at decision time is NULL **with** a reason code in
+ * `raw_missing`. A NULL without a code is a CAPTURE DEFECT — the one thing
+ * `ops/monitoring/raw-input-capture-canary.py` pages on. So the code is part of the value, and the
+ * derivation below is the only place either is decided.
+ *
+ * `raw_missing` is `''` (never NULL) on a row where nothing was missing. NULL `raw_missing` means
+ * the row predates this capture, or was written with the kill switch off.
+ */
+
+/** The reason a raw field is NULL. Closed vocabulary; the canary reads `<column>=<code>` pairs. */
+export const RAW_MISSING = {
+  /** Fewer bars than the indicator's own floor (`RAW_MIN_BARS`). */
+  INSUFFICIENT_BARS: 'insufficient_bars',
+  /** The indicator ran on a full window and returned nothing (e.g. a degenerate Hurst regression). */
+  NOT_COMPUTABLE: 'not_computable',
+  /** The last close was not a positive price, so a ÷price normalisation has no denominator. */
+  NO_PRICE: 'no_price',
+  /** The value was NaN or ±Infinity. Never stored as a number. */
+  NON_FINITE: 'non_finite',
+  /** Funding z: fewer stored funding samples than its floor (`getFundingZScore` → null). */
+  INSUFFICIENT_HISTORY: 'insufficient_history',
+  /** The store behind a lookup threw; the scorer ran without the value. */
+  LOOKUP_FAILED: 'lookup_failed',
+  /** The venue reported no open interest, so the scorer never read an OI change. */
+  NO_OPEN_INTEREST: 'no_open_interest',
+  /** No OI snapshot old enough to diff against yet (`computeOiDelta` → null while warming). */
+  NO_PRIOR_SNAPSHOT: 'no_prior_snapshot',
+  /** The venue gave no prior-day price, so there is no 24h change to read. */
+  NO_PREV_DAY_PRICE: 'no_prev_day_price',
+  /** Zero average volume on the window, so the volume ratio has no denominator. */
+  NO_VOLUME: 'no_volume',
+} as const;
+export type RawMissingCode = (typeof RAW_MISSING)[keyof typeof RAW_MISSING];
+
+/**
+ * The nullable raw columns, in the CANONICAL order `raw_missing` lists them. Column names, because
+ * the code's key is the column it explains. `rsi_value` / `funding_z` / `rule_config_id` already
+ * exist on the emitted arm (migration 046) and are added to the other two under the same names, so
+ * the three arms stay column-for-column comparable.
+ */
+export const RAW_NULLABLE_COLUMNS = [
+  'rsi_value',
+  'ema_spread_frac',
+  'funding_per_hour',
+  'funding_z',
+  'oi_change_pct_contracts',
+  'price_change_frac',
+  'volume_ratio',
+  'hurst_value',
+  'sigma_atrp',
+] as const;
+export type RawNullableColumn = (typeof RAW_NULLABLE_COLUMNS)[number];
+
+/**
+ * Every column the canary judges: the nine nullable ones, then four that are never NULL on a
+ * captured row (a NULL there has no admissible code, so it is always a defect). `regime` is the
+ * arms' pre-existing column — the same label the response serves.
+ */
+export const RAW_JUDGED_COLUMNS = [
+  ...RAW_NULLABLE_COLUMNS,
+  'squeeze_flag',
+  'candle_basis',
+  'regime',
+  'rule_config_id',
+] as const;
+
+/**
+ * The bar floors the `insufficient_bars` code cites, restated from the PINNED `indicators.ts`
+ * (import only, so they cannot be exported from there) and pinned against it by
+ * `tests/unit/raw-decision-inputs.test.ts`.
+ *
+ * `atrp` is 21, not ATR(14)'s own 15: the scorer reads ATRP inside the regime pass, which returns
+ * before computing it when EMA(21) is not yet defined. The floor is where the scorer READ it.
+ */
+export const RAW_MIN_BARS = { rsi: 15, emaSlow: 21, atrp: 21, hurst: 100 } as const;
+
+/** Funding per hour = the annualized rate the scorer read ÷ this. */
+export const FUNDING_HOURS_PER_YEAR = 8760;
+
+/**
+ * One served call's raw decision-time inputs, as the scorer read them. REQUIRED on every capture
+ * payload, like `parts`: capture is forward-only, so a dropped field is data that never existed.
+ *
+ * Units: `emaSpreadFrac` and `sigmaAtrp` are fractions of the scoring window's last close;
+ * `priceChangeFrac` is the fraction the price-basis OI score reads; `oiChangePctContracts` is the
+ * PERCENT `oiScoreFromOiDelta` reads (contracts basis); `fundingPerHour` is a rate per hour.
+ */
+export interface RawDecisionInputs {
+  rsiValue: number | null;
+  emaSpreadFrac: number | null;
+  fundingPerHour: number | null;
+  fundingZ: number | null;
+  oiChangePctContracts: number | null;
+  priceChangeFrac: number | null;
+  volumeRatio: number | null;
+  hurstValue: number | null;
+  squeezeFlag: boolean;
+  sigmaAtrp: number | null;
+  /** The basis the EMITTED scores came from — `closed` can fall back to `live` on a fault. */
+  candleBasis: 'live' | 'closed';
+  ruleConfigId: string;
+  /** Canonical `<column>=<code>` pairs joined by `,`; `''` when nothing is missing. */
+  rawMissing: string;
+}
+
+/**
+ * What the call site already holds. Structurally typed (no import from `get-trade-call.ts`, which
+ * imports this module), so the leaf stays a leaf.
+ */
+export interface RawInputSources {
+  /** The SELECTED basis's indicator pass (`emittedScores`). */
+  scores: {
+    rsiVal: number | null;
+    ema9Last: number | null;
+    ema21Last: number | null;
+    volumeRatio: number | null;
+    hurstVal: number | null;
+    squeezeActive: boolean;
+    atrp: number | null;
+    lastClose: number;
+    barCount: number;
+  };
+  candleBasis: 'live' | 'closed';
+  fundingRateAnnualized: number;
+  fundingZ: number | null;
+  /** True when `getFundingZScore` THREW (as opposed to returning null below its sample floor). */
+  fundingZLookupFailed: boolean;
+  openInterest: number;
+  oiChangePctContracts: number | null;
+  /** True when the OI store THREW (as opposed to returning null while warming). */
+  oiLookupFailed: boolean;
+  prevDayPx: number;
+  priceChange: number;
+  ruleConfigId: string;
+}
+
+/**
+ * THE ONE DERIVATION of a call's raw inputs and their missing-codes. Pure; called once per served
+ * call, after the verdict rule is resolved, and projected unchanged into all three arms.
+ */
+export function deriveRawDecisionInputs(s: RawInputSources): RawDecisionInputs {
+  const missing = new Map<RawNullableColumn, RawMissingCode>();
+  const keep = (col: RawNullableColumn, v: number | null, absent: RawMissingCode): number | null => {
+    if (v === null) {
+      missing.set(col, absent);
+      return null;
+    }
+    if (!Number.isFinite(v)) {
+      missing.set(col, RAW_MISSING.NON_FINITE);
+      return null;
+    }
+    return v;
+  };
+  const bars = s.scores.barCount;
+  const price = s.scores.lastClose;
+  const hasPrice = price > 0;
+  const barsOr = (floor: number, otherwise: RawMissingCode): RawMissingCode =>
+    bars < floor ? RAW_MISSING.INSUFFICIENT_BARS : otherwise;
+
+  const rsiValue = keep('rsi_value', s.scores.rsiVal, barsOr(RAW_MIN_BARS.rsi, RAW_MISSING.NOT_COMPUTABLE));
+
+  const { ema9Last, ema21Last } = s.scores;
+  const emaSpreadFrac =
+    ema9Last === null || ema21Last === null
+      ? keep('ema_spread_frac', null, barsOr(RAW_MIN_BARS.emaSlow, RAW_MISSING.NOT_COMPUTABLE))
+      : !hasPrice
+        ? keep('ema_spread_frac', null, RAW_MISSING.NO_PRICE)
+        : keep('ema_spread_frac', (ema9Last - ema21Last) / price, RAW_MISSING.NOT_COMPUTABLE);
+
+  const fundingPerHour = keep(
+    'funding_per_hour', s.fundingRateAnnualized / FUNDING_HOURS_PER_YEAR, RAW_MISSING.NON_FINITE,
+  );
+
+  const fundingZ = keep(
+    'funding_z', s.fundingZ,
+    s.fundingZLookupFailed ? RAW_MISSING.LOOKUP_FAILED : RAW_MISSING.INSUFFICIENT_HISTORY,
+  );
+
+  // Same guard the scorer applies before it ever asks the OI store (`openInterest > 0`).
+  const oiChangePctContracts = !(s.openInterest > 0)
+    ? keep('oi_change_pct_contracts', null, RAW_MISSING.NO_OPEN_INTEREST)
+    : keep(
+      'oi_change_pct_contracts', s.oiChangePctContracts,
+      s.oiLookupFailed ? RAW_MISSING.LOOKUP_FAILED : RAW_MISSING.NO_PRIOR_SNAPSHOT,
+    );
+
+  // The scorer substitutes 0 when there is no prior-day price; that 0 is a fallback, not a reading.
+  const priceChangeFrac = !(s.prevDayPx > 0)
+    ? keep('price_change_frac', null, RAW_MISSING.NO_PREV_DAY_PRICE)
+    : keep('price_change_frac', s.priceChange, RAW_MISSING.NOT_COMPUTABLE);
+
+  const volumeRatio = keep('volume_ratio', s.scores.volumeRatio, RAW_MISSING.NO_VOLUME);
+
+  const hurstValue = keep('hurst_value', s.scores.hurstVal, barsOr(RAW_MIN_BARS.hurst, RAW_MISSING.NOT_COMPUTABLE));
+
+  const sigmaAtrp = keep(
+    'sigma_atrp', s.scores.atrp,
+    barsOr(RAW_MIN_BARS.atrp, hasPrice ? RAW_MISSING.NOT_COMPUTABLE : RAW_MISSING.NO_PRICE),
+  );
+
+  return {
+    rsiValue,
+    emaSpreadFrac,
+    fundingPerHour,
+    fundingZ,
+    oiChangePctContracts,
+    priceChangeFrac,
+    volumeRatio,
+    hurstValue,
+    squeezeFlag: s.scores.squeezeActive === true,
+    sigmaAtrp,
+    candleBasis: s.candleBasis,
+    ruleConfigId: s.ruleConfigId,
+    rawMissing: RAW_NULLABLE_COLUMNS.filter((c) => missing.has(c)).map((c) => `${c}=${missing.get(c)}`).join(','),
+  };
+}
+
+/**
  * ONE kill switch, all three arms. `SCORER_INPUT_CAPTURE_ENABLED=0` (or `=false`) stops capture
  * everywhere with no rebuild and no deploy; anything else — including unset — is ON, because
  * capture is this wave's deliverable and is forward-only.

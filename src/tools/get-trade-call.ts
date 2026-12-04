@@ -13,7 +13,7 @@ import { recordBandSignalCapture, isBandConfidence } from '../lib/band-signal-ca
 import { FUNDING_Z_WINDOW_DAYS } from '../lib/funding-window.js';
 import { buildFactorLedger, renderVerdictReasoning } from '../lib/verdict-factors.js';
 import { hashSignal } from '../lib/merkle.js';
-import { FUNDING_ADJUST, HURST_ADJUST, SQUEEZE_ADJUST, toScorerParts } from '../lib/scorer-input-codes.js';
+import { FUNDING_ADJUST, HURST_ADJUST, SQUEEZE_ADJUST, toScorerParts, deriveRawDecisionInputs } from '../lib/scorer-input-codes.js';
 import { recordScorerInputCapture } from '../lib/scorer-input-capture.js';
 import { classifyAsset, isMemeCoinLiquid, isKnownTradFi, getTop20ByOI } from '../lib/asset-tiers.js';
 import { getVenuesSupporting, COVERAGE_PROBED_AT } from '../lib/venue-coverage.js';
@@ -501,6 +501,19 @@ export interface IndicatorScores extends VerdictScoreInputs {
    * flag is computed from the engine's own locals rather than re-derived later.
    */
   rsiScorePre: number;
+  /**
+   * AOE-RAW-INPUT-CAPTURE-W1 — values this pass ALREADY computes, returned so the capture can
+   * store them raw. None of them feeds a score here that it did not feed before.
+   * `ema9Last` / `ema21Last`: the series' last points (null when the series is undefined).
+   * `volumeRatio`: the ratio the volume ladder reads (null when average volume is 0).
+   * `atrp`: ATR(14) ÷ last close as the regime pass read it (null when it returned before reading).
+   */
+  ema9Last: number | null;
+  ema21Last: number | null;
+  volumeRatio: number | null;
+  atrp: number | null;
+  lastClose: number;
+  barCount: number;
 }
 
 /**
@@ -660,7 +673,13 @@ export const REGIME_CONFIRM_BARS = 12;
  * Nothing here feeds a score. `emaScore` reads `emaCross`; this reads `closes`. No verdict
  * can move because of this function, and `regime-label-invariants` asserts that on live data.
  */
-export function classifyRegimeLabel(candles: Candle[]): RegimeType {
+export function classifyRegimeLabel(
+  candles: Candle[],
+  // AOE-RAW-INPUT-CAPTURE-W1: an OPTIONAL out-slot that receives the ATRP this pass reads, so the
+  // raw capture stores the scorer's own σ instead of computing a second one. Writing it changes
+  // nothing about the label; callers that omit it are unaffected.
+  read?: { atrp: number | null },
+): RegimeType {
   const closes = candles.map((c) => c.close);
   const fast = ema(closes, 9);
   const slow = ema(closes, 21);
@@ -673,6 +692,7 @@ export function classifyRegimeLabel(candles: Candle[]): RegimeType {
   const atrVal = atr(candles.map((c) => c.high), candles.map((c) => c.low), closes, 14);
   const lastClose = closes[closes.length - 1];
   const atrp = atrVal !== null && lastClose > 0 ? atrVal / lastClose : null;
+  if (read) read.atrp = atrp;
   // No ATR (too few bars) ⇒ no defensible band ⇒ CONTESTED, which reads as `RANGING`. That is
   // the honest answer, and it default-denies rather than asserting a trend on thin data.
   if (atrp === null || !(atrp > 0)) return 'RANGING';
@@ -770,7 +790,8 @@ export function computeIndicatorScores(i: IndicatorInputs): IndicatorScores {
   // (there is no `regime ===` anywhere in the verdict path; the asymmetric-threshold design
   // it referred to was defined and never wired). Corrected by
   // SIGNAL-REGIME-LABEL-RULE-FIX-W1-V2.
-  const regime: RegimeType = classifyRegimeLabel(candles);
+  const regimeRead: { atrp: number | null } = { atrp: null };
+  const regime: RegimeType = classifyRegimeLabel(candles, regimeRead);
 
   // ── Score each indicator (-100 to +100) ──
 
@@ -854,9 +875,12 @@ export function computeIndicatorScores(i: IndicatorInputs): IndicatorScores {
   // basis `lastCandleVol` is the IN-PROGRESS bar, so volRatio ≈ elapsed_fraction ×
   // true_relative_volume — a bar 10% elapsed scores the −70 floor no matter how heavy
   // it is actually trading. Under the closed basis it is the last COMPLETE bar.
+  //
+  // AOE-RAW-INPUT-CAPTURE-W1: the ratio is NAMED outside the guard so the capture can store it.
+  // Same expression, same guard; `null` stands for the branch that never computed it.
+  const volRatio = avgCandleVol > 0 ? lastCandleVol / avgCandleVol : null;
   let volumeScore = 0;
-  if (avgCandleVol > 0) {
-    const volRatio = lastCandleVol / avgCandleVol;
+  if (volRatio !== null) {
     if (volRatio > 3.0) volumeScore = 100;
     else if (volRatio > 2.0) volumeScore = 80;
     else if (volRatio > 1.5) volumeScore = 50;
@@ -869,6 +893,13 @@ export function computeIndicatorScores(i: IndicatorInputs): IndicatorScores {
     rsiScore, emaScore, fundingScore, oiScore, volumeScore,
     regime, hurstVal, squeezeActive, emaCross, rsiVal, avgCandleVol, lastCandleVol,
     rsiScorePre,
+    // AOE-RAW-INPUT-CAPTURE-W1 — the raw values above, read back out for the capture.
+    ema9Last: ema9Series ? ema9Series[ema9Series.length - 1] : null,
+    ema21Last: ema21Series ? ema21Series[ema21Series.length - 1] : null,
+    volumeRatio: volRatio,
+    atrp: regimeRead.atrp,
+    lastClose: closes[closes.length - 1],
+    barCount: closes.length,
   };
 }
 
@@ -1099,7 +1130,10 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   try { recordFunding(coin, fundingRate); } catch (e) { console.debug('recordFunding failed:', e instanceof Error ? e.message : e); }
   // Fetch Z-Score (async — may return null if < 20 data points)
   let fundingZScore: number | null = null;
-  try { fundingZScore = await getFundingZScore(coin, fundingRate); } catch (e) { console.debug('getFundingZScore failed:', e instanceof Error ? e.message : e); }
+  // AOE-RAW-INPUT-CAPTURE-W1: a THROWN lookup and a below-floor null both leave z null; the raw
+  // capture codes them differently, so the catch records which one happened. Nothing else reads it.
+  let fundingZLookupFailed = false;
+  try { fundingZScore = await getFundingZScore(coin, fundingRate); } catch (e) { fundingZLookupFailed = true; console.debug('getFundingZScore failed:', e instanceof Error ? e.message : e); }
 
   // R4: pre-IPO funding is administratively FIXED, not a z-score-bucketed
   // sentiment read — override the bucket for PREMARKET. EQUITY/COMMODITY keep
@@ -1169,6 +1203,10 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   const emittedScores = candleBasis === 'closed' && closedBasisScores
     ? closedBasisScores
     : liveBasisScores;
+  //    AOE-RAW-INPUT-CAPTURE-W1: WHICH basis the emitted scores came from, for the raw capture.
+  //    Read off the selection itself (identity), not re-derived from the flag — under `closed` a
+  //    faulted closed pass falls back to live, and the row must say so.
+  const emittedBasis: 'live' | 'closed' = emittedScores === closedBasisScores ? 'closed' : 'live';
 
   //    Every downstream consumer — verdictGates, deriveVerdict, the reasoning builder and
   //    the envelope's indicators block — projects from this ONE selected object.
@@ -1206,13 +1244,21 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   // oiScore_oi (SHADOW) = real OI momentum from the CONTRACTS-basis delta (CH3), same OI>0
   // guard. try/catch-isolated: a store error → no shadow this signal, NEVER the live verdict.
   let oiScoreOi: number | null = null;
+  // AOE-RAW-INPUT-CAPTURE-W1: the value `oiScoreFromOiDelta` reads, and whether the store threw,
+  // kept for the raw capture. Same call, same guard; nothing here feeds a verdict.
+  let oiChangePctContracts: number | null = null;
+  let oiLookupFailed = false;
   try {
     if (assetCtx.openInterest > 0) {
       const oiDeltaContracts = await computeOiDelta(coin, exchange, DEFAULT_OI_WINDOW_MS, 'contracts');
-      if (oiDeltaContracts !== null) oiScoreOi = oiScoreFromOiDelta(oiDeltaContracts.oi_change_pct);
+      if (oiDeltaContracts !== null) {
+        oiChangePctContracts = oiDeltaContracts.oi_change_pct;
+        oiScoreOi = oiScoreFromOiDelta(oiChangePctContracts);
+      }
     }
   } catch {
     /* shadow source unavailable → no shadow; the live verdict is untouched */
+    oiLookupFailed = true;
   }
 
   const priceVerdict = deriveVerdict(
@@ -1259,6 +1305,26 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   );
   const rule = resolveVerdictRule({ timeframe, regime, m: liveVerdict, v1: v1Verdict });
   const signal: SignalVerdict = rule.served.signal;
+
+  // ── AOE-RAW-INPUT-CAPTURE-W1 — the call's raw decision-time inputs, derived ONCE ──
+  //
+  //    Every value is a local this call already computed — the emitted pass's indicators, the
+  //    funding rate and z it read, the OI change `oiScoreFromOiDelta` read, the price change the
+  //    price-basis OI score read, the rule it resolved. Nothing is fetched or recomputed. Projected
+  //    unchanged into all three persist arms below; nothing here reaches the response.
+  const rawInputs = deriveRawDecisionInputs({
+    scores: emittedScores,
+    candleBasis: emittedBasis,
+    fundingRateAnnualized,
+    fundingZ: fundingZScore,
+    fundingZLookupFailed,
+    openInterest: assetCtx.openInterest,
+    oiChangePctContracts,
+    oiLookupFailed,
+    prevDayPx: assetCtx.prevDayPx,
+    priceChange,
+    ruleConfigId: rule.stamp.ruleConfigId,
+  });
   const confidence = rule.served.confidence;
 
   // ── OPS-PFE-METRIC-INTEGRITY-W1 R3: count the suppression. C3 — "the rate is MEASURED, not
@@ -1584,10 +1650,13 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
           stamp: rule.stamp,
           capture: {
             ...rule.capture,
-            rsiValue: emittedScores.rsiVal,
+            // AOE-RAW-INPUT-CAPTURE-W1: projected from the ONE raw derivation, so the emitted arm's
+            // pre-existing columns and the new raw ones can never disagree.
+            rsiValue: rawInputs.rsiValue,
             rsiScorePre: emittedScores.rsiScorePre,
-            fundingZ: fundingZScore,
+            fundingZ: rawInputs.fundingZ,
           },
+          raw: rawInputs,
         });
       } catch (e) {
         console.debug('recordSignal failed:', e instanceof Error ? e.message : e);
@@ -1650,6 +1719,8 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
           // so it is the arm attribution needs most — and at ~117.3k rows/day it is 94% of the
           // corpus. Rides in the SAME row as the decision; no join, no fourth id space.
           parts: scorerParts,
+          // AOE-RAW-INPUT-CAPTURE-W1 — the raw inputs, same row, same derivation as the other arms.
+          raw: rawInputs,
         };
         recordHoldDecision(capture);
         setRequestHoldCapture({
@@ -1715,6 +1786,8 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
             // SIGNAL-VERDICT-RULE-REGISTRY-W1 ruling Q4 = A: the band writer takes the stamp
             // argument only (no capture columns on the band arm).
             verdictRuleVersion: rule.stamp.verdictRuleVersion,
+            // AOE-RAW-INPUT-CAPTURE-W1 — the raw inputs, same derivation as the other two arms.
+            raw: rawInputs,
           });
         } catch (e) {
           console.debug('band-signal capture failed:', e instanceof Error ? e.message : e);

@@ -36,7 +36,7 @@
  */
 
 /** +1 BUY · -1 SELL · 0 exactly-zero score (no direction at all). */
-import type { ScorerParts } from './scorer-input-codes.js';
+import type { ScorerParts, RawDecisionInputs } from './scorer-input-codes.js';
 
 export type WouldBeSide = -1 | 0 | 1;
 
@@ -89,6 +89,12 @@ export interface HoldDecisionCapture {
    * it is data that never existed. The compiler refuses a capture that forgot them.
    */
   parts: ScorerParts;
+  /**
+   * AOE-RAW-INPUT-CAPTURE-W1 — the call's raw decision-time inputs and their missing-codes, in the
+   * same row. REQUIRED for the same reason as `parts`; a type-only import, so the zero-static-
+   * imports rule above still holds at run time.
+   */
+  raw: RawDecisionInputs;
 }
 
 /**
