@@ -1,0 +1,268 @@
+// expectancy/expectancy.ts — AOE-EXPECTANCY-CORE-W1 (ARC-AOE-AUTOTUNE T1): net expectancy in R, after fees, beside the
+// same-bracket random-entry baseline. Every read of the arc computes E through this one module (single derivation).
+//
+// PURE: no I/O, no clock, no environment. Every input is an argument and nothing has a default: the fee tier, the
+// slippage, the funding term, the n_eff floor, the resample count and the seed are declared by the caller (the
+// registration's FEE_TIER: and BASELINE:, audits/PREREGISTRATION-PROCEDURE.md §4f), or the reading is refused.
+//
+//   R    the stop distance. Target first → +k · stop first → −1 · neither by the hold end → the side-signed
+//        mark-to-market return ÷ the stop %. Target and stop in one bar (`both`) has no R: dropped and counted, as
+//        regime-diag/labeler.ts does (`both_touch`).
+//   c    the round trip in R: (2 × the per-side fee % + the declared slippage %) ÷ the trade's own stop % — a σ
+//        bracket gives every trade its own stop, so its own c. The fee is src/lib/venue-fees.ts's row for the venue
+//        (taker: `takerFeeBps`; maker: the row's `makerPct`). A venue without a row is UNPRICED (null), never priced
+//        at a default; a trade on it poisons its arm's E rather than leaving it.
+//   E    mean(R − fundingR − c) over the scored trades. fundingR is per trade and by side (+ paid, − received).
+//   p*   (1 + c̄) ÷ (1 + k), the break-even target rate of a fixed-k bracket; p is targets ÷ (targets + stops).
+//
+// THE CLAIM A CELL PROVES (versusBaseline): LB(E) > 0 AND LB(ΔE) > 0, ΔE = E − E_random, one-sided at diag-spec.ts
+// `ALPHA`, clustered by the UTC day of entry. Three states: PASS · FAIL · INDETERMINATE (n_eff below the declared
+// floor, or any NaN / ±Infinity / unpriced input, or a baseline that is not matched on entry day).
+//
+// THE CLUSTERED STATISTIC (R0). The paired day-cluster bootstrap of regime-challenge/paired-stats.ts: `pairedStat`
+// (θ = cell − random, both arms re-evaluated on the same resample) under regime-diag/engine.ts `bootstrap` (whole
+// clusters resampled with replacement), the construction paired-stats.ts's own A5 ratio uses. paired-stats.ts reads
+// its bounds and effective clusters through the python bridge (regime-diag/prims.ts, a subprocess); this module may
+// do no I/O, so the bound is the estate's `ci_lower` / `ci_upper` (src/scripts/cluster-perm-stats.py, nearest
+// rank) through its exact TS port `ciLowerNearestRank` (dwr-cluster-edge.ts), and n_eff is ADS-1's day-clustered
+// design-effect count — n ÷ (1 + (m* − 1)·max(ρ, 0)) — through ads1/core.ts `iccAnova`, `mStar`, `kishNEff`
+// (ports of cluster-perm-stats.py). src/scripts/edge-stats.ts holds no clustered statistic (Wilson, PT, BH and
+// Bonferroni are row-level), so it is not used. No interval is implemented here.
+//
+// THE COMPARATOR IS MATCHED ON THE CLUSTER. E_random is the random arm's per-day mean weighted by the CELL's trades
+// per day, so the cell and its null weigh every day alike and the comparator moves with the day mix by construction
+// (a cross-population delta is about the thing under test only when the comparator's own delta is zero). When the
+// random draw is day-proportional it equals the random arm's own E. A cell day without a random entry has no null:
+// the baseline is not matched on entry day (BASELINE: match keys) and the reading is INDETERMINATE.
+import { VENUE_FEE_ROWS, takerFeeBps } from '../../lib/venue-fees.js';
+import { iccAnova, kishNEff, mStar } from '../ads1/core.js';
+import { ciLowerNearestRank } from '../dwr-cluster-edge.js';
+import { pairedStat } from '../regime-challenge/paired-stats.js';
+import { ALPHA } from '../regime-diag/diag-spec.js';
+import { bootstrap, type Acc, type Ctx, type Stat } from '../regime-diag/engine.js';
+import { mulberry32 } from '../regime-diag/rng.js';
+
+export type FeeTier = 'taker' | 'maker';
+export type OutcomeKind = 'target' | 'stop' | 'timeout' | 'both';
+
+/** How one trade ended, in the trade's own stop units. */
+export interface TradeOutcome {
+  readonly kind: OutcomeKind;
+  /** The trade's stop distance, % of entry (a σ bracket's is its own multiple of σ_H). */
+  readonly stopPct: number;
+  /** Side-signed mark-to-market return at the hold end, % of entry. Read only for `timeout`. */
+  readonly markPct: number | null;
+}
+
+/** One scored trade of a cell or of its random baseline. No field has a default. */
+export interface Trade extends TradeOutcome {
+  /** The bracket's R:R, target ÷ stop (brackets.ts `kOf`). */
+  readonly k: number;
+  /** The venue whose fee row prices the round trip (venue-fees.ts `exchange`). */
+  readonly venue: string;
+  readonly tier: FeeTier;
+  /** Declared slippage and spread, % of notional over the whole round trip. */
+  readonly slippagePct: number;
+  /** Funding over the hold, in R, by side: + paid, − received. */
+  readonly fundingR: number;
+  /** Entry instant, epoch ms. Its UTC day is the independence unit. */
+  readonly entryMs: number;
+}
+
+const DAY_MS = 86_400_000;
+/** The cluster of a trade: the UTC day of its entry. */
+const utcDay = (ms: number): number => Math.floor(ms / DAY_MS);
+
+/** The per-side fee of a venue at a tier, % of notional, or null when the venue (or tier) has no row. */
+function sideFeePct(venue: string, tier: FeeTier): number | null {
+  if (tier === 'taker') {
+    const bps = takerFeeBps(venue);
+    return bps === null ? null : bps / 100;
+  }
+  if (tier === 'maker') return VENUE_FEE_ROWS.find((r) => r.exchange === venue)?.makerPct ?? null;
+  return null;
+}
+
+/**
+ * c = round-trip fee % ÷ stop %: (2 × the per-side fee + `slippagePct`) ÷ `stopPct`. Null for a venue with no fee
+ * row (never a default fee); NaN for a stop that is not a positive finite % or a slippage that is not a finite % ≥ 0.
+ */
+export function costR(venue: string, stopPct: number, tier: FeeTier, slippagePct: number): number | null {
+  const fee = sideFeePct(venue, tier);
+  if (fee === null) return null;
+  if (!(Number.isFinite(stopPct) && stopPct > 0) || !(Number.isFinite(slippagePct) && slippagePct >= 0)) return NaN;
+  return (2 * fee + slippagePct) / stopPct;
+}
+
+/** R of one trade: target → +k · stop → −1 · timeout → markPct ÷ stopPct · both → null (the caller drops and counts it). */
+export function tradeR(o: TradeOutcome, k: number): number | null {
+  if (o.kind === 'target') return k;
+  if (o.kind === 'stop') return -1;
+  if (o.kind === 'timeout') return o.markPct === null ? NaN : o.markPct / o.stopPct;
+  if (o.kind === 'both') return null;
+  return NaN;
+}
+
+/** The break-even target rate of a fixed-k bracket at mean cost c̄: (1 + c̄) ÷ (1 + k). */
+export const pStarOf = (cMean: number, k: number): number => (1 + cMean) / (1 + k);
+
+export interface NetE {
+  /** Scored trades: every trade but `both`, unpriced and non-finite ones. */
+  n: number;
+  /** mean(R − fundingR − c). NaN with no scored trade, or when any trade is unpriced or non-finite. */
+  e: number;
+  /** targets ÷ (targets + stops); NaN when nothing decided. */
+  p: number;
+  /** The trades' one k; NaN when they differ or none scored. */
+  k: number;
+  pStar: number;
+  cMean: number;
+  counts: { target: number; stop: number; timeout: number; both: number; unpriced: number; nonFinite: number };
+}
+
+interface Scored { v: number[]; day: number[]; counts: NetE['counts']; cSum: number; k: number }
+
+/** The one per-trade derivation netE and versusBaseline share: the net R of each scored trade and its UTC day. */
+function score(trades: readonly Trade[]): Scored {
+  const v: number[] = [], day: number[] = [];
+  const counts = { target: 0, stop: 0, timeout: 0, both: 0, unpriced: 0, nonFinite: 0 };
+  let cSum = 0, k = NaN;
+  for (const t of trades) {
+    const r = tradeR(t, t.k);
+    if (r === null) { counts.both++; continue; }
+    const c = costR(t.venue, t.stopPct, t.tier, t.slippagePct);
+    if (c === null) { counts.unpriced++; continue; }
+    const net = r - t.fundingR - c;
+    const d = utcDay(t.entryMs);
+    if (!Number.isFinite(net) || !Number.isFinite(d)) { counts.nonFinite++; continue; }
+    if (t.kind === 'target' || t.kind === 'stop' || t.kind === 'timeout') counts[t.kind]++;
+    k = v.length === 0 ? t.k : k === t.k ? k : NaN;
+    v.push(net); day.push(d); cSum += c;
+  }
+  return { v, day, counts, cSum, k };
+}
+
+const read = (s: Scored): NetE => {
+  const n = s.v.length;
+  const clean = n > 0 && s.counts.unpriced === 0 && s.counts.nonFinite === 0;
+  const decided = s.counts.target + s.counts.stop;
+  const cMean = n > 0 ? s.cSum / n : NaN;
+  return {
+    n,
+    e: clean ? s.v.reduce((a, x) => a + x, 0) / n : NaN,
+    p: decided > 0 ? s.counts.target / decided : NaN,
+    k: s.k, pStar: pStarOf(cMean, s.k), cMean, counts: s.counts,
+  };
+};
+
+/** Net expectancy in R of one arm. `both` is dropped and counted; an unpriced or non-finite trade poisons E. */
+export const netE = (trades: readonly Trade[]): NetE => read(score(trades));
+
+/** ADS-1's day-clustered n_eff of an arm's net R: n ÷ (1 + (m* − 1)·max(ρ, 0)); null when ρ is undefined and m* > 1. */
+function nEffOf(v: readonly number[], day: readonly number[]): number | null {
+  const keys = day.map(String);
+  const sizes = [...keys.reduce((m, d) => m.set(d, (m.get(d) ?? 0) + 1), new Map<string, number>()).values()];
+  const rho = iccAnova([...v], keys);
+  if (rho === null) return mStar(sizes) === 1 ? v.length : null;
+  return kishNEff(v.length, sizes, rho);
+}
+
+export interface VersusOpts {
+  /** The cell's n_eff floor, in trades (the registration's §5 floor). No default. */
+  readonly minNEff: number;
+  /** Bootstrap resamples of the UTC days. No default. */
+  readonly B: number;
+  /** Bootstrap seed, a uint32. No default. */
+  readonly seed: number;
+}
+
+export type ExpectancyVerdict = 'PASS' | 'FAIL' | 'INDETERMINATE';
+
+export interface Versus {
+  verdict: ExpectancyVerdict;
+  reason: string;
+  alpha: number;
+  e: number; eRandom: number; deltaE: number;
+  /** One-sided bounds at `alpha`: each [lb, ub] pair is a (1 − 2α) interval. */
+  lbE: number; ubE: number; lbRandom: number; ubRandom: number; lbDeltaE: number; ubDeltaE: number;
+  /** The cell's scored trades, its n_eff, the random arm's scored trades, and the cell's UTC days. */
+  n: number; nEff: number | null; nRandom: number; days: number;
+  B: number;
+  cell: NetE; random: NetE;
+}
+
+const isUint32 = (x: unknown): boolean => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= 0xffffffff;
+const lower = (xs: number[]): number => ciLowerNearestRank(xs, ALPHA) ?? NaN;
+const upper = (xs: number[]): number => { const lo = ciLowerNearestRank(xs.map((x) => -x), ALPHA); return lo === null ? NaN : -lo; };
+/** A mean over two columns of a cluster sum vector: Σ value ÷ Σ weight. */
+const meanOf = (id: string): Stat => ({
+  id, m: 2, names: ['mean'], seq: new Uint8Array(0), add: () => false,
+  evaluate(t, off, out, o) { out[o] = t[off + 1] > 0 ? t[off] / t[off + 1] : NaN; },
+});
+
+/**
+ * E, E_random and ΔE = E − E_random of a cell against its same-bracket random-entry baseline, with one-sided bounds
+ * at `ALPHA` from the paired bootstrap of the cell's UTC days, and n_eff beside n. PASS needs LB(E) > 0 and
+ * LB(ΔE) > 0; INDETERMINATE is "could not read", never a pass and never a fail.
+ */
+export function versusBaseline(cell: readonly Trade[], random: readonly Trade[], opts: VersusOpts): Versus {
+  const a = score(cell), b = score(random);
+  const out: Versus = {
+    verdict: 'INDETERMINATE', reason: '', alpha: ALPHA,
+    e: NaN, eRandom: NaN, deltaE: NaN, lbE: NaN, ubE: NaN, lbRandom: NaN, ubRandom: NaN, lbDeltaE: NaN, ubDeltaE: NaN,
+    n: a.v.length, nEff: null, nRandom: b.v.length, days: 0, B: 0, cell: read(a), random: read(b),
+  };
+  const refuse = (reason: string): Versus => ({ ...out, verdict: 'INDETERMINATE', reason });
+
+  if (!(typeof opts?.minNEff === 'number' && Number.isFinite(opts.minNEff) && opts.minNEff >= 0)) return refuse('opts.minNEff must be a finite number ≥ 0 (no default)');
+  if (!(Number.isInteger(opts.B) && opts.B >= 1)) return refuse('opts.B must be a whole number ≥ 1 (no default)');
+  if (!isUint32(opts.seed)) return refuse('opts.seed must be a uint32 (no default)');
+  for (const [arm, s] of [['cell', a], ['random', b]] as const) {
+    if (s.counts.nonFinite > 0) return refuse(`${arm}: ${s.counts.nonFinite} trade(s) with a non-finite input`);
+    if (s.counts.unpriced > 0) return refuse(`${arm}: ${s.counts.unpriced} trade(s) on an unpriced venue (no fee row in venue-fees.ts)`);
+    if (s.v.length === 0) return refuse(`${arm}: no scored trade`);
+  }
+
+  // Per UTC day of the cell: Σ net R and n of the cell, and the random arm's mean on that day weighted by the cell's n.
+  const sum = (s: Scored): Map<number, { s: number; n: number }> => {
+    const m = new Map<number, { s: number; n: number }>();
+    s.v.forEach((x, i) => { const g = m.get(s.day[i]) ?? { s: 0, n: 0 }; g.s += x; g.n++; m.set(s.day[i], g); });
+    return m;
+  };
+  const cd = sum(a), rd = sum(b);
+  const days = [...cd.keys()].sort((x, y) => x - y);
+  const unmatched = days.filter((d) => !rd.has(d)).length;
+  if (unmatched > 0) return refuse(`the baseline is not matched on entry day: ${unmatched} cell day(s) have no random entry`);
+
+  const D = days.length;
+  const sums = new Float64Array(D * 4), cw = new Float64Array(D), tot = new Float64Array(4);
+  days.forEach((d, i) => {
+    const c = cd.get(d)!, r = rd.get(d)!;
+    sums.set([c.s, c.n, (c.n * r.s) / r.n, c.n], i * 4);
+    cw[i] = c.n;
+    for (let j = 0; j < 4; j++) tot[j] += sums[i * 4 + j];
+  });
+  const stat = pairedStat('expectancy.deltaE', meanOf('cell'), meanOf('random'), true);
+  const point = new Float64Array(3);
+  stat.evaluate(tot, 0, point, 0);
+  const ctx: Ctx = { nCl: D, clOf: new Int32Array(0), strata: new Int32Array(D), nStrata: 1, w: new Float64Array(0) };
+  const acc: Acc = { sums, cw, rows: a.v.length, clusters: D, tot, point };
+  const reps = bootstrap(ctx, stat, acc, opts.B, mulberry32(opts.seed));
+  const col = (j: number): number[] => Array.from({ length: opts.B }, (_, r) => reps[r * 3 + j]);
+  const [dE, eA, eR] = [col(0), col(1), col(2)];
+
+  const nEff = nEffOf(a.v, a.day);
+  const read2: Versus = {
+    ...out, e: point[1], eRandom: point[2], deltaE: point[0],
+    lbE: lower(eA), ubE: upper(eA), lbRandom: lower(eR), ubRandom: upper(eR), lbDeltaE: lower(dE), ubDeltaE: upper(dE),
+    nEff, days: D, B: opts.B,
+  };
+  if (![dE, eA, eR].every((xs) => xs.every(Number.isFinite))) return { ...read2, reason: 'a bootstrap replicate is undefined' };
+  if (nEff === null) return { ...read2, reason: 'n_eff is undefined: the ICC of the cell\'s net R by UTC day is undefined' };
+  if (nEff < opts.minNEff) return { ...read2, reason: `n_eff ${nEff.toFixed(1)} of n ${a.v.length} is below the floor ${opts.minNEff}` };
+  const pass = read2.lbE > 0 && read2.lbDeltaE > 0;
+  return {
+    ...read2, verdict: pass ? 'PASS' : 'FAIL',
+    reason: pass ? 'LB(E) > 0 and LB(ΔE) > 0' : `LB(E) ${read2.lbE.toFixed(4)} and LB(ΔE) ${read2.lbDeltaE.toFixed(4)}: not both above 0`,
+  };
+}
