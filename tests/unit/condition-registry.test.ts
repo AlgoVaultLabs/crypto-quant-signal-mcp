@@ -654,6 +654,17 @@ describe('design item 5: the power gate, pending, the era window (mutants 11, 12
     expect((JSON.parse(late.score.drops) as Record<string, number>).unpublished).toBe(soon.score.pending);
   }, 120_000);
 
+  it('a needed month whose file lands on the 17th of the next month stays pending (data.binance.vision\'s 2025-H1 schedule)', async () => {
+    // December's funding published, January's not: a call of 31 Dec needs 1 Jan 00:30, so it waits for January's file.
+    const stop = Date.UTC(2027, 0, 1);
+    const base = fakeArchive();
+    const archive: ArchiveSource = { load: async (v, c, f, t) => { const l = await base.load(v, c, f, t); return { ...l, availEndMs: Math.min(l.availEndMs, stop) }; } };
+    // The run of 17 February, before that day's file lands: 47 days after the need, still pending, never `unpublished`.
+    const feb17 = itemOf((await liveRun(liveDeps({ nowMs: Date.UTC(2027, 1, 17), archive }))).plan, POWERED);
+    expect(feb17.score.pending).toBeGreaterThan(0);
+    expect((JSON.parse(feb17.score.drops) as Record<string, number>).unpublished ?? 0).toBe(0);
+  }, 120_000);
+
   it('every archive load fails: INDETERMINATE, exit 3, nothing written, the failure named — a throw likewise', async () => {
     const failed = liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS + DAY, archive: { load: async () => ({ cd: null, availEndMs: -Infinity, why: '', failed: 'connect ECONNREFUSED data.binance.vision' }) } });
     const a = await liveRun(failed);
@@ -956,6 +967,9 @@ describe('design item 6: CONDITION_REGISTRY_VERDICT and CONDITION_SCORER_VERDICT
     const sh = readFileSync(wrapper, 'utf8');
     expect(sh).toMatch(/^set -uo pipefail$/m);
     expect(sh).toMatch(/^SCORER_HEAP_MB=\d+$/m);
+    // The hand-run note: a same-day rerun after a failed load DOES write (the rows its predecessor left unscored).
+    expect(sh).toContain('a rerun writes only what the run before it left unscored');
+    expect(sh).not.toMatch(/rerun writes nothing new/);
     expect(spawnSync('bash', ['-n', wrapper]).status).toBe(0);
     expect(existsSync(join(REG_DIR, 'condition-scorer.ts'))).toBe(true);
     const bin = tmp('reg-docker-'), argsFile = join(bin, 'args');

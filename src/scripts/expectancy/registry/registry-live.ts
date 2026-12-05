@@ -48,12 +48,15 @@ export const LOOKBACK_MS = (Math.ceil(HISTORY_MIN / 1440) + 1) * DAY_MS;
 const MAX_HOLD_MS = Math.max(...HOLDS_H) * 3_600_000;
 /**
  * How long a call may wait for the archive its day and hold need before it is dropped by name (`unpublished`) instead
- * of staying pending. Longer than the venues' normal publication lag, monthly funding included: data.binance.vision
- * publishes a month's funding file only after the month ends (measured 2026-12-05: November's on 1 December; a daily
- * 1 m file the next day), so a path that ends on a month's first day waits at most that month plus the publication
- * delay. Bybit is read live, with no lag. 45 days covers the longest month with two weeks to spare.
+ * of staying pending. Longer than the venues' publication lag, monthly funding included: data.binance.vision publishes
+ * a month's funding file only after the month ends, so a path that ends on a month's first day waits that whole month
+ * plus the publication delay. The delay has not been constant: measured 2026-12-05, November's file landed on
+ * 1 December (a daily 1 m file, the next day), but the review-2 probe of the BTCUSDT and ETHUSDT fundingRate files
+ * found the 2025-01 to 2025-06 months landing on the 16th or 17th of the following month (31 days + 16 ≈ 47 days for a
+ * path that ends on 1 January). Two months clears that older schedule with two weeks to spare. Bybit is read live,
+ * with no lag.
  */
-const UNPUBLISHED_AFTER_MS = 45 * DAY_MS;
+const UNPUBLISHED_AFTER_MS = 62 * DAY_MS;
 /** CORRECTION 3, printed in every live score row: how the live random arm differs from T4 §4.3's. */
 const LIVE_RANDOM_BASIS = (tf: string): string =>
   ` · random arm: every ${tf} decision minute of the call's UTC day (live; T4 §4.3 also leaves out the skeleton's refused minutes, which the live read cannot rebuild: the archive carries no open interest)`;

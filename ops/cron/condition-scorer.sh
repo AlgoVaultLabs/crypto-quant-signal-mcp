@@ -20,7 +20,9 @@
 # interlock rows. Before 2027-01-24T10:00Z a hand run is SEALED and writes nothing. From that instant the code lifts
 # the date seal on the clock alone, but the arc's seal ALSO needs both one-shot reads recorded in the ledger (B-DIR v3
 # FULL and AOE-ADS1-FORWARD-READ-W1 — CH4's date rule): do not run it by hand, dry run included, until both entries
-# exist. A run reads outcomes; a rerun writes nothing new (INSERT … ON CONFLICT DO NOTHING), but the read has happened.
+# exist. A run reads outcomes, dry run included. The store is insert-only (INSERT … ON CONFLICT DO NOTHING): a rerun
+# keeps every stored row, and a rerun writes only what the run before it left unscored (a condition whose archive load
+# failed, named by that run's INDETERMINATE token). So rerun after such a token; the read has happened either way.
 #
 # ── Memory ──────────────────────────────────────────────────────────────────
 # The scorer runs inside the serving container, so its V8 heap is capped: SCORER_HEAP_MB below. CH2 sets the value
