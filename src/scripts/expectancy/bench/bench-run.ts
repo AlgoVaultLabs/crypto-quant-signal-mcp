@@ -38,7 +38,7 @@ import { cellsPowerOf, entriesOf, iccOf } from './bench-power.js';
 import type { TradeSide } from '../expectancy.js';
 import { HOLDS_H } from '../../regime-diag/diag-spec.js';
 import { netE } from '../expectancy.js';
-import { beginPass, beginShard, cellsFileOf, execGit, PASS_DIR, readPass, readPreflight, readShardCoins, repoPathRefusal, runShardsChecked, settingsOf, shardsDone, type PassName, type Shard } from './bench-pass.js';
+import { beginPass, beginShard, cellsFileOf, execGit, PASS_DIR, readPass, readPreflight, readShardCoins, runShardsChecked, settingsOf, shardsDone, type PassName, type Shard } from './bench-pass.js';
 import { inputsAt, sigma1hAt, tfBars, type TfBars } from './bench-window.js';
 import { BRACKET_MENU } from '../brackets.js';
 import { aggregate } from '../../regime-diag/archive.js';
@@ -68,24 +68,13 @@ const REPO = path.resolve(__dirname, '..', '..', '..', '..');
 const panelFileOf = (): string => venueFile('panel');
 /** The registered ρ̂ (made before the registration on the fit venue's spot archive; bound by REGISTERED.rhoSha256). */
 const rhoFileOf = (): string => path.join(cacheRoot(), 'run', 'rho.json');
-/** review-3 F2: the paths this mode writes to — `--out` where given, the run dir with its default — each through
- *  bench-pass.ts `repoPathRefusal`; the first that resolves under the repository is refused. */
-const writeRefusal = (flags: ReadonlyArray<'--out' | '--run'>): string | null => {
-  for (const f of flags) {
-    const p = f === '--run' ? runOf() : arg('--out');
-    const r = p === undefined ? null : repoPathRefusal(f === '--run' && arg('--run') === undefined ? '--run (default)' : f, p, REPO);
-    if (r !== null) return r;
-  }
-  return null;
-};
 /** Every input a pass consumes, checked in one place, then its pass dir (bench-pass.ts `beginPass`). */
 const begin = (pass: PassName, dir: string, jobs: number, argv: readonly string[] = argvOf()) =>
   beginPass({ pass, venue: venueOf(), run: runOf(), jobs, repo: REPO, exec: execGit, argv, panelFile: panelFileOf(), pairsFile: pairsFile(), rhoFile: rhoFileOf(), R: REGISTERED, dir });
 /** A shard's start (bench-pass.ts `beginShard`): its pass dir's stamp re-derived from its own context. A refusal prints
  *  its reason on stderr and exits non-zero; the parent maps that to INDETERMINATE (`runShardsChecked`). */
 const enterShard = (pass: PassName): Shard => {
-  const w = writeRefusal(['--run']);
-  const b = w !== null ? { refuse: w } : beginShard({ pass, venue: venueOf(), run: runOf(), of: Number(arg('--of')), repo: REPO, exec: execGit, argv: argvOf(), panelFile: panelFileOf(), pairsFile: pairsFile(), rhoFile: rhoFileOf(), R: REGISTERED });
+  const b = beginShard({ pass, venue: venueOf(), run: runOf(), of: Number(arg('--of')), repo: REPO, exec: execGit, argv: argvOf(), panelFile: panelFileOf(), pairsFile: pairsFile(), rhoFile: rhoFileOf(), R: REGISTERED });
   if (b.refuse !== null) { console.error(`SHARD_REFUSED — ${pass} shard ${arg('--shard')}: ${b.refuse}`); throw new Error(`${pass} shard refused: ${b.refuse}`); }
   return b.shard!;
 };
@@ -133,8 +122,6 @@ async function parity(): Promise<number> {
   const from = Date.parse(arg('--from') ?? '2026-11-01T00:00:00Z'), to = Date.parse(arg('--to') ?? '2026-12-01T00:00:00Z');
   const coins = (arg('--coins') ?? '').split(',').filter(Boolean);
   if (!out || coins.length === 0) { console.log('EXPECTANCY_BENCH_PARITY_VERDICT=INDETERMINATE — --out FILE and --coins A,B,… are required'); return 3; }
-  const w = writeRefusal(['--out']);
-  if (w !== null) { console.log(`EXPECTANCY_BENCH_PARITY_VERDICT=INDETERMINATE — ${w}`); return 3; }
   const pairs = servedPairs(pairsFile());
   const rnd = rngFor(seed);
   const pool = coins.flatMap((c) => (pairs.get(c) ?? []).map((tf) => [c, tf] as const));
@@ -184,8 +171,6 @@ async function parity(): Promise<number> {
 function agreement(): number {
   const rowsFile = arg('--rows'), out = arg('--out');
   if (!rowsFile || !out) { console.log('EXPECTANCY_BENCH_AGREEMENT_VERDICT=INDETERMINATE — --rows FILE and --out FILE are required'); return 3; }
-  const w = writeRefusal(['--out']);
-  if (w !== null) { console.log(`EXPECTANCY_BENCH_AGREEMENT_VERDICT=INDETERMINATE — ${w}`); return 3; }
   const cols = ['decided_at', 'coin', 'timeframe', 'signal', 'confidence', 'regime', 'rsi_score', 'ema_score', 'funding_score', 'oi_score', 'volume_score', 'raw0', 'funding_z', 'arm',
     'funding_delta', 'hurst_delta', 'squeeze_delta', 'funding_adjust_code', 'hurst_adjust_code', 'squeeze_adjust_code', 'rule_config_id'];
   const rows = fs.readFileSync(rowsFile, 'utf8').split('\n').filter(Boolean).map((l) => Object.fromEntries(l.split('|').map((v, i) => [cols[i], v])));
@@ -247,8 +232,6 @@ async function skeleton(argv: readonly string[] = argvOf()): Promise<number> {
   const ind = (why: string): number => { console.log(`EXPECTANCY_BENCH_SKELETON_VERDICT=INDETERMINATE — ${why}`); return 3; };
   const st = settingsOf('skeleton', venueOf(), argv, REGISTERED);
   if (st.refuse !== null) return ind(st.refuse);
-  const w = writeRefusal(['--run']);
-  if (w !== null) return ind(w);
   const run = runOf(), jobs = Number(arg('--jobs') ?? '10');
   const bp = begin('skeleton', PASS_DIR.skeleton(run, st.settings!), jobs, argv);
   if (bp.refuse !== null) return ind(bp.refuse);
@@ -326,8 +309,6 @@ async function rhoPass(): Promise<number> {
   const ind = (why: string): number => { console.log(`EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — ${why}`); return 3; };
   const st = settingsOf('rho', venueOf(), argvOf(), REGISTERED);
   if (st.refuse !== null) return ind(st.refuse);
-  const w = writeRefusal(['--out', '--run']);
-  if (w !== null) return ind(w);
   const s = st.settings!, run = runOf(), jobs = Number(arg('--jobs') ?? '10'), out = arg('--out');
   const seed = s.seed, slip = s.slippagePct, K = s.rhoK, B = s.B;
   if (!out) return ind('--out FILE is required');
@@ -378,8 +359,6 @@ async function cells(): Promise<number> {
   const ind = (why: string): number => { console.log(`EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — ${why}`); return 3; };
   const st = settingsOf('cells', venueOf(), argvOf(), REGISTERED);
   if (st.refuse !== null) return ind(st.refuse);
-  const w = writeRefusal(['--run']);
-  if (w !== null) return ind(w);
   const s = st.settings!, run = runOf(), jobs = Number(arg('--jobs') ?? '10'), slip = s.slippagePct;
   const bp = begin('cells', PASS_DIR.cells(run, s), jobs);
   if (bp.refuse !== null) return ind(bp.refuse);
@@ -441,8 +420,6 @@ async function read(): Promise<number> {
   const st = settingsOf('read', venueOf(), argv, R);
   if (st.refuse !== null) return ind(st.refuse);
   if (!out) return ind('--out FILE is required');
-  const w = writeRefusal(['--out', '--run']);
-  if (w !== null) return ind(w);
   const pre = readPreflight(REPO);
   if (pre.refuse !== null) return ind(pre.refuse);
   // The skeleton pass of this run (its own stamp); the read then recomputes its sha from the per-coin files.

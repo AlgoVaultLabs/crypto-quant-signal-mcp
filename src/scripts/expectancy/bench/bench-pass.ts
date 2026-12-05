@@ -210,27 +210,6 @@ export function readPreflight(repo: string, exec: Exec = execGit): { head: strin
   return { head, refuse: t };
 }
 
-/** Where a path lands: its realpath, or, for a path not created yet, its nearest existing parent's realpath joined
- *  with the rest — so a symlink above it is followed. */
-function resolvedPath(p: string): string {
-  let cur = path.resolve(p);
-  const rest: string[] = [];
-  for (;;) {
-    try { return path.join(fs.realpathSync(cur), ...rest); } catch { /* not there yet: one level up */ }
-    const up = path.dirname(cur);
-    if (up === cur) return path.join(cur, ...rest);
-    rest.unshift(path.basename(cur));
-    cur = up;
-  }
-}
-/** review-3 F2: a bench output never goes in the repository (it is public; every figure is vault-only). The refusal for
- *  a path the CLI writes to (`--out`, `--run` and its default) that resolves under the repository root, else null. */
-export function repoPathRefusal(flag: string, p: string, repo: string): string | null {
-  const at = resolvedPath(p), rel = path.relative(resolvedPath(repo), at);
-  const under = rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-  return under ? `${flag} ${p} resolves under the repository (${at}): a bench output never goes in the repository` : null;
-}
-
 /**
  * W1 F3: the ρ̂ file a cells pass takes. It must hold RHO_WINDOW and the spot source; once registered, it must be the
  * registered file (its sha256). Before the registration a bare number (one ρ for every cell) was taken.
