@@ -1740,6 +1740,26 @@
       "cron_match": [
         "ops/cron/pre-trade-outcome-labeler.sh"
       ]
+    },
+    {
+      "id": "condition-scorer",
+      "host": "signal-1",
+      "events": [
+        "deploy",
+        "reboot"
+      ],
+      "script": "ops/cron/condition-scorer.sh",
+      "container": "crypto-quant-signal-mcp-mcp-server-1",
+      "process_pattern": "dist/scripts/expectancy/registry/condition-scorer",
+      "class": "safe-to-kill",
+      "reason": "Insert-only by construction: every write is INSERT ... ON CONFLICT DO NOTHING into migration 060's insert-only tables (aoe_conditions, aoe_condition_trades, aoe_condition_scores), so a killed run loses no stored row and its rerun writes only what the killed run left unscored. Before 2027-01-24T10:00Z every run is SEALED and writes nothing. The deploy and the reboot do nothing; the row exists because the wrapper is committed and can be run by hand before its cron line exists (AOE-CONDITION-REGISTRY-W1, ruling Q4 = A).",
+      "max_runtime_s": 172,
+      "runtime_instrument": "AOE-CONDITION-REGISTRY-W1 CH2 dress rehearsal inside crypto-quant-signal-mcp-mcp-server-1, 2026-12-05 12:20-12:24Z: wall_ms of the BINANCE leg (--calls-file, 200 calls, --dry-run, --max-old-space-size=1024), printed by a node -r preload; n=1, because no scheduled run exists before this row. T12 re-measures when it installs the line.",
+      "cron_lines": 0,
+      "cron": "not scheduled - T12 installs the line",
+      "catchup_cmd": null,
+      "source": "repo",
+      "verified_at": "2026-12-05"
     }
   ],
   "exclusions": [
