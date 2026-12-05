@@ -164,13 +164,14 @@ describe('design items 9 and 12: K, K·α and the token — READ (exit 0) only w
     expect(t.lines.every((l) => l.startsWith('ok'))).toBe(true);
     expect(t.ok).toBe(true);
   });
-  it('the CLI: self-test PASS exit 0; a stage with no --run is INDETERMINATE exit 3', () => {
+  // It spawns the CLI, so it owns its budget in the options argument (scripts/check-test-budget.mjs).
+  it('the CLI: self-test PASS exit 0; a stage with no --run is INDETERMINATE exit 3', { timeout: 60_000 }, () => {
     const cli = (args: string[]) => spawnSync(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(ROOT, 'src/scripts/expectancy/ceiling/ceiling-run.ts'), ...args], { cwd: ROOT, encoding: 'utf8' });
     const s = cli(['self-test']);
     expect([s.status, s.stdout.trim().split('\n').pop()]).toEqual([0, 'EXPECTANCY_CEILING_SELFTEST=PASS']);
     const f = cli(['fit']);
     expect([f.status, f.stdout.trim().split('\n').pop()]).toEqual([3, 'EXPECTANCY_CEILING_VERDICT=INDETERMINATE — --run DIR is required']);
-  }, 60_000);
+  });
 });
 
 // ══ one cell's data: the subset's arm, the cut points, the selection, the frozen application ═══════════════════════
