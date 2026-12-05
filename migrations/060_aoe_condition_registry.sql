@@ -21,9 +21,9 @@
 -- INSERT ONLY, enforced here and not only in the code: a row trigger refuses UPDATE and DELETE and a statement
 -- trigger refuses TRUNCATE on every table. Reruns are idempotent through INSERT … ON CONFLICT DO NOTHING.
 --
--- PRE-APPLIED on signal-1 BEFORE the code lands, under the app's own role (`SET ROLE algovault_app`), so the owner is
--- algovault_app; aoe_readonly reads through the guarded GRANT below (a database without that role applies this file
--- cleanly). Every statement is idempotent (IF NOT EXISTS / CREATE OR REPLACE), so the deploy's schema-as-code mirror
+-- PRE-APPLIED on signal-1 BEFORE the code lands. The OWNER is stated below, not inherited from whoever applies the
+-- file (035's measured failure); aoe_readonly reads through the guarded GRANT after it (a database without either role
+-- applies this file cleanly). Every statement is idempotent (IF NOT EXISTS / CREATE OR REPLACE), so the deploy's schema-as-code mirror
 -- (src/lib/performance-db.ts) is a no-op there. Three new tables: no code that predates them reads or writes them.
 -- Rollback: migrations/060_aoe_condition_registry.down.sql.
 SET lock_timeout = '3s';
@@ -102,6 +102,20 @@ CREATE OR REPLACE TRIGGER aoe_condition_trades_insert_only BEFORE UPDATE OR DELE
 CREATE OR REPLACE TRIGGER aoe_condition_trades_no_truncate BEFORE TRUNCATE ON aoe_condition_trades FOR EACH STATEMENT EXECUTE FUNCTION condition_registry_insert_only();
 CREATE OR REPLACE TRIGGER aoe_condition_scores_insert_only BEFORE UPDATE OR DELETE ON aoe_condition_scores FOR EACH ROW EXECUTE FUNCTION condition_registry_insert_only();
 CREATE OR REPLACE TRIGGER aoe_condition_scores_no_truncate BEFORE TRUNCATE ON aoe_condition_scores FOR EACH STATEMENT EXECUTE FUNCTION condition_registry_insert_only();
+
+-- OWNERSHIP. The app connects as algovault_app and an operator applies this file as the bootstrap superuser, so a table
+-- created that way is owned by the superuser and every INSERT the scorer makes is refused (measured with 035 on prod,
+-- 2026-08-30: 14 minutes of a seam that looked deployed and wrote nothing). Stated here, guarded on the role, as 035
+-- does; the insert-only triggers bind the owner too. Before the GRANT, which the owner issues.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'algovault_app') THEN
+    EXECUTE 'ALTER TABLE aoe_conditions       OWNER TO algovault_app';
+    EXECUTE 'ALTER TABLE aoe_condition_trades OWNER TO algovault_app';
+    EXECUTE 'ALTER TABLE aoe_condition_scores OWNER TO algovault_app';
+  END IF;
+END
+$$;
 
 DO $$
 BEGIN

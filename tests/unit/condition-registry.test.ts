@@ -657,6 +657,24 @@ describe('migration 060: three insert-only tables (mutant 14)', () => {
     await pg.close();
   });
 
+  it('owned by algovault_app whoever applies it (the app writes as that role; 035\'s measured failure), and the read grant survives the transfer', async () => {
+    const pg = await PGlite.create();
+    await pg.exec('CREATE ROLE algovault_app NOLOGIN');
+    await pg.exec('CREATE ROLE aoe_readonly NOLOGIN');
+    await pg.exec(UP);
+    const owners = (await pg.query<{ t: string; o: string }>(`SELECT c.relname AS t, pg_get_userbyid(c.relowner) AS o FROM pg_class c WHERE c.relname IN (${TABLES.map((t) => `'${t}'`).join(', ')}) ORDER BY 1`)).rows;
+    expect(owners).toEqual([...TABLES].sort().map((t) => ({ t, o: 'algovault_app' })));
+    for (const t of TABLES) {
+      expect((await pg.query<{ ok: boolean }>(`SELECT has_table_privilege('algovault_app', '${t}', 'INSERT') AS ok`)).rows[0].ok).toBe(true);
+      expect((await pg.query<{ ok: boolean }>(`SELECT has_table_privilege('aoe_readonly', '${t}', 'SELECT') AS ok`)).rows[0].ok).toBe(true);
+    }
+    // The insert-only rule binds the owner too: the triggers are on the table, not on a role.
+    await pg.exec('SET ROLE algovault_app');
+    await expect(pg.exec('TRUNCATE aoe_condition_scores')).rejects.toThrow(/insert only/);
+    await pg.exec('RESET ROLE');
+    await pg.close();
+  });
+
   it('the boot mirror is the same schema as 060, and 060 applied over it (the lane\'s order, a fresh deploy\'s) adds the triggers', async () => {
     const src = readFileSync(join(ROOT, 'src', 'lib', 'performance-db.ts'), 'utf8');
     const m = /const CREATE_AOE_CONDITION_REGISTRY_SQL = `([\s\S]*?)`;/.exec(src);
