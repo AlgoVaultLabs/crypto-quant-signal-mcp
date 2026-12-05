@@ -1647,6 +1647,74 @@ const CREATE_SUBSCRIBER_NOTIFICATIONS_OUTCOME_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_subscriber_notifications_outcome ON subscriber_notifications (outcome, sent_at);
 `;
 
+// AOE-CONDITION-REGISTRY-W1: the condition registry, mirrored from migrations/060_aoe_condition_registry.sql (the same
+// three tables, the same columns in the same order — pinned by tests/unit/condition-registry.test.ts). PRE-APPLIED to
+// prod PG over SSH before the code lands, with its insert-only triggers and the aoe_readonly grant, so this is a no-op
+// there; the real create for fresh deploys and SQLite fixtures. One text for both dialects (every type here is one
+// SQLite reads by affinity). Producer: the live condition scorer (src/scripts/expectancy/registry/); no served path
+// reads or writes these tables.
+const CREATE_AOE_CONDITION_REGISTRY_SQL = `
+  CREATE TABLE IF NOT EXISTS aoe_conditions (
+    condition_id     TEXT PRIMARY KEY,
+    registry_version TEXT NOT NULL,
+    dials            TEXT NOT NULL,
+    venue            TEXT NOT NULL,
+    timeframe        TEXT NOT NULL,
+    served_side      TEXT NOT NULL CHECK (served_side IN ('long', 'short')),
+    side_rule        TEXT NOT NULL CHECK (side_rule IN ('follow', 'fade')),
+    bracket          TEXT NOT NULL,
+    regime_filter    TEXT NOT NULL,
+    confidence_floor INTEGER NOT NULL,
+    origin           TEXT NOT NULL CHECK (origin IN ('incumbent', 'challenger')),
+    parent_id        TEXT NULL REFERENCES aoe_conditions (condition_id),
+    first_run_id     TEXT NOT NULL,
+    CHECK ((origin = 'challenger') = (parent_id IS NOT NULL))
+  );
+  CREATE TABLE IF NOT EXISTS aoe_condition_trades (
+    condition_id TEXT NOT NULL REFERENCES aoe_conditions (condition_id),
+    arm          SMALLINT NOT NULL CHECK (arm IN (0, 1)),
+    call_key     TEXT NOT NULL,
+    era          TEXT NOT NULL,
+    run_id       TEXT NOT NULL,
+    coin         TEXT NOT NULL,
+    entry_ms     BIGINT NOT NULL,
+    exit_ms      BIGINT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('target', 'stop', 'timeout', 'both')),
+    stop_pct     DOUBLE PRECISION NOT NULL,
+    mark_pct     DOUBLE PRECISION NULL,
+    funding_pct  DOUBLE PRECISION NOT NULL,
+    net_r        DOUBLE PRECISION NULL,
+    PRIMARY KEY (condition_id, arm, call_key)
+  );
+  CREATE TABLE IF NOT EXISTS aoe_condition_scores (
+    condition_id      TEXT NOT NULL REFERENCES aoe_conditions (condition_id),
+    run_id            TEXT NOT NULL,
+    scored_at_ms      BIGINT NOT NULL,
+    status            TEXT NOT NULL CHECK (status IN ('READ', 'UNDERPOWERED', 'SEALED', 'INDETERMINATE')),
+    verdict           TEXT NULL,
+    reason            TEXT NOT NULL,
+    era               TEXT NULL,
+    n                 INTEGER NULL,
+    n_eff             DOUBLE PRECISION NULL,
+    days              INTEGER NULL,
+    e                 DOUBLE PRECISION NULL,
+    lb_e              DOUBLE PRECISION NULL,
+    ub_e              DOUBLE PRECISION NULL,
+    e_random          DOUBLE PRECISION NULL,
+    delta_e           DOUBLE PRECISION NULL,
+    lb_delta_e        DOUBLE PRECISION NULL,
+    ub_delta_e        DOUBLE PRECISION NULL,
+    max_losing_streak INTEGER NULL,
+    max_drawdown_r    DOUBLE PRECISION NULL,
+    power_multiple    DOUBLE PRECISION NULL,
+    pending           INTEGER NOT NULL,
+    sealed            TEXT NULL,
+    drops             TEXT NOT NULL,
+    cost_basis        TEXT NOT NULL,
+    PRIMARY KEY (condition_id, run_id)
+  );
+`;
+
 function getBackend(): DbBackend {
   if (backend) return backend;
 
@@ -1718,6 +1786,8 @@ function getBackend(): DbBackend {
   backend.exec(CREATE_SUBSCRIBER_NOTIFICATIONS_SQL);
   backend.exec(CREATE_SUBSCRIBER_NOTIFICATIONS_OWNER_INDEX_SQL);
   backend.exec(CREATE_SUBSCRIBER_NOTIFICATIONS_OUTCOME_INDEX_SQL);
+  // AOE-CONDITION-REGISTRY-W1: migrations/060's mirror (pre-applied on prod PG; IF NOT EXISTS = no-op there).
+  backend.exec(CREATE_AOE_CONDITION_REGISTRY_SQL);
   runMigrations(backend, isPg);
   // CONTACT-ANTISPAM-AND-REPLY-TO-W1 CH1 — the two quarantine-lane indexes. Placed AFTER
   // runMigrations, and that ordering is load-bearing rather than tidiness: both index a column
