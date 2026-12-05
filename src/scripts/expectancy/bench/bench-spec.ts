@@ -99,7 +99,7 @@ export const identifiable = (tf: string): boolean => { const g = gridOf(tf); ret
 export const SERVED_REQUIRED_CANDLES = 30;
 
 /**
- * The registration's numbers (CH2), set in the same commit as audits/aoe-expectancy-bench-preregistration-2026-12-04.md
+ * The registration's numbers (CH2), set in the same commit as audits/aoe-expectancy-bench-preregistration-2026-12-05.md
  * and pinned to it number for number by tests/unit/expectancy-bench.test.ts. The read refuses (INDETERMINATE) while
  * this is null, and also unless HEAD is an ancestor of origin/main, so nothing is read before the registration lands.
  */
@@ -162,7 +162,7 @@ const UNDERPOWERED_BY: Readonly<Record<string, string>> = Object.freeze({
   '1d|short': 'S1@0.5h, S1@4h, S1@8h, S1@24h, S1@72h, S2@0.5h, S2@4h, S2@8h, S2@24h, S2@72h, S3@0.5h, S3@4h, S3@8h, S3@24h, S3@72h, S4@0.5h, S4@4h, S4@8h, S4@24h, S4@72h, S5@0.5h, S5@4h, S5@8h, S5@24h, S5@72h, S6@0.5h, S6@4h, S6@8h, S6@24h, S6@72h, S7@0.5h, S7@4h, S7@8h, S7@24h, S7@72h, S8@4h, S8@8h, S9@8h, S9@24h, S9@72h, X1@0.5h, X1@4h, X1@8h, X1@24h, X1@72h, X2@0.5h, X2@4h, X2@8h, X2@24h, X2@72h',
 });
 export const REGISTERED: Registered | null = Object.freeze({
-  path: 'audits/aoe-expectancy-bench-preregistration-2026-12-04.md',
+  path: 'audits/aoe-expectancy-bench-preregistration-2026-12-05.md',
   m: 9,
   seed: 'AOE-EXPECTANCY-BENCH-W1',
   B: 2000,
