@@ -121,7 +121,7 @@ export function sigmaAt(c: CoinCtx, m: number): number | null {
   c.sigma.set(m, s);
   return s;
 }
-const barriersAt = (c: CoinCtx, br: Bracket, m: number) => barriersOf(br, br.sigma ? sigmaAt(c, m) : null);
+export const barriersAt = (c: CoinCtx, br: Bracket, m: number) => barriersOf(br, br.sigma ? sigmaAt(c, m) : null);
 /** Drop name or null, from data availability only. */
 export function entryDrop(c: CoinCtx, br: Bracket, m: number, side: TradeSide): Drop | null {
   const b = barriersAt(c, br, m);
