@@ -2314,7 +2314,7 @@
       "divergent_copies": null,
       "notes": "CONSUMER REGISTRY for send_telegram.sh alert ids. Read by the wrapper's --clear path to decide announce-vs-silent; every failure mode of that read resolves to SILENT. CLASSIFICATION: inert JSON DATA, i.e. a DECLARATION by the project's own artifact/declaration line. DECLARED as `alert-registry.json|alerts|30|*` in declaration-sync.sh since OPS-ALERT-REGISTRY-DECLARE-W1 (2026-08-21), so it self-syncs hourly on both hosts and a hand-edited host copy is reverted within the hour. `host_path` was ABSENT on this row from its creation until that same wave, and that absence was not cosmetic: it made tests/unit/declaration-sync.test.ts's `exemption()` classify the row as 'no host copy exists' (the sixth silent omission the completeness assertion was built to end), AND it crashed monitoring-inventory-reconcile.py outright with KeyError: 'host_path' at check_hash_drift/check_orphan, measured live on both hosts. NEVER remove host_path from a row that carries installed_at. OPS-STEPUP-ACTIVATION-W2 CH1 (ruling Q3 = A): new optional columns change_attributed / change_point_adopted / change_point_follow_up_wave (doc key `_change_attributed`); STEPUP_ACTIVATION_DROP change_point_adopted, SEED_ORCHESTRATOR_GATE_RED change_attributed with a templated follow-up. Judged by check-alert-registry.mjs ALERT_CHANGE_POINT_VERDICT.",
       "first_install": {
-        "at": "20261028T121838Z",
+        "at": "20261204T090751Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
       }
     },
@@ -2756,7 +2756,7 @@
       "repo_resident": false,
       "schedule": "47 20 * * *",
       "invoked_by": "crontab:root",
-      "install_state": "pending",
+      "install_state": "installed",
       "pending_since": "2026-12-04",
       "sha256": "1da443c7ccda6d6ea64e8b3314147228ed3dbc496a6f7d5e9546573a73bad980",
       "owner_wave": "AOE-RAW-INPUT-CAPTURE-W1",
@@ -2766,7 +2766,11 @@
       "consumes": [
         "ops/monitoring/canary_result_log.py"
       ],
-      "notes": "AOE-RAW-INPUT-CAPTURE-W1 CH2. Capture-completeness gate for the raw decision-time inputs (migrations/059) on all three capture arms: signal_scorer_inputs, hold_decisions, band_signals. Over rows captured since the capture deploy (--since <epoch>, the mcp-server StartedAt of that deploy; raw_final IS NOT NULL, i.e. SCORER_INPUT_CAPTURE_ENABLED on) and inside a rolling 2-day window, it counts per arm and per field the NULLs that carry no reason code in raw_missing, plus any NULL in a never-null column (squeeze_flag, candle_basis, regime, rule_config_id). One RAW_INPUT_CAPTURE_VERDICT=PASS|FAIL|INDETERMINATE token per run, exit 0/1/3 (3 = the token-law default for a new gate); FAIL outranks INDETERMINATE, because an uncoded NULL on one arm is proven whatever another arm reads. FAIL pages raw_input_capture with ALERT_KEYS=<arm>:<column> (page_on change in alert-registry.json); PASS calls --clear (silent); INDETERMINATE (DB unreachable, zero captured rows on an arm, an unparsable row, no --since) pages nothing and clears nothing. Read-only as aoe_readonly through docker exec psql: a NULL mask, the raw_missing code text and count(*), grouped in SQL, never a value, never LIMIT-capped. Appends one record per run via canary_result_log (guarded import). Cron 47 20: a legal minute, 10 min after the identity canary's 37 20 so the two hold_decisions scans do not overlap, inside the 18:00-02:59 deploy-free band. --self-test (42 assertions) PROVEN ABLE TO FAIL: breaking the predicate first CRASHED it (fixtures outside check()), which was fixed; the break now reports SELF-TEST: FAIL / INDETERMINATE / exit 3. tests/unit/raw-input-capture-canary.test.ts pins two predicate mutants, the Python<->TypeScript column drift guard and every main() path."
+      "notes": "AOE-RAW-INPUT-CAPTURE-W1 CH2. Capture-completeness gate for the raw decision-time inputs (migrations/059) on all three capture arms: signal_scorer_inputs, hold_decisions, band_signals. Over rows captured since the capture deploy (--since <epoch>, the mcp-server StartedAt of that deploy; raw_final IS NOT NULL, i.e. SCORER_INPUT_CAPTURE_ENABLED on) and inside a rolling 2-day window, it counts per arm and per field the NULLs that carry no reason code in raw_missing, plus any NULL in a never-null column (squeeze_flag, candle_basis, regime, rule_config_id). One RAW_INPUT_CAPTURE_VERDICT=PASS|FAIL|INDETERMINATE token per run, exit 0/1/3 (3 = the token-law default for a new gate); FAIL outranks INDETERMINATE, because an uncoded NULL on one arm is proven whatever another arm reads. FAIL pages raw_input_capture with ALERT_KEYS=<arm>:<column> (page_on change in alert-registry.json); PASS calls --clear (silent); INDETERMINATE (DB unreachable, zero captured rows on an arm, an unparsable row, no --since) pages nothing and clears nothing. Read-only as aoe_readonly through docker exec psql: a NULL mask, the raw_missing code text and count(*), grouped in SQL, never a value, never LIMIT-capped. Appends one record per run via canary_result_log (guarded import). Cron 47 20: a legal minute, 10 min after the identity canary's 37 20 so the two hold_decisions scans do not overlap, inside the 18:00-02:59 deploy-free band. --self-test (42 assertions) PROVEN ABLE TO FAIL: breaking the predicate first CRASHED it (fixtures outside check()), which was fixed; the break now reports SELF-TEST: FAIL / INDETERMINATE / exit 3. tests/unit/raw-input-capture-canary.test.ts pins two predicate mutants, the Python<->TypeScript column drift guard and every main() path.",
+      "first_install": {
+        "at": "20261205T044017Z",
+        "by": "ops/scripts/install-monitoring-artifact.sh"
+      }
     },
     {
       "id": "canary-result-log",
