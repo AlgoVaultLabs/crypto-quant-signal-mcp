@@ -197,10 +197,10 @@ const ALLOWLIST: ReadonlyMap<string, string> = new Map([
   [
     // ADDED 2026-12-04, AOE-EXPECTANCY-BENCH-W1-R2 (ruling Q1 = A). The bench's AC1.4 `agreement` mode parses an
     // EXPORTED emitted-arm capture file (`--rows FILE`) by its column names and compares each row with the bench's
-    // recomputation of the served call. Its output is a verdict token plus an `--out FILE` outside the checkout it runs from,
-    // never a public figure. IF THIS FILE EVER REACHES A SERVED SURFACE, remove this row rather than widen it.
+    // recomputation of the served call. Its output is a verdict token plus a file at `--out`, which holds no parts value
+    // and is never a public figure. IF THIS FILE EVER REACHES A SERVED SURFACE, remove this row rather than widen it.
     'src/scripts/expectancy/bench/bench-run.ts',
-    'AC1.4 agreement: parses an exported emitted-arm capture file; outputs a verdict token plus an out file outside the checkout it runs from, never a public figure',
+    'AC1.4 agreement: parses an exported emitted-arm capture file; outputs a verdict token plus a file at --out, which holds no parts value and is never a public figure',
   ],
 ]);
 
