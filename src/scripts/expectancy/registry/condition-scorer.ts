@@ -6,10 +6,13 @@
 //                      only once a condition is unsealed — the run refuses INDETERMINATE without it then
 //   --dry-run          nothing is written; the token is never WROTE
 //   --calls-file FILE  a JSON array of rows in place of `signals` (the dress rehearsal); only with --dry-run, and
-//                      sealed by the rows' own dates rather than the clock
+//                      sealed by the rows' own dates rather than the clock. The database is never opened then — not
+//                      even for challengers: the first query would run the app's boot DDL (performance-db.ts getBackend)
 //   --self-test        the token's and the seal's two-way self-test (CONDITION_SCORER_SELFTEST=PASS|FAIL)
 // The conditions: every live incumbent (registry-live.ts `liveIncumbents`) and the challengers in aoe_conditions.
 // One CONDITION_SCORER_VERDICT=WROTE|SEALED|INDETERMINATE line; exit 0 only on WROTE (registry-live.ts `liveTokenOf`).
+// Anything thrown (a connect error, a stored challenger the registry now refuses, an unparsable file) is INDETERMINATE,
+// exit 3 — never a FATAL with no token.
 import fs from 'node:fs';
 import { dbQuery, isPgBackend } from '../../../lib/performance-db.js';
 import { runScript } from '../../../lib/script-lifecycle.js';
@@ -25,7 +28,16 @@ import { liveIncumbents, liveRun, liveSelfTest, type LiveRow, type Rho } from '.
 const TOKEN = 'CONDITION_SCORER_VERDICT';
 
 async function main(): Promise<number> {
-  const argv = process.argv.slice(2);
+  try {
+    return await run(process.argv.slice(2));
+  } catch (e) {
+    console.error(e instanceof Error ? e.stack : String(e));
+    console.log(`${TOKEN}=INDETERMINATE — a thrown error: ${e instanceof Error ? e.message : String(e)}`);
+    return 3;
+  }
+}
+
+async function run(argv: readonly string[]): Promise<number> {
   const ind = (why: string): number => { console.log(`${TOKEN}=INDETERMINATE — ${why}`); return 3; };
   if (argv.includes('--self-test')) {
     const t = await liveSelfTest();
@@ -51,7 +63,8 @@ async function main(): Promise<number> {
   }
   const nowMs = Date.now();
   let rows: LiveRow[];
-  const db: Db | null = isPgBackend() ? { query: (sql, params) => dbQuery(sql, [...params]) } : null;
+  // With --calls-file there is no database handle at all (see the header).
+  const db: Db | null = callsFile === undefined && isPgBackend() ? { query: (sql, params) => dbQuery(sql, [...params]) } : null;
   if (callsFile !== undefined) rows = JSON.parse(fs.readFileSync(callsFile, 'utf8')) as LiveRow[];
   else if (db === null) return ind('DATABASE_URL is required: the live read takes the emitted arm of signals');
   else rows = await readLiveRows(db, Math.floor(LIVE_FROM_MS / 1000));

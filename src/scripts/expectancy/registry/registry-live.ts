@@ -11,17 +11,22 @@
 //   5. windows  a condition's window is its admitted calls in the era of its cell's newest row; its other eras are
 //               windows of their own (stored, never pooled, never scored).
 //   6. pass 1   per coin, the archive up to the last instant it holds (`ArchiveSource.load`): a call is PENDING until
-//               its UTC day plus its hold has ended inside the archive; a matured call is eligible or dropped by name
-//               (data availability only). No outcome is read.
+//               its UTC day plus its hold has ended inside the archive, and dropped by name (`unpublished`) once that
+//               has stayed unpublished for UNPUBLISHED_AFTER_MS; a matured call is eligible or dropped by name (data
+//               availability only). No outcome is read. A load that FAILED (network, checksum, any status but 404) is
+//               not an absence: every condition whose window needs that coin is not scored this run — no row, the
+//               failure named in the token — so a rerun the same day can still score it (the store is insert-only).
 //   7. power    per window, bench-power.ts `powerOf` on that skeleton (calls and days) with T4's registered m, δ, ρ̂
 //               (upper, by traded side and bracket), B, seed and day floor: a multiple > 1, or fewer scored days than
 //               the floor, is UNDERPOWERED — and NOTHING about it is simulated.
 //   8. pass 2   per coin again, the one trades function (registry-trades.ts) on the powered windows only: the call's
 //               trade keyed by its signal id, the random arm keyed by era, stratum and draw.
 //   9. score    the newest window's score row (registry-score.ts `scoreOf`); every powered window's trades stored.
-// Tokens: CONDITION_SCORER_VERDICT=WROTE (exit 0, at least one score row written) | SEALED | INDETERMINATE (exit 3).
+// The random arm is every decision minute of the call's UTC day (LIVE_RANDOM_BASIS, CORRECTION 3), named in every row.
+// Tokens: CONDITION_SCORER_VERDICT=WROTE (exit 0: at least one score row written and no condition left unscored by a
+// failure) | SEALED | INDETERMINATE (exit 3).
 import { MIN_TRACKABLE_CONFIDENCE } from '../../../lib/published-population.js';
-import { HISTORY_MIN } from '../../regime-diag/diag-spec.js';
+import { HISTORY_MIN, HOLDS_H } from '../../regime-diag/diag-spec.js';
 import type { CoinData } from '../bench/bench-archive.js';
 import { cellSkeletonOf, powerOf } from '../bench/bench-power.js';
 import { barriersAt, coinCtx, decisionMinutes, isCall, type CoinSkeleton } from '../bench/bench-read.js';
@@ -39,15 +44,30 @@ import { erasOf, scoreOf } from './registry-score.js';
 
 /** σ_1h needs the 1 h window behind an entry (regime-diag HISTORY_MIN): the archive starts that many days, plus one, early. */
 export const LOOKBACK_MS = (Math.ceil(HISTORY_MIN / 1440) + 1) * DAY_MS;
-const MAX_HOLD_MS = 72 * 3_600_000;
+/** The longest hold of the menu (BRACKET_MENU is SHAPES × HOLDS_H): how far past its last call a coin's archive is read. */
+const MAX_HOLD_MS = Math.max(...HOLDS_H) * 3_600_000;
+/**
+ * How long a call may wait for the archive its day and hold need before it is dropped by name (`unpublished`) instead
+ * of staying pending. Longer than the venues' normal publication lag, monthly funding included: data.binance.vision
+ * publishes a month's funding file only after the month ends (measured 2026-12-05: November's on 1 December; a daily
+ * 1 m file the next day), so a path that ends on a month's first day waits at most that month plus the publication
+ * delay. Bybit is read live, with no lag. 45 days covers the longest month with two weeks to spare.
+ */
+const UNPUBLISHED_AFTER_MS = 45 * DAY_MS;
+/** CORRECTION 3, printed in every live score row: how the live random arm differs from T4 §4.3's. */
+const LIVE_RANDOM_BASIS = (tf: string): string =>
+  ` · random arm: every ${tf} decision minute of the call's UTC day (live; T4 §4.3 also leaves out the skeleton's refused minutes, which the live read cannot rebuild: the archive carries no open interest)`;
+type LiveDrop = Drop | 'unpublished';
 
 /** One row of the emitted arm, as the live reader maps it. createdAt: epoch seconds. */
 export interface LiveRow {
   id: number; createdAt: number; coin: string; signal: string; confidence: number; timeframe: string; exchange: string;
   regime: string | null; ruleConfigId: string | null; verdictRuleVersion: number | null;
 }
-/** A coin's path as an archive holds it: the series (null: none), and the end of its contiguous coverage. */
-export interface Loaded { cd: CoinData | null; availEndMs: number; why: string }
+/** A coin's path as an archive holds it: the series (null: nothing published), and the end of its coverage — the start
+ *  of the venue's trailing unpublished run. `failed`: the venue could not be READ (a network error, a checksum
+ *  mismatch, any status but 404) — never an absence, never a shorter coverage. */
+export interface Loaded { cd: CoinData | null; availEndMs: number; why: string; failed?: string }
 export interface ArchiveSource { load(venue: string, coin: string, fromMs: number, wantEndMs: number): Promise<Loaded> }
 
 export interface TradeRow {
@@ -85,6 +105,8 @@ export interface LiveDeps {
 export interface LiveCounts {
   READ: number; UNDERPOWERED: number; SEALED: number; INDETERMINATE: number; pending: number;
   scoreRows: number; tradeRows: number; written: Written | null; noSource: Record<string, number>;
+  /** Conditions NOT scored this run (a failed archive load): no row was stored for them, each failure named. */
+  errored: number; errors: string[];
 }
 export interface LiveResult { code: number; line: string; counts: LiveCounts; plan: WritePlan }
 
@@ -97,7 +119,7 @@ interface Win {
   era: string | null; newest: boolean;
   /** The window's admitted calls by `venue|coin`, in served order. */
   byCoin: Map<string, Call[]>;
-  pending: number; drops: Partial<Record<Drop, number>>; entries: Array<[number, number, string]>;
+  pending: number; drops: Partial<Record<LiveDrop, number>>; entries: Array<[number, number, string]>;
   /** The matured, eligible calls by `venue|coin` (pass 1), the only ones pass 2 may simulate. */
   matured: Map<string, Call[]>;
   status: 'UNDERPOWERED' | 'POWERED' | 'INDETERMINATE'; reason: string; multiple: number | null;
@@ -131,7 +153,7 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
   const seal = d.sealOf ?? sealOf;
   const runId = `live-${new Date(d.nowMs).toISOString().slice(0, 10)}`;
   const plan: WritePlan = { runId, conditions: [], items: [] };
-  const counts: LiveCounts = { READ: 0, UNDERPOWERED: 0, SEALED: 0, INDETERMINATE: 0, pending: 0, scoreRows: 0, tradeRows: 0, written: null, noSource: {} };
+  const counts: LiveCounts = { READ: 0, UNDERPOWERED: 0, SEALED: 0, INDETERMINATE: 0, pending: 0, scoreRows: 0, tradeRows: 0, written: null, noSource: {}, errored: 0, errors: [] };
   const done = (line: string, code: number): LiveResult => { d.log(line); return { code, line, counts, plan }; };
   const refuse = (why: string): LiveResult => { plan.items = []; plan.conditions = []; return done(`CONDITION_SCORER_VERDICT=INDETERMINATE — ${why}`, 3); };
 
@@ -192,18 +214,30 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
   const wantEnd = Math.floor(d.nowMs / MIN_MS) * MIN_MS;
   const window = (g: { from: number; to: number }): [number, number] => [g.from - LOOKBACK_MS, Math.min(wantEnd, g.to + MAX_HOLD_MS)];
   const avail = new Map<string, number>();
+  /** One archive load; a throw is a failure, never an absence. */
+  const loadOf = async (venue: string, coin: string, from: number, to: number): Promise<Loaded> => {
+    try { return await d.archive.load(venue, coin, from, to); } catch (e) { return { cd: null, availEndMs: -Infinity, why: '', failed: e instanceof Error ? e.message : String(e) }; }
+  };
   const ctxOf = (cd: CoinData, needSigma: boolean) => coinCtx(cd, { venue: cd.venue, coin: cd.coin, t0Ms: cd.grid.span.t0Ms, tfs: {} } as CoinSkeleton, needSigma);
   for (const k of [...need.keys()].sort()) {
     const g = need.get(k)!;
     const [from, to] = window(g);
-    let got: Loaded;
-    try { got = await d.archive.load(g.venue, g.coin, from, to); } catch (e) { got = { cd: null, availEndMs: -Infinity, why: e instanceof Error ? e.message : String(e) }; }
+    const got = await loadOf(g.venue, g.coin, from, to);
+    if (got.failed !== undefined) {
+      for (const w of open) if (w.windows.some((win) => win.byCoin.has(k))) w.error ??= `${k}: archive load failed — ${got.failed}`;
+      continue;
+    }
     const end = got.cd === null ? -Infinity : got.availEndMs;
     avail.set(k, end);
     const ctx = got.cd === null ? null : ctxOf(got.cd, true);
     const src: PathSource | null = ctx === null ? null : { c: ctx, coinIdx: 0, endMs: end, pool: () => new Int32Array(0) };
     for (const w of open) for (const win of w.windows) for (const c of win.byCoin.get(k) ?? []) {
-      if (src === null || dayOf(c.ms) + DAY_MS + holdMsOf(w.cond) > end) { win.pending++; continue; }
+      const needEnd = dayOf(c.ms) + DAY_MS + holdMsOf(w.cond);
+      if (src === null || needEnd > end) {
+        if (d.nowMs - needEnd > UNPUBLISHED_AFTER_MS) win.drops.unpublished = (win.drops.unpublished ?? 0) + 1;
+        else win.pending++;
+        continue;
+      }
       const m = Math.floor((c.ms - src.c.cd.grid.span.t0Ms) / MIN_MS);
       const drop = dropOf(src, w.cond.bracket, m, tradedSide(w.cond));
       if (drop !== null) { win.drops[drop] = (win.drops[drop] ?? 0) + 1; continue; }
@@ -231,15 +265,14 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
   // 8. pass 2: powered windows only
   const powered = (k: string) => open.flatMap((w) => w.windows.filter((win) => win.status === 'POWERED' && win.matured.has(k)).map((win) => ({ w, win })));
   for (const k of [...need.keys()].sort()) {
-    const todo = powered(k);
+    const todo = powered(k).filter(({ w }) => w.error === null);
     if (todo.length === 0) continue;
     const g = need.get(k)!;
     const [from, to] = window(g);
-    let got: Loaded;
-    try { got = await d.archive.load(g.venue, g.coin, from, to); } catch (e) { got = { cd: null, availEndMs: -Infinity, why: e instanceof Error ? e.message : String(e) }; }
+    const got = await loadOf(g.venue, g.coin, from, to);
     const end = avail.get(k)!;
-    if (got.cd === null || got.availEndMs < end) {
-      for (const { w } of todo) w.error ??= `${k}: the archive holds less in pass 2 than in pass 1 (${got.why || 'shrank'})`;
+    if (got.failed !== undefined || got.cd === null || got.availEndMs < end) {
+      for (const { w } of todo) w.error ??= `${k}: ${got.failed !== undefined ? `archive load failed in pass 2 — ${got.failed}` : `the archive holds less in pass 2 than in pass 1 (${got.why || 'shrank'})`}`;
       continue;
     }
     const cd = got.cd, ctx = ctxOf(cd, true), t0 = cd.grid.span.t0Ms;
@@ -264,7 +297,7 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
     n: null, nEff: null, days: null, e: null, lbE: null, ubE: null, eRandom: null, deltaE: null, lbDeltaE: null, ubDeltaE: null,
     maxLosingStreak: null, maxDrawdownR: null, powerMultiple: win?.multiple ?? null, pending: win?.pending ?? 0, sealed,
     drops: JSON.stringify(Object.fromEntries(Object.entries(win?.drops ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)))),
-    costBasis: costBasisOf(d.R.slippagePct[cond.scope.venue] ?? NaN),
+    costBasis: `${costBasisOf(d.R.slippagePct[cond.scope.venue] ?? NaN)}${LIVE_RANDOM_BASIS(cond.scope.tf)}`,
   });
   for (const w of work) {
     const cond = w.cond;
@@ -273,8 +306,7 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
       plan.items.push({ score: base(cond, 'SEALED', `sealed (${w.seal}) until ${until}`, null, w.seal), trades: [] });
       continue;
     }
-    const newest = w.windows.find((x) => x.newest)!;
-    if (w.error !== null) { plan.items.push({ score: base(cond, 'INDETERMINATE', w.error, newest, null), trades: [] }); continue; }
+    if (w.error !== null) { counts.errored++; counts.errors.push(w.error); continue; }
     const slip = d.R.slippagePct[cond.scope.venue] as number;
     const coins = coinsOf.get(cond.scope.venue) ?? [];
     const trades: TradeRow[] = [];
@@ -307,8 +339,10 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
   }
   for (const it of plan.items) { counts[it.score.status]++; counts.pending += it.score.pending; counts.tradeRows += it.trades.length; }
   counts.scoreRows = plan.items.length;
-  const sealedAll = counts.scoreRows > 0 && counts.SEALED === counts.scoreRows;
-  if (!sealedAll) {
+  const sealedAll = counts.scoreRows > 0 && counts.SEALED === counts.scoreRows && counts.errored === 0;
+  // Nothing is written when every open condition failed: the SEALED rows alone would record a run that read nothing.
+  const scoredOpen = plan.items.some((it) => it.score.status !== 'SEALED');
+  if (!sealedAll && (counts.errored === 0 || scoredOpen)) {
     plan.conditions = parentsFirst(d.conditions);
     if (d.write !== null) {
       try { counts.written = await d.write(plan); } catch (e) { return refuse(`the write failed: ${e instanceof Error ? e.message : String(e)}`); }
@@ -318,12 +352,14 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
   return done(`${tok.line} run=${runId}`, tok.code);
 }
 
-/** CONDITION_SCORER_VERDICT: WROTE (exit 0) only with at least one score row written; SEALED when every condition is
- *  sealed; otherwise INDETERMINATE (exit 3) — a dry run included, which never claims WROTE. */
+/** CONDITION_SCORER_VERDICT: WROTE (exit 0) only with at least one score row written and no condition left unscored
+ *  by a failure; SEALED when every condition is sealed; otherwise INDETERMINATE (exit 3) — a dry run included, which
+ *  never claims WROTE, and a run with a failed archive load, whatever else it wrote. */
 export function liveTokenOf(c: LiveCounts, dryRun: boolean): { line: string; code: number } {
   const noSource = Object.entries(c.noSource).sort(([a], [b]) => (a < b ? -1 : 1)).map(([v, n]) => `${v}:${n}`).join(',') || 'none';
   const tail = `READ=${c.READ} UNDERPOWERED=${c.UNDERPOWERED} SEALED=${c.SEALED} INDETERMINATE=${c.INDETERMINATE} pending=${c.pending} score_rows=${c.scoreRows} trade_rows=${c.tradeRows}`
     + ` written=${c.written === null ? 'none' : `conditions:${c.written.conditions},trades:${c.written.trades},scores:${c.written.scores}`} no_source=${noSource}`;
+  if ((c.errored ?? 0) > 0) return { line: `CONDITION_SCORER_VERDICT=INDETERMINATE — ${c.errored} condition(s) not scored: ${c.errors[0]}; nothing stored for them (a rerun today scores them); ${tail}`, code: 3 };
   if (c.scoreRows === 0) return { line: `CONDITION_SCORER_VERDICT=INDETERMINATE — no condition to score; ${tail}`, code: 3 };
   if (c.SEALED === c.scoreRows) return { line: `CONDITION_SCORER_VERDICT=SEALED — every condition sealed, nothing read or written; ${tail}`, code: 3 };
   if (dryRun) return { line: `CONDITION_SCORER_VERDICT=INDETERMINATE — dry run: nothing written; ${tail}`, code: 3 };
@@ -338,13 +374,14 @@ export async function liveSelfTest(seams: { tokenOf?: typeof liveTokenOf; sealOf
   const tokenOf = seams.tokenOf ?? liveTokenOf;
   const lines: string[] = [];
   const check = (name: string, ok: boolean): void => { lines.push(`${ok ? 'ok' : 'FAIL'} ${name}`); };
-  const c = (o: Partial<LiveCounts>): LiveCounts => ({ READ: 0, UNDERPOWERED: 0, SEALED: 0, INDETERMINATE: 0, pending: 0, scoreRows: 0, tradeRows: 0, written: null, noSource: {}, ...o });
+  const c = (o: Partial<LiveCounts>): LiveCounts => ({ READ: 0, UNDERPOWERED: 0, SEALED: 0, INDETERMINATE: 0, pending: 0, scoreRows: 0, tradeRows: 0, written: null, noSource: {}, errored: 0, errors: [], ...o });
   const t = (o: Partial<LiveCounts>, dry = false) => tokenOf(c(o), dry);
   check('WROTE, exit 0, with a score row written', /^CONDITION_SCORER_VERDICT=WROTE — /.test(t({ READ: 1, scoreRows: 1, written: { conditions: 1, trades: 2, scores: 1 } }).line) && t({ READ: 1, scoreRows: 1, written: { conditions: 1, trades: 2, scores: 1 } }).code === 0);
   check('SEALED, exit 3, when every condition is sealed', /^CONDITION_SCORER_VERDICT=SEALED — /.test(t({ SEALED: 2, scoreRows: 2 }).line) && t({ SEALED: 2, scoreRows: 2 }).code === 3);
   check('INDETERMINATE, exit 3, when 0 score rows were written', t({ READ: 1, scoreRows: 1, written: { conditions: 0, trades: 0, scores: 0 } }).code === 3);
   check('INDETERMINATE, exit 3, on a dry run', /dry run/.test(t({ READ: 1, scoreRows: 1 }, true).line) && t({ READ: 1, scoreRows: 1 }, true).code === 3);
   check('INDETERMINATE, exit 3, with no condition', t({}).code === 3);
+  check('INDETERMINATE, exit 3, when a condition went unscored on a failed load, whatever was written', t({ READ: 1, scoreRows: 1, written: { conditions: 1, trades: 2, scores: 1 }, errored: 1, errors: ['x'] }).code === 3);
   const touched: string[] = [];
   const cond = incumbentOf('BINANCE', '1h', 'long', 'S2@4h');
   const r = await liveRun({

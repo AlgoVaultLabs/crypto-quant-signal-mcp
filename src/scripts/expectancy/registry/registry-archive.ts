@@ -3,11 +3,15 @@
 // The bench's own sources, imported, never copied:
 //   BINANCE  data.binance.vision through bench-fetch.ts `fetchOne` (CHECKSUM-verified, cached by path): 1 m klines from
 //            the DAILY archives, settled funding from the MONTHLY ones (the venue publishes no daily funding archive).
-//            Coverage is contiguous from the window's first day: the first day (or month) the venue has not published
-//            ends it, so a call whose day plus hold reaches past it stays PENDING — never a funding_gap drop.
+//            Every day (and month) of the window is asked for. One the venue has not published (404) BEFORE a later
+//            published one is missing minutes, and the calls it touches are dropped by name downstream (no_sigma,
+//            no_entry_price, path_gap, funding_gap); coverage ends only at the trailing unpublished run, so a call whose
+//            day plus hold reaches past it stays PENDING (registry-live.ts bounds how long).
 //   BYBIT    bench-bybit.ts `fetchBybitMonth` (the venue's public REST, paged backward): a complete UTC month is cached
 //            under bench-bybit.ts `bybitPath`; the current month is fetched each run and never cached. Coverage ends at
 //            the last 1 m bar, or one funding interval (bench-sim.ts FUNDING_MAX_GAP_MS) after the last settlement.
+// A file that could not be READ — fetchOne's 'failed' (a network error, a checksum mismatch, any status but 404) or a
+// Bybit throw — is never an absence: the load returns `failed`, and the live run scores none of that coin's conditions.
 // Grids are regime-diag/archive.ts's (`emptyGrid`, `putCsv`, `putRow`, `finishGrid`, `unzipSingle`), as the bench reads.
 // Everything is cached under the caller's directory (the container's writable cache), never the repository.
 import fs from 'node:fs';
@@ -35,13 +39,16 @@ export function liveArchiveSource(root: string, nowMs: number, io: ArchiveIo = {
   const absentLog = fs.createWriteStream(path.join(root, 'live-absent.log'), { flags: 'a' });
   const absent = new Set<string>();
 
+  const failed = (why: string): Loaded => ({ cd: null, availEndMs: -Infinity, why: '', failed: why });
+
   async function binance(coin: string, fromMs: number, wantEndMs: number): Promise<Loaded> {
     const sym = symbolOf(coin), t0 = Math.floor(fromMs / DAY_MS) * DAY_MS;
     const days: string[] = [];
     let klinesEnd = t0;
     for (let d = t0; d < wantEndMs; d += DAY_MS) {
       const got = await io.fetchOne(root, 'klines-1m-daily', sym, ymdOf(d), absent, absentLog);
-      if (got === 'absent' || got === 'failed') break;
+      if (got === 'failed') return failed(`${sym}: klines-1m-daily ${ymdOf(d)} could not be read (bench-fetch.ts fetchOne: failed)`);
+      if (got === 'absent') continue;
       days.push(ymdOf(d));
       klinesEnd = d + DAY_MS;
     }
@@ -49,12 +56,13 @@ export function liveArchiveSource(root: string, nowMs: number, io: ArchiveIo = {
     let fundingEnd = monthStart(t0 - DAY_MS);
     for (let mm = fundingEnd; mm < Math.min(klinesEnd, wantEndMs); mm = nextMonth(mm)) {
       const got = await io.fetchOne(root, 'funding', sym, ymdOf(mm).slice(0, 7), absent, absentLog);
-      if (got === 'absent' || got === 'failed') break;
+      if (got === 'failed') return failed(`${sym}: funding ${ymdOf(mm).slice(0, 7)} could not be read (bench-fetch.ts fetchOne: failed)`);
+      if (got === 'absent') continue;
       months.push(ymdOf(mm).slice(0, 7));
       fundingEnd = nextMonth(mm);
     }
     const end = Math.min(klinesEnd, fundingEnd, wantEndMs);
-    if (end <= t0) return { cd: null, availEndMs: -Infinity, why: `${sym}: no daily 1 m archive and funding month from ${ymdOf(t0)}` };
+    if (days.length === 0 || months.length === 0 || end <= t0) return { cd: null, availEndMs: -Infinity, why: `${sym}: no daily 1 m archive and funding month from ${ymdOf(t0)}` };
     const grid = emptyGrid({ t0Ms: t0, n: Math.floor((end - t0) / MIN_MS) });
     for (const p of days) { if (Date.parse(`${p}T00:00:00Z`) >= end) break; grid.counts.months++; putCsv(grid, unzipSingle(fs.readFileSync(localPath(root, 'klines-1m-daily', sym, p))).toString('latin1')); }
     finishGrid(grid);
@@ -101,8 +109,12 @@ export function liveArchiveSource(root: string, nowMs: number, io: ArchiveIo = {
 
   return {
     async load(venue, coin, fromMs, wantEndMs) {
-      if (venue === 'BINANCE') return binance(coin, fromMs, wantEndMs);
-      if (venue === 'BYBIT') return bybit(coin, fromMs, wantEndMs);
+      try {
+        if (venue === 'BINANCE') return await binance(coin, fromMs, wantEndMs);
+        if (venue === 'BYBIT') return await bybit(coin, fromMs, wantEndMs);
+      } catch (e) {
+        return failed(`${venue} ${coin}: ${e instanceof Error ? e.message : String(e)}`);
+      }
       return { cd: null, availEndMs: -Infinity, why: `no archive source for ${venue}` };
     },
     close: () => new Promise<void>((resolve, reject) => { absentLog.once('error', reject); absentLog.end(() => resolve()); }),

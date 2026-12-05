@@ -8,10 +8,11 @@
 //   design item 6  the tokens and their two-way self-tests
 // Each numbered mutant of the spec's CH1 list turns at least one test here red (the evidence file records the run).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createServer, type AddressInfo } from 'node:net';
 import { PGlite } from '@electric-sql/pglite';
 import { BRACKET_MENU, bracketById } from '../../src/scripts/expectancy/brackets.js';
 import { netE, versusBaseline, type Trade } from '../../src/scripts/expectancy/expectancy.js';
@@ -36,6 +37,7 @@ import { liveArchiveSource, type ArchiveIo } from '../../src/scripts/expectancy/
 import { localPath } from '../../src/scripts/expectancy/bench/bench-archive.js';
 import { bybitPath } from '../../src/scripts/expectancy/bench/bench-bybit.js';
 import { FUNDING_MAX_GAP_MS } from '../../src/scripts/expectancy/bench/bench-sim.js';
+import { HOLDS_H } from '../../src/scripts/regime-diag/diag-spec.js';
 import { syntheticCoin } from '../fixtures/expectancy-ceiling/synthetic-coin.js';
 import { DAY, HOUR, MIN, gridInstants, lineCoin, rowsAt } from '../fixtures/condition-registry/fixtures.js';
 
@@ -456,6 +458,19 @@ describe('design item 4: the bench replay — only cells T4 read, byte-equal on 
   });
 });
 
+/** A one-member stored zip, as unzipSingle reads it. */
+const zipOf = (name: string, data: Buffer): Buffer => {
+  const n = Buffer.from(name);
+  const lh = Buffer.alloc(30);
+  lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(data.length, 22); lh.writeUInt16LE(n.length, 26);
+  const cd = Buffer.alloc(46);
+  cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt32LE(data.length, 20); cd.writeUInt32LE(data.length, 24); cd.writeUInt16LE(n.length, 28);
+  const eo = Buffer.alloc(22);
+  eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(1, 8); eo.writeUInt16LE(1, 10); eo.writeUInt32LE(46 + n.length, 12); eo.writeUInt32LE(30 + n.length + data.length, 16);
+  return Buffer.concat([lh, n, data, cd, n, eo]);
+};
+const minutes = (fromMs: number, toMs: number): number[] => { const o: number[] = []; for (let t = fromMs; t < toMs; t += MIN) o.push(t); return o; };
+
 // ══ design item 5: the live nightly ══════════════════════════════════════════════════════════════════════════════
 const LIVE_D0 = Date.UTC(2026, 11, 6), LIVE_DAYS = 26;
 const FX_R: Registered = {
@@ -524,14 +539,16 @@ describe('design item 5: the seals, refused in code (mutants 9, 10)', () => {
     expect(sealOf(reg, { ...old, nowMs: LIVE_SEAL_UNTIL_MS, lastRowMs: REGIME_ROWS_FROM_MS, lastOutcomeMs: REGIME_ROWS_FROM_MS })).toBe('regime');
   });
 
-  it('before 2027-01-24T10:00Z the live run is SEALED: exit 3, no archive read, no row written', async () => {
-    const d = liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS - MIN });
+  it('before 2027-01-24T10:00Z the live run is SEALED: exit 3, no archive read, no row written — a condition with no call too (the clock seals, not the rows)', async () => {
+    const NOCALLS = incumbentOf('BYBIT', '5m', 'long', 'S2@0.5h');
+    const d = liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS - MIN, conditions: [POWERED, THIN, REGIME, NOCALLS] });
     const r = await liveRun(d);
     expect(r.code).toBe(3);
     expect(r.line).toMatch(/^CONDITION_SCORER_VERDICT=SEALED — /);
     expect((d.archive as ReturnType<typeof fakeArchive>).calls).toEqual([]);
     expect(d.written).toEqual([]);
-    expect(r.counts.SEALED).toBe(3);
+    expect(r.counts.SEALED).toBe(4);
+    expect(itemOf(r.plan, NOCALLS).score.status).toBe('SEALED');
   });
 
   it('from 2027-01-24T10:00Z it reads; a regime-filter condition stays SEALED until 2027-06-16, then reads', async () => {
@@ -609,8 +626,102 @@ describe('design item 5: the power gate, pending, the era window (mutants 11, 12
     const dropped = Object.values(JSON.parse(p.score.drops) as Record<string, number>).reduce((a, x) => a + x, 0);
     expect(cellNewest + dropped + p.score.pending).toBe(newest);
     expect(p.score.n!).toBeLessThanOrEqual(cellNewest);
-    expect(p.trades.filter((t) => t.arm === 0).every((t) => t.era !== 'e1:cfgA' || true)).toBe(true);
+    // e1 (4 days) and e2 (2 days) are under the day floor, so UNDERPOWERED and never simulated: every stored trade is
+    // e3's, and the score's n is exactly e3's scored cell trades — nothing of another era feeds it.
+    expect(p.trades.every((t) => t.era === 'e3:cfgA')).toBe(true);
+    expect(p.score.n).toBe(p.trades.filter((t) => t.arm === 0 && t.netR !== null).length);
     expect(p.score.days!).toBeLessThanOrEqual(24);
+  }, 120_000);
+
+  it('every live score row names its random arm: every decision minute of the call\'s UTC day (CORRECTION 3)', () => {
+    for (const it0 of r.plan.items) expect([it0.score.conditionId, it0.score.costBasis]).toEqual([it0.score.conditionId, expect.stringMatching(/random arm: every .* decision minute of the call's UTC day/)]);
+  });
+
+  it('the archive window reaches the longest hold of the menu, derived from HOLDS_H, never copied', () => {
+    const src = readFileSync(join(REG_DIR, 'registry-live.ts'), 'utf8');
+    expect(src).toMatch(/const MAX_HOLD_MS = Math\.max\(\.\.\.HOLDS_H\) \* 3_600_000;/);
+  });
+
+  it('a call whose needed days stay unpublished is pending within the publication bound, then dropped by name — never pending forever', async () => {
+    const stop = LIVE_D0 + 10 * DAY;
+    const base = fakeArchive();
+    const archive: ArchiveSource = { load: async (v, c, f, t) => { const l = await base.load(v, c, f, t); return { ...l, availEndMs: Math.min(l.availEndMs, stop) }; } };
+    const soon = itemOf((await liveRun(liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS + DAY, archive }))).plan, POWERED);
+    expect(soon.score.pending).toBeGreaterThan(0);
+    expect((JSON.parse(soon.score.drops) as Record<string, number>).unpublished ?? 0).toBe(0);
+    const late = itemOf((await liveRun(liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS + 60 * DAY, archive }))).plan, POWERED);
+    expect(late.score.pending).toBe(0);
+    expect((JSON.parse(late.score.drops) as Record<string, number>).unpublished).toBe(soon.score.pending);
+  }, 120_000);
+
+  it('every archive load fails: INDETERMINATE, exit 3, nothing written, the failure named — a throw likewise', async () => {
+    const failed = liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS + DAY, archive: { load: async () => ({ cd: null, availEndMs: -Infinity, why: '', failed: 'connect ECONNREFUSED data.binance.vision' }) } });
+    const a = await liveRun(failed);
+    expect([a.code, failed.written]).toEqual([3, []]);
+    expect(a.line).toMatch(/^CONDITION_SCORER_VERDICT=INDETERMINATE — .*ECONNREFUSED/);
+    const threw = liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS + DAY, archive: { load: async () => { throw new Error('getaddrinfo ENOTFOUND api.bybit.com'); } } });
+    const b = await liveRun(threw);
+    expect([b.code, threw.written]).toEqual([3, []]);
+    expect(b.line).toMatch(/^CONDITION_SCORER_VERDICT=INDETERMINATE — .*ENOTFOUND/);
+    expect(b.plan.items.filter((x) => x.score.status === 'UNDERPOWERED')).toEqual([]);
+  }, 120_000);
+
+  it('one coin fails to load: its conditions get no row this run (a rerun today scores them), the rest are written, INDETERMINATE names it', async () => {
+    const base = fakeArchive();
+    const d = liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS + DAY, archive: { load: (v, c, f, t) => (c === 'BBB' ? Promise.resolve({ cd: null, availEndMs: -Infinity, why: '', failed: 'HTTP 503' }) : base.load(v, c, f, t)) } });
+    const res = await liveRun(d);
+    expect(res.code).toBe(3);
+    expect(res.line).toMatch(/^CONDITION_SCORER_VERDICT=INDETERMINATE — 1 condition\(s\) not scored: .*BINANCE\|BBB.*HTTP 503/);
+    expect(res.plan.items.find((x) => x.score.conditionId === THIN.id)).toBeUndefined();
+    expect(itemOf(res.plan, POWERED).score.status).toBe('READ');
+    expect(d.written).toHaveLength(1);
+    expect(d.written[0].items.map((x) => x.score.conditionId).sort()).toEqual([POWERED.id, REGIME.id].sort());
+  }, 120_000);
+
+  it('end to end through the archive source: unpublished first days and one unpublished mid-window day are dropped by name; later calls are scored', async () => {
+    // The reviewer's fixture: the window's first days and one mid-window day 404; every later day is published.
+    const nowMs = LIVE_SEAL_UNTIL_MS + DAY, root = tmp('reg-e2e-');
+    const coin = syntheticCoin({ coin: 'AAA', seed: LIVE_SEEDS.AAA, fromMs: LIVE_D0 - 10 * DAY, toMs: LIVE_D0 + 40 * DAY, venue: 'BINANCE' });
+    const holes = new Set(['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-15']);
+    const t0 = coin.grid.span.t0Ms;
+    const fetchOne = (async (r: string, kind: string, sym: string, period: string) => {
+      const f = localPath(r, kind as never, sym, period);
+      if (kind === 'klines-1m-daily') {
+        const d0 = Date.parse(`${period}T00:00:00Z`);
+        if (holes.has(period) || d0 >= LIVE_D0 + 40 * DAY) return 'absent';
+        const rows: string[] = [];
+        for (let t = d0; t < d0 + DAY; t += MIN) { const i = (t - t0) / MIN; rows.push(`${t},${coin.grid.O[i]},${coin.grid.H[i]},${coin.grid.L[i]},${coin.grid.C[i]},${coin.grid.V[i]}`); }
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, zipOf('k.csv', Buffer.from(`open_time,open,high,low,close,volume\n${rows.join('\n')}\n`)));
+        return 'fetched';
+      }
+      if (kind === 'funding') {
+        const m0 = Date.parse(`${period}-01T00:00:00Z`), m1 = Date.UTC(new Date(m0).getUTCFullYear(), new Date(m0).getUTCMonth() + 1, 1);
+        const rows: string[] = [];
+        for (let k = 0; k < coin.funding.ms.length; k++) if (coin.funding.ms[k] >= m0 && coin.funding.ms[k] < m1) rows.push(`${coin.funding.ms[k]},8,${coin.funding.rate[k]}`);
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, zipOf('f.csv', Buffer.from(`calc_time,funding_interval_hours,last_funding_rate\n${rows.join('\n')}\n`)));
+        return 'fetched';
+      }
+      return 'absent';
+    }) as ArchiveIo['fetchOne'];
+    const archive = liveArchiveSource(root, nowMs, { fetchOne, fetchBybitMonth: async () => { throw new Error('no Bybit in this fixture'); } });
+    const rows = liveRows().filter((x) => x.coin === 'AAA' && x.exchange === 'BINANCE');
+    try {
+      const res = await liveRun(liveDeps({ nowMs, rows, conditions: [POWERED], archive }));
+      const p = itemOf(res.plan, POWERED);
+      const drops = JSON.parse(p.score.drops) as Record<string, number>;
+      const dropped = Object.values(drops).reduce((a, x) => a + x, 0);
+      expect(p.score.pending).toBe(0);
+      expect(dropped).toBeGreaterThan(0);
+      expect(p.score.status).toBe('READ');
+      const traded = new Set(p.trades.filter((t) => t.arm === 0).map((t) => Number(t.callKey)));
+      const calls = rows.filter((x) => x.signal === 'BUY' && x.timeframe === '5m');
+      const hole = (x: LiveRow) => holes.has(new Date(x.createdAt * 1000).toISOString().slice(0, 10));
+      expect(calls.filter(hole).filter((x) => traded.has(x.id))).toEqual([]);
+      expect(traded.size + dropped).toBe(calls.length);
+      expect(calls.filter((x) => !hole(x) && x.createdAt * 1000 >= LIVE_D0 + 16 * DAY).every((x) => traded.has(x.id))).toBe(true);
+    } finally { await archive.close(); }
   }, 120_000);
 
   it('the live run refuses with INDETERMINATE (exit 3, nothing written) without the registered ρ̂ once a gate needs it', async () => {
@@ -754,6 +865,19 @@ describe('migration 060: three insert-only tables (mutant 14)', () => {
 });
 
 // ══ design item 6: the tokens and their self-tests ═══════════════════════════════════════════════════════════════
+const verdictLines = (out: string): string[] => out.split('\n').filter((l) => l.startsWith('CONDITION_SCORER_VERDICT='));
+/** The scorer CLI under tsx, asynchronously (a listener in this process must be able to accept), killed after 90 s. */
+function spawnOut(args: string[], env: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((res) => {
+    const p = spawn(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(REG_DIR, 'condition-scorer.ts'), ...args], { cwd: ROOT, env: { ...process.env, ...env } });
+    let so = '', se = '';
+    p.stdout.on('data', (b: Buffer) => { so += b.toString(); });
+    p.stderr.on('data', (b: Buffer) => { se += b.toString(); });
+    const kill = setTimeout(() => p.kill('SIGKILL'), 90_000);
+    p.on('close', (code) => { clearTimeout(kill); res({ code, stdout: so, stderr: se }); });
+  });
+}
+
 describe('design item 6: CONDITION_REGISTRY_VERDICT and CONDITION_SCORER_VERDICT, each with a two-way self-test', () => {
   it('bench: READ (exit 0) only with a condition read; anything else INDETERMINATE (exit 3)', () => {
     expect(benchTokenOf([{ status: 'READ' }, { status: 'INDETERMINATE' }], 'X')).toMatchObject({ code: 0 });
@@ -770,6 +894,11 @@ describe('design item 6: CONDITION_REGISTRY_VERDICT and CONDITION_SCORER_VERDICT
     expect(liveTokenOf(c({ READ: 1, scoreRows: 1, written: { conditions: 0, trades: 0, scores: 0 } }), false)).toMatchObject({ code: 3 });
     expect(liveTokenOf(c({ READ: 1, scoreRows: 1 }), true).line).toMatch(/^CONDITION_SCORER_VERDICT=INDETERMINATE — dry run/);
     expect(liveTokenOf(c({}), false)).toMatchObject({ code: 3 });
+    // A condition not scored this run (a failed archive load) is never WROTE, even beside rows that were written.
+    const partial = liveTokenOf(c({ READ: 1, scoreRows: 1, written: { conditions: 2, trades: 3, scores: 1 }, errored: 1, errors: ['BINANCE|BBB: HTTP 503'] }), false);
+    expect(partial).toMatchObject({ code: 3 });
+    expect(partial.line).toMatch(/^CONDITION_SCORER_VERDICT=INDETERMINATE — 1 condition\(s\) not scored: BINANCE\|BBB: HTTP 503/);
+    expect(liveTokenOf(c({ SEALED: 1, scoreRows: 1, errored: 2, errors: ['x', 'y'] }), false).line).toMatch(/^CONDITION_SCORER_VERDICT=INDETERMINATE — 2 condition/);
   });
 
   it('both self-tests pass, and each FAILS when its token logic is broken on purpose', async () => {
@@ -798,13 +927,61 @@ describe('design item 6: CONDITION_REGISTRY_VERDICT and CONDITION_SCORER_VERDICT
     expect(live.status).toBe(0);
   });
 
-  it('the host wrapper: docker exec into the app container, the compiled scorer, INDETERMINATE exit 3 when the container is down', { timeout: 30_000 }, () => {
-    const sh = readFileSync(join(ROOT, 'ops', 'cron', 'condition-scorer.sh'), 'utf8');
+  it('--calls-file never opens the database: with DATABASE_URL pointing at a listener, no connection is made and the token comes from the file', { timeout: 120_000 }, async () => {
+    const conns: string[] = [];
+    const srv = createServer((sock) => { conns.push('connected'); sock.destroy(); });
+    await new Promise<void>((res) => srv.listen(0, '127.0.0.1', () => res()));
+    const port = (srv.address() as AddressInfo).port;
+    const dir = tmp('reg-cli-db-'), f = join(dir, 'calls.json');
+    // created_at in ms, not seconds: the run refuses on the file's own row, so the token can only come from the file.
+    writeFileSync(f, JSON.stringify([{ id: 7, createdAt: Date.UTC(2026, 11, 6, 1), coin: 'AAA', signal: 'BUY', confidence: 60, timeframe: '5m', exchange: 'BINANCE', regime: null, ruleConfigId: 'cfgA', verdictRuleVersion: 2 }]));
+    try {
+      const out = await spawnOut(['--calls-file', f, '--dry-run', '--cache', join(dir, 'cache')], { DATABASE_URL: `postgres://u:p@127.0.0.1:${port}/x` });
+      expect(conns).toEqual([]);
+      expect(verdictLines(out.stdout)).toEqual([expect.stringMatching(/^CONDITION_SCORER_VERDICT=INDETERMINATE — signals\.created_at \d+ on row 7 is not epoch seconds$/)]);
+      expect(out.code).toBe(3);
+    } finally { srv.close(); }
+  });
+
+  it('a thrown error (an unparsable calls file) is one INDETERMINATE line, exit 3 — never a FATAL with no token', { timeout: 120_000 }, async () => {
+    const dir = tmp('reg-cli-bad-'), f = join(dir, 'calls.json');
+    writeFileSync(f, '[{"id": 1,');
+    const out = await spawnOut(['--calls-file', f, '--dry-run', '--cache', join(dir, 'cache')], { DATABASE_URL: '' });
+    expect(verdictLines(out.stdout)).toEqual([expect.stringMatching(/^CONDITION_SCORER_VERDICT=INDETERMINATE — .*JSON/)]);
+    expect(out.code).toBe(3);
+  });
+
+  it('the host wrapper: docker exec into the app container with a capped heap; exactly one verdict line, else INDETERMINATE exit 3', { timeout: 30_000 }, () => {
+    const wrapper = join(ROOT, 'ops', 'cron', 'condition-scorer.sh');
+    const sh = readFileSync(wrapper, 'utf8');
     expect(sh).toMatch(/^set -uo pipefail$/m);
-    expect(sh).toMatch(/exec docker exec "\$CTR" node dist\/scripts\/expectancy\/registry\/condition-scorer\.js "\$@"/);
-    expect(sh).toMatch(/CONDITION_SCORER_VERDICT=INDETERMINATE/);
+    expect(sh).toMatch(/^SCORER_HEAP_MB=\d+$/m);
+    expect(spawnSync('bash', ['-n', wrapper]).status).toBe(0);
     expect(existsSync(join(REG_DIR, 'condition-scorer.ts'))).toBe(true);
-    expect(spawnSync('bash', ['-n', join(ROOT, 'ops', 'cron', 'condition-scorer.sh')]).status).toBe(0);
+    const bin = tmp('reg-docker-'), argsFile = join(bin, 'args');
+    writeFileSync(join(bin, 'docker'), [
+      '#!/bin/sh',
+      'if [ "$1" = inspect ]; then echo "$FAKE_RUNNING"; exit 0; fi',
+      'shift; printf \'%s\\n\' "$*" >> "$FAKE_ARGS"',
+      'case "$FAKE_MODE" in',
+      '  one) echo progress; echo "CONDITION_SCORER_VERDICT=WROTE — x"; exit 0;;',
+      '  sealed) echo "CONDITION_SCORER_VERDICT=SEALED — s"; exit 3;;',
+      '  none) echo "[script-lifecycle] FATAL boom" >&2; exit 1;;',
+      '  two) echo "CONDITION_SCORER_VERDICT=SEALED — a"; echo "CONDITION_SCORER_VERDICT=WROTE — b"; exit 0;;',
+      'esac',
+    ].join('\n') + '\n', { mode: 0o755 });
+    const run = (mode: string, running = 'true') => spawnSync('bash', [wrapper, '--cache', '/c'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_MODE: mode, FAKE_RUNNING: running, FAKE_ARGS: argsFile } });
+    const one = run('one');
+    expect([one.status, verdictLines(one.stdout)]).toEqual([0, ['CONDITION_SCORER_VERDICT=WROTE — x']]);
+    const sealed = run('sealed');
+    expect([sealed.status, verdictLines(sealed.stdout)]).toEqual([3, ['CONDITION_SCORER_VERDICT=SEALED — s']]);
+    const none = run('none');
+    expect([none.status, verdictLines(none.stdout)]).toEqual([3, [expect.stringMatching(/^CONDITION_SCORER_VERDICT=INDETERMINATE — the scorer exited 1 with 0 verdict line\(s\)/)]]);
+    const two = run('two');
+    expect([two.status, verdictLines(two.stdout)]).toEqual([3, [expect.stringMatching(/^CONDITION_SCORER_VERDICT=INDETERMINATE — the scorer exited 0 with 2 verdict line\(s\)/)]]);
+    const down = run('one', 'false');
+    expect([down.status, verdictLines(down.stdout)]).toEqual([3, [expect.stringMatching(/^CONDITION_SCORER_VERDICT=INDETERMINATE — container .* not running/)]]);
+    expect(readFileSync(argsFile, 'utf8').split('\n')[0]).toMatch(/^crypto-quant-signal-mcp-mcp-server-1 node --max-old-space-size=\d+ dist\/scripts\/expectancy\/registry\/condition-scorer\.js --cache \/c$/);
   });
 });
 
@@ -862,21 +1039,9 @@ describe('the CH3 readout: every value T4 recorded is compared, and the parity c
 });
 
 describe('the live read\'s archives: coverage ends where the venue stops publishing; only a finished month is cached', () => {
-  /** A one-member stored zip, as unzipSingle reads it. */
-  const zipOf = (name: string, data: Buffer): Buffer => {
-    const n = Buffer.from(name);
-    const lh = Buffer.alloc(30);
-    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(data.length, 22); lh.writeUInt16LE(n.length, 26);
-    const cd = Buffer.alloc(46);
-    cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt32LE(data.length, 20); cd.writeUInt32LE(data.length, 24); cd.writeUInt16LE(n.length, 28);
-    const eo = Buffer.alloc(22);
-    eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(1, 8); eo.writeUInt16LE(1, 10); eo.writeUInt32LE(46 + n.length, 12); eo.writeUInt32LE(30 + n.length + data.length, 16);
-    return Buffer.concat([lh, n, data, cd, n, eo]);
-  };
-  const minutes = (fromMs: number, toMs: number): number[] => { const o: number[] = []; for (let t = fromMs; t < toMs; t += MIN) o.push(t); return o; };
   const noBybit: ArchiveIo['fetchBybitMonth'] = async () => { throw new Error('no Bybit fetch in a Binance test'); };
 
-  it('BINANCE: daily 1 m klines until the first unpublished day, monthly funding; the earlier of the two ends coverage', async () => {
+  it('BINANCE: daily 1 m klines to the last published day, monthly funding; the earlier of the two ends coverage', async () => {
     const DEC30 = Date.UTC(2026, 11, 30), JAN1 = Date.UTC(2027, 0, 1), JAN3 = Date.UTC(2027, 0, 3), JAN5 = Date.UTC(2027, 0, 5);
     const run = async (fundingMonths: string[]) => {
       const root = tmp('reg-arch-bn-');
@@ -907,7 +1072,7 @@ describe('the live read\'s archives: coverage ends where the venue stops publish
     expect(a.l.cd!.endMs).toBe(JAN1);
     expect(a.l.cd!.grid.span).toEqual({ t0Ms: DEC30, n: (JAN1 - DEC30) / MIN });
     expect(a.l.cd!.grid.last).toBe((JAN1 - DEC30) / MIN - 1);
-    expect(a.asked.filter((x) => x.startsWith('klines'))).toEqual(['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'].map((d) => `klines-1m-daily:${d}`));
+    expect(a.asked.filter((x) => x.startsWith('klines'))).toEqual(['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04'].map((d) => `klines-1m-daily:${d}`));
     // Both months published: the first unpublished daily file ends it.
     const b = await run(['2026-12', '2027-01']);
     expect(b.l.availEndMs).toBe(JAN3);
@@ -920,6 +1085,55 @@ describe('the live read\'s archives: coverage ends where the venue stops publish
     // A venue with no archive source is named, never fetched.
     const okx = liveArchiveSource(tmp('reg-arch-x-'), JAN5, { fetchOne: (async () => { throw new Error('fetched'); }) as ArchiveIo['fetchOne'], fetchBybitMonth: noBybit });
     try { expect((await okx.load('OKX', 'BTC', DEC30, JAN5)).why).toMatch(/no archive source for OKX/); } finally { await okx.close(); }
+  });
+
+  it('BINANCE: an unpublished day before a later published one is missing minutes; coverage ends only at the trailing unpublished run', async () => {
+    const DEC3 = Date.UTC(2026, 11, 3), DEC10 = Date.UTC(2026, 11, 10), DEC12 = Date.UTC(2026, 11, 12), DEC21 = Date.UTC(2026, 11, 21), DEC25 = Date.UTC(2026, 11, 25);
+    const published = (p: string): boolean => p >= '2026-12-10' && p <= '2026-12-20' && p !== '2026-12-12';
+    const root = tmp('reg-arch-gap-');
+    const fetchOne = (async (r: string, kind: string, sym: string, period: string) => {
+      const f = localPath(r, kind as never, sym, period);
+      if (kind === 'klines-1m-daily' && published(period)) {
+        const t0 = Date.parse(`${period}T00:00:00Z`);
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, zipOf('k.csv', Buffer.from(`open_time,open,high,low,close,volume\n${minutes(t0, t0 + DAY).map((t) => `${t},1,1,1,1,1`).join('\n')}\n`)));
+        return 'fetched';
+      }
+      if (kind === 'funding' && period === '2026-12') {
+        mkdirSync(dirname(f), { recursive: true });
+        writeFileSync(f, zipOf('f.csv', Buffer.from(`calc_time,funding_interval_hours,last_funding_rate\n${Date.UTC(2026, 11, 1)},8,0.0001\n`)));
+        return 'fetched';
+      }
+      return 'absent';
+    }) as ArchiveIo['fetchOne'];
+    const src = liveArchiveSource(root, DEC25, { fetchOne, fetchBybitMonth: noBybit });
+    try {
+      const l = await src.load('BINANCE', 'NEWCOIN', DEC3 + 5 * HOUR, DEC25);
+      expect(l.failed).toBeUndefined();
+      expect(l.availEndMs).toBe(DEC21);
+      const g = l.cd!.grid, at = (t: number): number => (t - DEC3) / MIN;
+      expect(g.span.t0Ms).toBe(DEC3);
+      expect(g.first).toBe(at(DEC10));
+      expect([g.has[at(DEC12) - 1], g.has[at(DEC12)], g.has[at(DEC12 + DAY - MIN)], g.has[at(DEC12 + DAY)]]).toEqual([1, 0, 0, 1]);
+      expect(g.last).toBe(at(DEC21) - 1);
+    } finally { await src.close(); }
+  });
+
+  it('a fetch failure is not an absence: a BINANCE "failed" file or a BYBIT throw is reported as failed, never as shorter coverage', async () => {
+    const JAN5 = Date.UTC(2027, 0, 5);
+    const fetchOne = (async (_r: string, kind: string, _s: string, period: string) => (kind === 'klines-1m-daily' && period === '2026-12-31' ? 'failed' : 'absent')) as ArchiveIo['fetchOne'];
+    const a = liveArchiveSource(tmp('reg-arch-f1-'), JAN5, { fetchOne, fetchBybitMonth: noBybit });
+    try {
+      const l = await a.load('BINANCE', 'BTC', Date.UTC(2026, 11, 30), JAN5);
+      expect(l.cd).toBeNull();
+      expect(l.failed).toMatch(/klines-1m-daily .*2026-12-31/);
+    } finally { await a.close(); }
+    const b = liveArchiveSource(tmp('reg-arch-f2-'), JAN5, { fetchOne, fetchBybitMonth: (async () => { throw new Error('connect ECONNREFUSED api.bybit.com'); }) as ArchiveIo['fetchBybitMonth'] });
+    try {
+      const l = await b.load('BYBIT', 'BTC', Date.UTC(2026, 11, 30), JAN5);
+      expect(l.cd).toBeNull();
+      expect(l.failed).toMatch(/ECONNREFUSED/);
+    } finally { await b.close(); }
   });
 
   it('BYBIT: the last bar or one funding interval past the last settlement ends coverage; a finished month is cached, the current one never', async () => {
