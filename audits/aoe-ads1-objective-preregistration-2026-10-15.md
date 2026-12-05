@@ -28,6 +28,7 @@ This file lands before any post-seal label read, trivially and by construction: 
 | LRW CH3's `-v1` / `-v2` disagreement table | `seen — not a test input` (a label-agreement statistic between two referees) | status.md 2026-10-14 12:27 UTC |
 | The trend-mode readout gate's daily lines | `seen — not a test input` (a different label) | status / Old Status |
 | This wave's R0 cardinalities: seal-exposure counts of the two current readers, `-v2` presence per panel venue, `verdict_rule_version` per panel cell | `cardinality` | vault `audits/AOE-ADS1-OBJECTIVE-W1-endpoint-truth.md` |
+| ARC-AOE-AUTOTUNE T4 (`AOE-EXPECTANCY-BENCH-W1`, 2026-12-04): a first ρ̂ on Binance random entries 2026-09-27 → 2026-12-01, after T_DIAG_END — random-entry outcomes, within-UTC-day correlation only; no served call, no signal row, no label and no holdout row of this registration. Set aside, never used; disclosed on Mr.1's ruling of 2026-12-05 | `seen — not a test input` (prices of the holdout period, never its rows) | cqsm `audits/aoe-expectancy-bench-preregistration-2026-12-05.md` §2 D9 |
 
 No holdout row's label or outcome has been read by anyone, and none can be before the lift. A corrected reading of any seen corpus is recorded as SEEN, DISCLOSED, NOT A TEST INPUT; the verdict rests on data nobody has seen (§7).
 
