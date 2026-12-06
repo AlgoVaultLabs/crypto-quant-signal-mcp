@@ -1098,13 +1098,15 @@
       "criticality": "load-bearing",
       "schedule": "13,18,23,28,33,38,43,48,53,57 * * * *",
       "invoked_by": "crontab:root",
-      "install_state": "installed",
+      "install_state": "retired",
+      "retired_at": "2026-12-06T11:10:00Z",
+      "retired_by": "AOE-AOE1-REPLAY-W1",
       "sha256": "7e737948ecb8ea44e9e4e87e6717b4d33e3b3de244225fa56fe8ac964b3f686c",
       "alert_ids": [
         "AOE_SHADOW_WRITER_STALL_PERSISTENT"
       ],
       "owner_wave": "OPS-AOE-CANARY-AND-GATE-WATCHER-REACTIVATE-W1",
-      "notes": "Probes the bank_shadow.duckdb writer lock; fires CRITICAL_PERSISTENT through send_telegram.sh and re-implements NO gate inline (contract-clean, verified OPS-AOE-MONITORING-PARITY-W1 R4). Already repo-resident and hash-identical across clone / host rsync tree / running copy at adoption — it was never an orphan, contrary to the OPS-MONITORING-INVENTORY-PARITY-W1 follow-up note."
+      "notes": "PAUSED 2026-12-06 by AOE-AOE1-REPLAY-W1 (Mr.1 2026-12-06: legacy AOE stopped). Its subject, aoe-prefect-worker (the duckdb writer lock), is stopped with restart=no, so every probe fails and AOE_SHADOW_WRITER_STALL_PERSISTENT would page once per 24 h. `retired` is this file's only not-live install_state; this is a pause, not a removal: on aoe-1 only the crontab line is removed (the pre-stop crontab is in /root/aoe-legacy-stop-20261206T105121Z/crontab.txt); the script, its manifest, its log and its state stay on disk, and nothing is deleted from autonomous-optimizer. To resume: start the legacy stack, restore the line from that backup, set install_state back to installed and drop retired_at/retired_by. Earlier notes follow. Probes the bank_shadow.duckdb writer lock; fires CRITICAL_PERSISTENT through send_telegram.sh and re-implements NO gate inline (contract-clean, verified OPS-AOE-MONITORING-PARITY-W1 R4). Already repo-resident and hash-identical across clone / host rsync tree / running copy at adoption — it was never an orphan, contrary to the OPS-MONITORING-INVENTORY-PARITY-W1 follow-up note."
     },
     {
       "id": "aoe-shadow-writer-stall-manifest",
@@ -1122,12 +1124,15 @@
       "criticality": "supporting",
       "schedule": null,
       "invoked_by": "called-by:aoe-shadow-writer-stall-canary",
-      "install_state": "installed",
+      "install_state": "retired",
+      "retired_at": "2026-12-06T11:10:00Z",
+      "retired_by": "AOE-AOE1-REPLAY-W1",
       "sha256": "0e2602176a868c04810fb3d313408f617ab9404b0a21fedc216840980480aae1",
       "alert_ids": [
         "AOE_SHADOW_WRITER_STALL_PERSISTENT"
       ],
-      "owner_wave": "OPS-AOE-CANARY-AND-GATE-WATCHER-REACTIVATE-W1"
+      "owner_wave": "OPS-AOE-CANARY-AND-GATE-WATCHER-REACTIVATE-W1",
+      "notes": "PAUSED 2026-12-06 by AOE-AOE1-REPLAY-W1 (Mr.1 2026-12-06: legacy AOE stopped). Its subject, aoe-prefect-worker (the duckdb writer lock), is stopped with restart=no, so every probe fails and AOE_SHADOW_WRITER_STALL_PERSISTENT would page once per 24 h. `retired` is this file's only not-live install_state; this is a pause, not a removal: on aoe-1 only the crontab line is removed (the pre-stop crontab is in /root/aoe-legacy-stop-20261206T105121Z/crontab.txt); the script, its manifest, its log and its state stay on disk, and nothing is deleted from autonomous-optimizer. To resume: start the legacy stack, restore the line from that backup, set install_state back to installed and drop retired_at/retired_by."
     },
     {
       "id": "aoe-output-liveness-canary",
@@ -1205,14 +1210,16 @@
       "criticality": "load-bearing",
       "schedule": "41 * * * *",
       "invoked_by": "crontab:root",
-      "install_state": "installed",
+      "install_state": "retired",
+      "retired_at": "2026-12-06T11:10:00Z",
+      "retired_by": "AOE-AOE1-REPLAY-W1",
       "sha256": "d1f014f1ff40c740999d64a889ea34b2ca9569cd9ec64e9c452938f0d9cf55f9",
       "alert_ids": [
         "AOE_PROMOTED_KEY_AGE_STALE",
         "AOE_APPROVED_CANDIDATE_STUCK"
       ],
       "owner_wave": "OPS-AOE-LIVENESS-W2",
-      "notes": "Two subjects W1's count-based canary is STRUCTURALLY BLIND to. AOE_PROMOTED_KEY_AGE_STALE: live_serving_count() is a COUNT, so a key that is PRESENT and no longer being refreshed reads as healthy right up until the 25h TTL deletes it. promote_hourly re-publishes every surviving key each hour with a FRESH published_at, so a healthy key is under ~2h old; max_key_age_hours=6 is 6x that cadence and fires ~19h BEFORE the TTL removes the evidence. AOE_APPROVED_CANDIDATE_STUCK: under EDGE_GATE_ENFORCE=1, _publish_allowed fail-CLOSES when the gate can produce no verdict, so an approved candidate stays approved forever — measured 2026-08-23, WHITEBIT/BUY__15m (8742f720) had been HELD on every hourly tick for 579.6h, visible only as one Prefect log line per UTC day. It ALERTS and does not drain: draining deletes the evidence that the pipeline is blocked. NO second Redis client and NO second duckdb client: it calls edge_gate.max_promoted_key_age() (exactly the population live_serving_count() counts, so the two instruments are comparable) and promote_queue_health.approved_queue_census() through ONE docker exec, the same shape as aoe-output-liveness-canary. 4th CODE adopter of DETECTOR_ENVELOPE, consumed as shipped. THE GRADING DECISION worth reading before changing it: a SUCCESSFUL read that finds ZERO keys is PASS, not INDETERMINATE — age over an empty set is undefined and emptiness is already AOE_OUTPUT_LIVENESS_STALLED's subject, so INDETERMINATE here would ship a permanent SECOND page for a condition another alert id owns. That PASS is conditional on carrying evidence.deferred_to=AOE_OUTPUT_LIVENESS_STALLED plus a printed line naming the owner; a bare PASS over an empty set is the vacuous green this arc keeps retiring, and the self-test asserts both. Unreadable (Redis error, probe failure) maps to run_outcome=unknown, which the schema declares non-conclusive, so INDETERMINATE is FORCED at build time. Cron :41 is offset 19 from :00, sits between the 5-min grid fires :38/:43, runs after promote_hourly :35 so it observes a settled tick, and is 6min clear of the :47 output-liveness probe. Self-test: aoe-promotion-health-canary.py --self-test, 47 checks, token DETECTOR_ENVELOPE_VERDICT; proven able to fail in seven directions. Needs host python3 >= 3.11 (datetime.UTC); aoe-1 measured 3.12.3. RESOLVED 2026-08-24 by OPS-AOE-DEPLOY-CONFIRM-W1: the worker was rebuilt at 14:41:04Z (image f9a8167162), the probe's ImportError cleared, and the canary left INDETERMINATE/probe_no_marker on its first fire — returning FAIL approved-unserviceable on a REAL finding (8742f720 WHITEBIT/BUY__15m, held 608h vs a 168h threshold). The prior note said it would stay INDETERMINATE until AOE-CELL-DEFINITION; that is superseded and kept here only so the correction is legible. OPS-AOE-APPROVED-CAUSE-RENDER-W1 then made evidence.reason a PROJECTION of the census cause (approved-unserviceable:<gate-rejected|gate-unevaluated|unknown>) instead of a locally-invented literal, with two coverage gates in autonomous-optimizer/tests/unit/test_canary_cause_coverage.py: every HOLD_* constant must be renderable and survive _reason_slug as one token, and every parsed.get() key the canary reads must actually be emitted by PROBE_SNIPPET. The probe uses getattr() for the cause fields because host-canary install and container rebuild are NEVER atomic — an image predating them renders the bare prefix rather than raising. Both verdict paths were nevertheless proven END-TO-END on aoe-1 2026-08-23 against real Redis and the real bank_shadow, via a THROWAWAY container from the same image with the new src bind-mounted read-only — the running production container was NOT mutated. OPS-AOE-DEPLOY-CONFIRM-W{NEXT} verifies the probe goes live after that rebuild.",
+      "notes": "PAUSED 2026-12-06 by AOE-AOE1-REPLAY-W1 (Mr.1 2026-12-06: legacy AOE stopped). Its subject, aoe-prefect-worker (Redis key age + the approved queue, through one docker exec), is stopped with restart=no, so every run is INDETERMINATE. `retired` is this file's only not-live install_state; this is a pause, not a removal: on aoe-1 only the crontab line is removed (the pre-stop crontab is in /root/aoe-legacy-stop-20261206T105121Z/crontab.txt); the script, its manifest, its log and its state stay on disk, and nothing is deleted from autonomous-optimizer. To resume: start the legacy stack, restore the line from that backup, set install_state back to installed and drop retired_at/retired_by. Earlier notes follow. Two subjects W1's count-based canary is STRUCTURALLY BLIND to. AOE_PROMOTED_KEY_AGE_STALE: live_serving_count() is a COUNT, so a key that is PRESENT and no longer being refreshed reads as healthy right up until the 25h TTL deletes it. promote_hourly re-publishes every surviving key each hour with a FRESH published_at, so a healthy key is under ~2h old; max_key_age_hours=6 is 6x that cadence and fires ~19h BEFORE the TTL removes the evidence. AOE_APPROVED_CANDIDATE_STUCK: under EDGE_GATE_ENFORCE=1, _publish_allowed fail-CLOSES when the gate can produce no verdict, so an approved candidate stays approved forever — measured 2026-08-23, WHITEBIT/BUY__15m (8742f720) had been HELD on every hourly tick for 579.6h, visible only as one Prefect log line per UTC day. It ALERTS and does not drain: draining deletes the evidence that the pipeline is blocked. NO second Redis client and NO second duckdb client: it calls edge_gate.max_promoted_key_age() (exactly the population live_serving_count() counts, so the two instruments are comparable) and promote_queue_health.approved_queue_census() through ONE docker exec, the same shape as aoe-output-liveness-canary. 4th CODE adopter of DETECTOR_ENVELOPE, consumed as shipped. THE GRADING DECISION worth reading before changing it: a SUCCESSFUL read that finds ZERO keys is PASS, not INDETERMINATE — age over an empty set is undefined and emptiness is already AOE_OUTPUT_LIVENESS_STALLED's subject, so INDETERMINATE here would ship a permanent SECOND page for a condition another alert id owns. That PASS is conditional on carrying evidence.deferred_to=AOE_OUTPUT_LIVENESS_STALLED plus a printed line naming the owner; a bare PASS over an empty set is the vacuous green this arc keeps retiring, and the self-test asserts both. Unreadable (Redis error, probe failure) maps to run_outcome=unknown, which the schema declares non-conclusive, so INDETERMINATE is FORCED at build time. Cron :41 is offset 19 from :00, sits between the 5-min grid fires :38/:43, runs after promote_hourly :35 so it observes a settled tick, and is 6min clear of the :47 output-liveness probe. Self-test: aoe-promotion-health-canary.py --self-test, 47 checks, token DETECTOR_ENVELOPE_VERDICT; proven able to fail in seven directions. Needs host python3 >= 3.11 (datetime.UTC); aoe-1 measured 3.12.3. RESOLVED 2026-08-24 by OPS-AOE-DEPLOY-CONFIRM-W1: the worker was rebuilt at 14:41:04Z (image f9a8167162), the probe's ImportError cleared, and the canary left INDETERMINATE/probe_no_marker on its first fire — returning FAIL approved-unserviceable on a REAL finding (8742f720 WHITEBIT/BUY__15m, held 608h vs a 168h threshold). The prior note said it would stay INDETERMINATE until AOE-CELL-DEFINITION; that is superseded and kept here only so the correction is legible. OPS-AOE-APPROVED-CAUSE-RENDER-W1 then made evidence.reason a PROJECTION of the census cause (approved-unserviceable:<gate-rejected|gate-unevaluated|unknown>) instead of a locally-invented literal, with two coverage gates in autonomous-optimizer/tests/unit/test_canary_cause_coverage.py: every HOLD_* constant must be renderable and survive _reason_slug as one token, and every parsed.get() key the canary reads must actually be emitted by PROBE_SNIPPET. The probe uses getattr() for the cause fields because host-canary install and container rebuild are NEVER atomic — an image predating them renders the bare prefix rather than raising. Both verdict paths were nevertheless proven END-TO-END on aoe-1 2026-08-23 against real Redis and the real bank_shadow, via a THROWAWAY container from the same image with the new src bind-mounted read-only — the running production container was NOT mutated. OPS-AOE-DEPLOY-CONFIRM-W{NEXT} verifies the probe goes live after that rebuild.",
       "first_install": {
         "at": "20261109T054444Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
@@ -1234,14 +1241,16 @@
       "criticality": "supporting",
       "schedule": null,
       "invoked_by": "called-by:aoe-promotion-health-canary",
-      "install_state": "installed",
+      "install_state": "retired",
+      "retired_at": "2026-12-06T11:10:00Z",
+      "retired_by": "AOE-AOE1-REPLAY-W1",
       "sha256": "96e28f5452757858143b73e4a9d76d8dd2f4df1da44a1d59b659c6be9fe16dbf",
       "alert_ids": [
         "AOE_PROMOTED_KEY_AGE_STALE",
         "AOE_APPROVED_CANDIDATE_STUCK"
       ],
       "owner_wave": "OPS-AOE-LIVENESS-W2",
-      "notes": "Thresholds for the promotion-health canary; TWO rows, two alert ids, two remedies, one probe. max_key_age_hours=6 is derived from the REAL refresh cadence (promote_hourly re-publishes hourly with a fresh published_at, so a healthy key is under ~2h) and sits well inside the 25h TTL so the alarm fires ~19h before the evidence is deleted; a threshold at or past the TTL could never fire, because the key would already be gone and that is the COUNT alarm's subject. consecutive_breach_threshold=2 on the age row absorbs one lost tick — and a probe blip resolves to INDETERMINATE, which leaves the counter untouched rather than advancing it. The stuck-approved row uses threshold=1 deliberately: its condition is 168h of continuous hold (promote_queue_health.STUCK_APPROVED_HOURS), which is sustained BY DEFINITION, so a confirmation cycle would add 1h of latency and no information. 168h is ~3.4x the longest HEALTHY dwell (48h soak + up to one hourly tick = ~49h), so the normal path cannot page. Both recommended_wave values are the TEMPLATE form and are asserted as such by autonomous-optimizer/tests/unit/test_aoe_host_manifest_template_form.py — the named replacement for the retired cross-host row in recommendation-drift-manifest.yaml.",
+      "notes": "PAUSED 2026-12-06 by AOE-AOE1-REPLAY-W1 (Mr.1 2026-12-06: legacy AOE stopped). Its subject, aoe-prefect-worker (Redis key age + the approved queue, through one docker exec), is stopped with restart=no, so every run is INDETERMINATE. `retired` is this file's only not-live install_state; this is a pause, not a removal: on aoe-1 only the crontab line is removed (the pre-stop crontab is in /root/aoe-legacy-stop-20261206T105121Z/crontab.txt); the script, its manifest, its log and its state stay on disk, and nothing is deleted from autonomous-optimizer. To resume: start the legacy stack, restore the line from that backup, set install_state back to installed and drop retired_at/retired_by. Earlier notes follow. Thresholds for the promotion-health canary; TWO rows, two alert ids, two remedies, one probe. max_key_age_hours=6 is derived from the REAL refresh cadence (promote_hourly re-publishes hourly with a fresh published_at, so a healthy key is under ~2h) and sits well inside the 25h TTL so the alarm fires ~19h before the evidence is deleted; a threshold at or past the TTL could never fire, because the key would already be gone and that is the COUNT alarm's subject. consecutive_breach_threshold=2 on the age row absorbs one lost tick — and a probe blip resolves to INDETERMINATE, which leaves the counter untouched rather than advancing it. The stuck-approved row uses threshold=1 deliberately: its condition is 168h of continuous hold (promote_queue_health.STUCK_APPROVED_HOURS), which is sustained BY DEFINITION, so a confirmation cycle would add 1h of latency and no information. 168h is ~3.4x the longest HEALTHY dwell (48h soak + up to one hourly tick = ~49h), so the normal path cannot page. Both recommended_wave values are the TEMPLATE form and are asserted as such by autonomous-optimizer/tests/unit/test_aoe_host_manifest_template_form.py — the named replacement for the retired cross-host row in recommendation-drift-manifest.yaml.",
       "first_install": {
         "at": "20261109T054453Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
@@ -1355,7 +1364,7 @@
       "schedule": null,
       "invoked_by": "imported-by:kernel-auto-reboot.sh (gate 4 — is a no-safe-kill aoe-1 job in flight)",
       "install_state": "installed",
-      "sha256": "11757cb5c53f485054aa22f2507145938741888974989738265a0d62ae921995",
+      "sha256": "c1a1d10a68faff54402a1a823219f36ecde3f08b01d89c595d1fe890f6d2b73b",
       "alert_ids": [],
       "owner_wave": "OPS-HOST-AUTO-REBOOT-W1",
       "notes": "A SYNCED COPY of the committed cron-interlock registry, on aoe-1 only. signal-1 needs no such row: ops/scripts/cron-interlock-registry.json is read there straight out of /opt/crypto-quant-signal-mcp, which deploy.yml refreshes with `git reset --hard origin/main` before every invocation — the staleness window is structurally unreachable. aoe-1 has NO checkout of that repo (measured 2026-08-29: /opt/crypto-quant-signal-mcp does not exist there), so kernel-auto-reboot.sh's fourth gate needs a local copy. SYNCED, NOT INSTALLED (OPS-DRIFT-ALERT-GENERATORS-W1, 2026-09-14): declaration-sync.sh fetches it on aoe-1 every hour (27 * * * *) through a DECLARATIONS row whose 5th field names ops/scripts/cron-interlock-registry.json, so a registry edit reaches the host within the hour with no re-install step. It used to be installed once behind a sync_exempt_reason (the sync could only reach ops/monitoring), with the refresh left to a sentence in these notes; IDENTITY-LIFECYCLE-W3 edited the registry three times on 2026-09-08, re-stamped this sha256, never re-installed, and aoe-1 paged HASH_DRIFT + REGISTRY_PARITY daily from 2026-09-09. Re-stamp this sha256 in the same commit as any registry edit; HASH_DRIFT on this row now means the hourly sync stopped landing, not that someone forgot a step. FOUND BY THE FIRST LIVE RUN of the harness: the default pointed at the signal-1 checkout path, and because both hosts were current every run short-circuited at gate 2 (NOT_DUE) and never reached the registry. It would have surfaced on the first run where a reboot was actually due, as an INDETERMINATE and a page instead of a reboot.",
@@ -1479,7 +1488,7 @@
       ],
       "criticality": "load-bearing",
       "install_state": "installed",
-      "sha256": "fe523aa16ba84be285c43c102d152126069b86360b479e8244d5186645473aed",
+      "sha256": "c76d5f3c4ebfc87ebae2ea4a3269addc76615ecbc9539d56f9e33586f0a8138f",
       "alert_ids": [],
       "exempt_consumers": null,
       "owner_wave": "OPS-HOST-KERNEL-REBOOT-W3",
@@ -2307,7 +2316,7 @@
       ],
       "criticality": "medium",
       "install_state": "installed",
-      "sha256": "bbefc4e5a0fd6cd47dafec327274ad7d623268d7e12db7cc9b86c7b2f108875c",
+      "sha256": "eaf677878c3514c0363a880907f0bd2d185e5aa01e53877437716ff48adb4d82",
       "alert_ids": [],
       "exempt_consumers": null,
       "owner_wave": "OPS-ALERT-RECOVERY-NOTICE-W1",

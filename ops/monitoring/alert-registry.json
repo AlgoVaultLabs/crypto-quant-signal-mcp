@@ -51,7 +51,8 @@
       "announce_resolution": false,
       "follow_up_wave": "OPS-ALERT-ADOPT-AOE_SHADOW_WRITER_STALL_PERSISTENT-W{NEXT}",
       "envelope_adopted": false,
-      "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-AOE_SHADOW_WRITER_STALL_PERSISTENT-W{NEXT}"
+      "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-AOE_SHADOW_WRITER_STALL_PERSISTENT-W{NEXT}",
+      "notes": "PAUSED 2026-12-06 by AOE-AOE1-REPLAY-W1 (Mr.1 2026-12-06: legacy AOE stopped): the sender's crontab line is removed on aoe-1 because its subject, aoe-prefect-worker, is stopped with restart=no; the canary file, its manifest and its state stay on disk (inventory rows retired with retired_by AOE-AOE1-REPLAY-W1). No sender runs while paused. Row kept because retired alerts keep their rows."
     },
     {
       "alert_id": "AOE_OUTPUT_LIVENESS_STALLED",
@@ -74,7 +75,8 @@
       "adopted": false,
       "announce_resolution": false,
       "follow_up_wave": "OPS-ALERT-ADOPT-AOE_PROMOTED_KEY_AGE_STALE-W{NEXT}",
-      "envelope_adopted": true
+      "envelope_adopted": true,
+      "notes": "PAUSED 2026-12-06 by AOE-AOE1-REPLAY-W1 (Mr.1 2026-12-06: legacy AOE stopped): the sender's crontab line is removed on aoe-1 because its subject, aoe-prefect-worker, is stopped with restart=no; the canary file, its manifest and its state stay on disk (inventory rows retired with retired_by AOE-AOE1-REPLAY-W1). No sender runs while paused. Row kept because retired alerts keep their rows."
     },
     {
       "alert_id": "AOE_APPROVED_CANDIDATE_STUCK",
@@ -85,7 +87,8 @@
       "adopted": false,
       "announce_resolution": false,
       "follow_up_wave": "OPS-ALERT-ADOPT-AOE_APPROVED_CANDIDATE_STUCK-W{NEXT}",
-      "envelope_adopted": true
+      "envelope_adopted": true,
+      "notes": "PAUSED 2026-12-06 by AOE-AOE1-REPLAY-W1 (Mr.1 2026-12-06: legacy AOE stopped): the sender's crontab line is removed on aoe-1 because its subject, aoe-prefect-worker, is stopped with restart=no; the canary file, its manifest and its state stay on disk (inventory rows retired with retired_by AOE-AOE1-REPLAY-W1). No sender runs while paused. Row kept because retired alerts keep their rows."
     },
     {
       "alert_id": "AUTOPUB_NUMERIC_ANCHOR_UNRESOLVED",

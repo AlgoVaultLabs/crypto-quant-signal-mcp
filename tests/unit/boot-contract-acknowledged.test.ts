@@ -154,7 +154,11 @@ describe('boot contract — the committed rulings are internally coherent', () =
     // (detect-only paging) while the three `autonomous-optimizer-*` rows are covered by the
     // _AOE_CONTAINER_NAME_FILTER prefix (auto-restart) — and the worker does NOT match that
     // prefix. Collapsing the two into one sentence hides that the prefix filter alone would leave
-    // the executor of every AOE flow uncovered.
+    // the executor of every AOE flow uncovered. Both chains run through aoe-supervisor, so it is a
+    // TWO-WAY TRIPWIRE: while it is must-survive the chains hold; once it is demoted (first by
+    // AOE-AOE1-REPLAY-W1 — Mr.1 2026-12-06: legacy AOE stopped) its own acknowledged row must say
+    // why and every row it covered must carry its re-ruling. In NEITHER list the blast radius is
+    // invisible, which is the one state this assertion exists to refuse.
     const aoe = sot.hosts['aoe-1'].acknowledged_containers ?? [];
     const byName = Object.fromEntries(aoe.map((a) => [a.container, a.reason]));
     expect(byName['aoe-prefect-worker']).toContain('SPINE_CONTAINERS');
@@ -165,10 +169,21 @@ describe('boot contract — the committed rulings are internally coherent', () =
     ]) {
       expect(byName[n], `${n} must name the prefix filter`).toContain('_AOE_CONTAINER_NAME_FILTER');
       // BOTH links of the chain: the recovering agent must be named, and it must itself be
-      // declared must-survive, or a future wave demoting it cannot see this blast radius.
+      // ruled on below, or a future wave demoting it cannot see this blast radius.
       expect(byName[n], `${n} must name the recovering agent`).toContain('aoe-supervisor');
     }
-    expect(sot.hosts['aoe-1'].containers).toContain('aoe-supervisor');
+    if (!sot.hosts['aoe-1'].containers.includes('aoe-supervisor')) {
+      expect(byName['aoe-supervisor'], 'aoe-supervisor is in neither list: the blast radius is invisible').toBeDefined();
+      expect(byName['aoe-supervisor'], 'a demoted aoe-supervisor must say why').toContain('legacy AOE stopped');
+      for (const n of [
+        'aoe-prefect-worker',
+        'autonomous-optimizer-promotion-scanner-1',
+        'autonomous-optimizer-mcp-server-1',
+        'autonomous-optimizer-dashboard-internal-1',
+      ]) {
+        expect(byName[n], `${n} must carry its re-ruling once aoe-supervisor is demoted`).toContain('RE-RULED');
+      }
+    }
   });
 });
 
