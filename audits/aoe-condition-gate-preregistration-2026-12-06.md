@@ -1,6 +1,6 @@
 # AOE-CONDITION-GATE-W1 — pre-registration: the promotion gate. One-dial challengers are judged on their forward windows under an α budget, Binance cells only, with payoff-aware demotion
 
-**Write-time clock (live `date -u`):** first written `2026-12-06T13:55:49Z` (epoch `1796565349`), before any round. Amended before landing (review-3: the R6 eras, the live start, §2 G8, text against the code) at `2026-12-06T14:29:03Z` (epoch `1796567343`), still before any round.
+**Write-time clock (live `date -u`):** first written `2026-12-06T13:55:49Z` (epoch `1796565349`), before any round. Amended before landing (review-3: the R6 eras, the live start, §2 G8, text against the code) at `2026-12-06T14:29:03Z` (epoch `1796567343`), and again (review-4: §1's fixture dates, §2 G8's sources) at `2026-12-06T14:51:41Z` (epoch `1796568701`), still before any round.
 
 **Owner:** `AOE-CONDITION-GATE-W1` (ARC-AOE-AUTOTUNE T7).
 
@@ -61,7 +61,7 @@ Each challenger has α 0.025 one-sided over at most six powered looks. The round
 ## 1. Ordering (PROCEDURE §1)
 
 - This file and the gate land on `origin/main` before the gate's first round.
-- At the time of writing, the gate has run only on synthetic rounds: `gate-self-test.ts` fixtures and `tests/fixtures/condition-gate/`, synthetic coins dated from 2027-07-01 (the live-start test moves single trades to days before 2026-12-05 and to 2026-12-05 itself), a ρ̂ table of zeros, and a fixture T4 registration bound by its own sha. It has read no stored trade, no score row, no spread and no ledger.
+- At the time of writing, the gate has run only on synthetic rounds: `gate-self-test.ts` fixtures and `tests/fixtures/condition-gate/`, synthetic coins dated from 2027-07-01 (the refusal tests move trades off those dates: the date-seal test to 2027-01-12, the live-start test to days before 2026-12-05 and to 2026-12-05 itself, and the Date-range test to instants outside the Date range or at its edge), a ρ̂ table of zeros, and a fixture T4 registration bound by its own sha. It has read no stored trade, no score row, no spread and no ledger.
 - The first round is T10's. It cannot read a trade before T12's nightly writes a live window, which is not before 2027-01-24T10:15Z (`GATE_REGISTERED.liveSealUntilMs`, §4.11): every trade the gate may read enters on or after 2026-12-05 (§3, the live start), so it exits after T_DIAG_END, and before that instant a round holding one is refused. The round also needs T15's spread table (§4.5).
 - Each round runs at a landed SHA: `npx tsx src/scripts/expectancy/gate/gate-run.ts --input FILE --rho FILE --out FILE`.
   - `--input` is the round without ρ̂.
@@ -82,7 +82,7 @@ Each challenger has α 0.025 one-sided over at most six powered looks. The round
 | G5 | CH1's fixture rounds and the mutant table | not seen (synthetic coins, no corpus bar) | `tests/unit/condition-gate.test.ts`; vault evidence |
 | G6 | measured spreads | none exist: T15 has not built the producer (`git grep -l roundTripPct -- src` hits `gate/` only) | — |
 | G7 | a live forward window (stored trades after T_DIAG_END) | none exists before T12's nightly (§4.11) | — |
-| G8 | the ADS-1 scorecard's figures for the served calls, as research-1 quotes them: §5's served-calls row and §7 (`Prompt/ARC-AOE-AUTOTUNE-research-1.md`, from `audits/EDGE-ADS1-SCORECARD-W1-2026-10-15.md`) | seen — not a test input | vault |
+| G8 | the ADS-1 scorecard's figures for the served calls, as research-1 quotes them: §3's cost arithmetic on the ADS-1 median barrier, §5's served-calls row and §7 (`Prompt/ARC-AOE-AUTOTUNE-research-1.md`, from `audits/EDGE-ADS1-SCORECARD-W1-2026-10-15.md`) | seen — not a test input | vault |
 
 **Earlier studies on these calls:** T4 and T5, above, the ADS-1 scorecard (G8), and every registration T4 lists in its §2. None judged a challenger condition against its incumbent under an α budget; they are inherited context, not inputs to this design.
 
