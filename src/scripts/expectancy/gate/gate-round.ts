@@ -41,7 +41,7 @@
 // A round that cannot be read (a binding, ρ̂, shape, seal or ledger refusal) writes nothing and is INDETERMINATE.
 import { bracketById, kOf } from '../brackets.js';
 import { netE, versusBaseline, type Trade, type Versus } from '../expectancy.js';
-import { sha256Hex } from '../bench/bench-pass.js';
+import { canonicalJson, sha256Hex } from '../bench/bench-pass.js';
 import { cellSkeletonOf, powerOf, zOf } from '../bench/bench-power.js';
 import { KINDS } from '../bench/bench-read.js';
 import { toTrade } from '../bench/bench-sim.js';
@@ -144,6 +144,25 @@ const fin = (x: number | null | undefined): number | null => (typeof x === 'numb
 const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const named = (x: unknown): x is string => typeof x === 'string' && x !== '';
+/** One key element: finite numbers first, in numeric order; anything else after, by its string form. */
+const keyCmp = (a: unknown, b: unknown): number => {
+  const na = typeof a === 'number' && Number.isFinite(a), nb = typeof b === 'number' && Number.isFinite(b);
+  return na && nb ? (a as number) - (b as number) : na ? -1 : nb ? 1 : cmp(String(a), String(b));
+};
+/**
+ * An input array in canonical order: by `key`, ties broken by the element's canonical JSON (total on JSON input). Every
+ * validation loop walks this order, so a refusal names the same element whatever the input's array order (R9;
+ * review-1 F2). The JSON is computed only for a tie.
+ */
+function canonical<T>(xs: readonly T[], key: (x: T) => readonly unknown[]): T[] {
+  const keyed = xs.map((x) => ({ x, k: key(x), j: null as string | null }));
+  const json = (e: { x: T; j: string | null }): string => { if (e.j === null) e.j = canonicalJson(e.x); return e.j; };
+  keyed.sort((a, b) => {
+    for (let i = 0; i < Math.max(a.k.length, b.k.length); i++) { const c = keyCmp(a.k[i], b.k[i]); if (c !== 0) return c; }
+    return cmp(json(a), json(b));
+  });
+  return keyed.map((e) => e.x);
+}
 export const cellKeyOf = (venue: string, tf: string, side: string): string => `${venue}|${tf}|${side}`;
 const zeroCounts = (): Counts => Object.fromEntries(DECISION_KINDS.map((k) => [k, 0])) as Counts;
 const minOf = (xs: readonly number[]): number | null => (xs.length ? xs.reduce((a, b) => (b < a ? b : a)) : null);
@@ -241,7 +260,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
   if (spw.toMs > now) return refuse('spreads: the measurement window ends after the round time');
   if (!Array.isArray(sp.rows)) return refuse('spreads: rows is not an array');
   const spread = new Map<string, number>();
-  for (const row of sp.rows) {
+  for (const row of canonical(sp.rows, (r) => [r?.venue, r?.coin])) {
     if (!named(row?.venue) || !named(row?.coin)) return refuse('spreads: a row names no venue or coin');
     const k = `${row.venue}|${row.coin}`;
     if (!(typeof row.roundTripPct === 'number' && Number.isFinite(row.roundTripPct) && row.roundTripPct >= 0)) return refuse(`spreads: ${k}: roundTripPct ${String(row.roundTripPct)} is not a finite % ≥ 0`);
@@ -251,7 +270,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
 
   // 3. conditions: each rebuilt from its dials; its id must be theirs
   const conds = new Map<string, { c: Condition; firstRunId: string }>();
-  for (const x of input.conditions) {
+  for (const x of canonical(input.conditions, (x) => [x?.conditionId])) {
     const br = bracketById(x?.bracket);
     if (br === null) return refuse(`condition ${String(x?.conditionId)}: bracket ${JSON.stringify(x?.bracket)} is not a BRACKET_MENU id`);
     if (x.origin !== 'incumbent' && x.origin !== 'challenger') return refuse(`condition ${x.conditionId}: origin ${JSON.stringify(x.origin)}`);
@@ -267,7 +286,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
   const condOf = (id: string): Condition => conds.get(id)!.c;
 
   // 4. cells
-  const cells = [...input.cells].sort((a, b) => cmp(cellKeyOf(a.venue, a.timeframe, a.servedSide), cellKeyOf(b.venue, b.timeframe, b.servedSide)));
+  const cells = canonical(input.cells, (c) => [cellKeyOf(c?.venue, c?.timeframe, c?.servedSide)]);
   if (cells.length === 0) return refuse('no cell to judge: the input names no cell');
   const cellKeys = new Set<string>(), queuedIn = new Map<string, string>(), checkQueued = new Map<string, string>();
   for (const cell of cells) {
@@ -280,7 +299,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     if (!srv || !inCell(srv)) return refuse(`cell ${key}: serving ${cell.servingId} is not a condition of this cell in the input`);
     if (srv.origin === 'incumbent' && srv.id !== inc.id) return refuse(`cell ${key}: serving incumbent ${srv.id} is not the cell's incumbent ${inc.id}`);
     if (!Array.isArray(cell.challengerIds)) return refuse(`cell ${key}: challengerIds is not an array`);
-    for (const id of cell.challengerIds) {
+    for (const id of canonical(cell.challengerIds, (x) => [x])) {
       const ch = conds.get(id)?.c;
       if (!ch || ch.origin !== 'challenger') return refuse(`cell ${key}: challenger ${String(id)} is not a challenger in the input`);
       if (!conds.has(ch.parentId as string)) return refuse(`cell ${key}: challenger ${id}'s parent ${ch.parentId} is not in the input`);
@@ -292,7 +311,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
 
   // 5. trades and scores
   const byCond = new Map<string, TradeRow[]>(), seenTrade = new Set<string>();
-  for (const t of input.trades) {
+  for (const t of canonical(input.trades, (t) => [t?.conditionId, t?.arm, t?.callKey])) {
     const c = conds.get(t?.conditionId)?.c;
     if (!c) return refuse(`a trade of condition ${String(t?.conditionId)}, which is not in the input`);
     const id = `${t.conditionId}|${t.arm}|${t.callKey}`;
@@ -315,15 +334,16 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     return refuse(`sealed (regime): a regime-filter trade on a row from ${new Date(REGIME_ROWS_FROM_MS).toISOString()} before ${new Date(REGIME_SEAL_UNTIL_MS).toISOString()}`);
   }
   const scores = new Map<string, ScoreIn>();
-  for (const s of input.scores) {
+  for (const s of canonical(input.scores, (s) => [s?.conditionId])) {
     if (!conds.has(s?.conditionId)) return refuse(`a score row of condition ${String(s?.conditionId)}, which is not in the input`);
     if (scores.has(s.conditionId)) return refuse(`score row of ${s.conditionId} twice`);
     scores.set(s.conditionId, { conditionId: s.conditionId, era: s.era ?? null, n: s.n ?? null, nEff: s.nEff ?? null, days: s.days ?? null, maxLosingStreak: s.maxLosingStreak ?? null, maxDrawdownR: s.maxDrawdownR ?? null });
   }
 
   // 6. the prior ledger: this gate's, rounds 1 … L, then this round is L + 1
+  const ledgerIn = canonical(input.ledger, (r) => { const o = r as unknown as Record<string, unknown> | null; return [o?.round, o?.kind, o?.cell ?? o?.conditionId]; });
   const roundTime = new Map<number, number>();
-  for (const r of input.ledger) {
+  for (const r of ledgerIn) {
     if (r?.gate !== gate) return refuse(`a ledger record (round ${String(r?.round)}) was written under gate ${String(r?.gate)}, not this GATE_REGISTERED (${gate})`);
     if (!(Number.isInteger(r.round) && r.round >= 1)) return refuse(`a ledger record has round ${String(r.round)}`);
     if (r.kind !== 'ROUND' && r.kind !== 'CELL' && !(DECISION_KINDS as readonly string[]).includes(r.kind)) return refuse(`a ledger record has kind ${JSON.stringify(r.kind)}`);
@@ -337,7 +357,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     if (!roundTime.has(i)) return refuse(`ledger: rounds are not 1 … ${L} (round ${i} missing)`);
     if (i > 1 && !(roundTime.get(i)! > roundTime.get(i - 1)!)) return refuse(`ledger: round ${i}'s time is not after round ${i - 1}'s`);
   }
-  if (input.ledger.some((r) => r.round > L)) return refuse(`ledger: a record of a round after ${L} has no ROUND record`);
+  if (ledgerIn.some((r) => r.round > L)) return refuse(`ledger: a record of a round after ${L} has no ROUND record`);
   if (roundNo !== L + 1) return refuse(`round ${roundNo} is not the ledger's next round ${L + 1}`);
   if (L > 0 && !(now > roundTime.get(L)!)) return refuse(`timeMs is not after round ${L}'s`);
 
@@ -345,7 +365,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
   const demotions = new Map<string, Array<{ round: number; toDay: number }>>();
   const promotion = new Map<string, DecisionRecord>(), servingAt = new Map<string, { round: number; serving: Serving }>();
   const cellRounds = new Set<string>();
-  for (const r of input.ledger) {
+  for (const r of ledgerIn) {
     if (r.kind === 'ROUND') continue;
     if (r.kind === 'CELL') {
       const k = `${r.round}|${r.cell}`;

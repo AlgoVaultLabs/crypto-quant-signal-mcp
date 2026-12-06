@@ -426,12 +426,47 @@ describe('a round that cannot be read is INDETERMINATE and writes nothing', () =
     expect(two.decisions.filter((d) => d.kind === 'PROMOTE').map((d) => d.cell)).toEqual(['BINANCE|1h|long', 'BINANCE|1h|short']);
     refused(sole(inc4, 13, two.ledger), /^cell\(s\) BINANCE\|1h\|long, BINANCE\|1h\|short: /);
     expect(run(sole(inc4, 13, [...two.ledger].reverse())).reason).toBe(run(sole(inc4, 13, two.ledger)).reason);
+    // key order, not ledger order: the short cell's challenger is promoted in round 1, the long cell's in round 2
+    const tS = [...tradesFor(incS, { ...INC_ARM, salt: 11 }), ...tradesFor(cS, { ...CLEAR, salt: 12 })];
+    const s1 = run(roundOf({ conds: [[incS, 'run-0'], [cS, 'run-1']], cells: [cellInOf(incS, incS.id, [cS.id])], trades: tS }));
+    const s2 = run(roundOf({
+      round: 2, ledger: s1.ledger, conds: [[FX_INC, 'run-0'], [incS, 'run-0'], [cL, 'run-2'], [cS, 'run-1']],
+      cells: [cellInOf(FX_INC, FX_INC.id, [cL.id]), cellInOf(incS, cS.id, [])], trades: [...tS, ...tradesFor(FX_INC, INC_ARM), ...tradesFor(cL, CLEAR)],
+    }));
+    expect([s1, s2].map((r) => r.decisions.filter((d) => d.kind === 'PROMOTE').map((d) => d.cell))).toEqual([['BINANCE|1h|short'], ['BINANCE|1h|long']]);
+    refused({ ...sole(inc4, 13, [...s1.ledger, ...s2.ledger]), round: 3, timeMs: timeOfRound(3) }, /^cell\(s\) BINANCE\|1h\|long, BINANCE\|1h\|short: /);
     // the narrow form: an omitted cell its incumbent serves is no refusal
     const none = run(roundOf({
       conds: [[FX_INC, 'run-0'], [incS, 'run-0']], cells: [cellInOf(FX_INC, FX_INC.id, []), cellInOf(incS, incS.id, [])],
       trades: [...tradesFor(FX_INC, INC_ARM), ...tradesFor(incS, { ...INC_ARM, salt: 11 })],
     }));
     expect(run(sole(incS, 11, none.ledger)).verdict).toBe('DECIDED');
+  });
+  it('a refusal names the same element whatever the arrays\' order: each is validated in canonical order (review-1 F2)', () => {
+    const b = fixtureRound(), r1 = run(b);
+    const flip = <T,>(xs: readonly T[], rev: boolean): T[] => (rev ? [...xs].reverse() : [...xs]);
+    const same = (name: string, mk: (rev: boolean) => GateInput): void => {
+      const fwd = run(mk(false)), rev = run(mk(true));
+      expect(fwd.verdict, name).toBe('INDETERMINATE');
+      expect(rev.reason, name).toBe(fwd.reason);
+    };
+    // trades: the first with arm 2, the last with a non-positive stop (the reviewer's probe)
+    const trades = b.trades.map((t, i) => (i === 0 ? { ...t, arm: 2 as 0 } : i === b.trades.length - 1 ? { ...t, stopPct: 0 } : t));
+    same('trades', (rev) => ({ ...b, trades: flip(trades, rev) }));
+    // conditions: both with dials that hash to another id
+    const conds = b.conditions.map((c) => ({ ...c, confidenceFloor: c.confidenceFloor + 1 }));
+    same('conditions', (rev) => ({ ...b, conditions: flip(conds, rev) }));
+    // scores: two of conditions not in the input
+    same('scores', (rev) => ({ ...b, scores: flip([{ ...b.scores[0], conditionId: 'x1' }, { ...b.scores[1], conditionId: 'x2' }], rev) }));
+    // ledger: two records under foreign gates
+    const ledger = r1.ledger.map((x, i) => (i === 0 || i === r1.ledger.length - 1 ? { ...x, gate: String(i).padStart(64, 'f') } : x));
+    same('ledger', (rev) => ({ ...b, round: 2, timeMs: b.timeMs + DAY, ledger: flip(ledger, rev) }));
+    // spread rows: two malformed
+    same('spread rows', (rev) => ({ ...b, spreads: { ...b.spreads, rows: flip([{ venue: 'BINANCE', coin: 'AAA', roundTripPct: -1 }, { venue: 'BYBIT', coin: 'AAA', roundTripPct: NaN }], rev) } }));
+    // cells: one key twice, one of the two with a foreign incumbent
+    same('cells', (rev) => ({ ...b, cells: flip([b.cells[0], { ...b.cells[0], incumbentId: 'nope' }], rev) }));
+    // a cell's challengerIds: two not in the input
+    same('challengerIds', (rev) => ({ ...b, cells: [{ ...b.cells[0], challengerIds: flip(['zz', 'aa'], rev) }] }));
   });
 });
 
