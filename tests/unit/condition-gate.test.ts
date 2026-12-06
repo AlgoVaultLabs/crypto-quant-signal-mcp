@@ -457,6 +457,17 @@ describe('a round that cannot be read is INDETERMINATE and writes nothing', () =
     const r = run({ ...b, trades: b.trades.map((t, i) => (i === r1 ? early : t)) });
     expect([r.verdict, r.reason]).toEqual(['DECIDED', '']);
   });
+  it('refuses an entry or exit outside the Date range (|ms| > 8.64e15) as a malformed entry/exit, naming the trade, never a throw (review-4)', () => {
+    const b = fixtureRound();
+    const id0 = `${b.trades[0].conditionId}|${b.trades[0].arm}|${b.trades[0].callKey}`, idRe = id0.replace(/[|.]/g, '\\$&');
+    const at = (entryMs: number, exitMs: number): GateInput => ({ ...b, trades: b.trades.map((t, i) => (i === 0 ? { ...t, entryMs, exitMs } : t)) });
+    expect(() => run(at(-1e17, -1e17))).not.toThrow();
+    refused(at(-1e17, -1e17), new RegExp(`^trade ${idRe}: entry/exit$`));
+    refused(at(-8.64e15 - 1, -8.64e15 - 1), new RegExp(`^trade ${idRe}: entry/exit$`));
+    refused(at(b.trades[0].entryMs, 8.64e15 + 1), new RegExp(`^trade ${idRe}: entry/exit$`));
+    // the edge of the range is a Date: the live start names it
+    refused(at(-8.64e15, -8.64e15), new RegExp(`^trade ${idRe}: entry on UTC day -271821-04-20, before 2026-12-05`));
+  });
   it('refuses a round that omits a cell a promoted challenger serves, naming every omitted cell, sorted (review-1 F1)', () => {
     const incS = incumbentOf('BINANCE', '1h', 'short', 'S2@4h'), inc4 = incumbentOf('BINANCE', '4h', 'long', 'S2@4h');
     const sole = (inc: Condition, salt: number, ledger: GateRecord[]): GateInput =>

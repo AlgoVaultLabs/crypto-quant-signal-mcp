@@ -147,7 +147,10 @@ const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
  *  row the store can hold. By day, not by instant: T6's arm-1 random entries on that day can precede the instant. An
  *  earlier trade is seen data (T4's corpus, T6's bench replay), never a gate input (review-3 F3). */
 const LIVE_DAY = dayOf(LIVE_FROM_MS);
-const isoDay = (day: number): string => new Date(day * DAY_MS).toISOString().slice(0, 10);
+const isoDay = (day: number): string => new Date(day * DAY_MS).toISOString().split('T')[0];
+/** An instant a Date can hold (ECMAScript time values: |ms| ≤ 8.64e15). Outside it an entry/exit is malformed, so the
+ *  live-start reason's isoDay never throws (review-4). */
+const isInstant = (ms: number): boolean => Number.isInteger(ms) && Math.abs(ms) <= 8.64e15;
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const named = (x: unknown): x is string => typeof x === 'string' && x !== '';
 /** One key element: finite numbers first, in numeric order; anything else after, by its string form. */
@@ -323,7 +326,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     const id = `${t.conditionId}|${t.arm}|${t.callKey}`;
     const bad = (t.arm !== 0 && t.arm !== 1) ? 'arm' : !named(t.callKey) ? 'call_key' : !named(t.era) ? 'era' : !named(t.coin) ? 'coin'
       : !KINDS.includes(t.kind as Trade['kind']) ? 'kind' : !(Number.isFinite(t.stopPct) && t.stopPct > 0) ? 'stop_pct' : !Number.isFinite(t.fundingPct) ? 'funding_pct'
-        : !(t.markPct === null || Number.isFinite(t.markPct)) ? 'mark_pct' : !(Number.isInteger(t.entryMs) && Number.isInteger(t.exitMs) && t.entryMs <= t.exitMs) ? 'entry/exit'
+        : !(t.markPct === null || Number.isFinite(t.markPct)) ? 'mark_pct' : !(isInstant(t.entryMs) && isInstant(t.exitMs) && t.entryMs <= t.exitMs) ? 'entry/exit'
           : dayOf(t.entryMs) < LIVE_DAY ? `entry on UTC day ${isoDay(dayOf(t.entryMs))}, before ${isoDay(LIVE_DAY)}, the live start's day (registry-spec.ts LIVE_FROM_MS): seen data is never a gate input`
             : t.exitMs > now ? 'exit after the round time' : null;
     if (bad !== null) return refuse(`trade ${id}: ${bad}`);
