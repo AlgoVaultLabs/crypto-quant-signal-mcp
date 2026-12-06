@@ -1,0 +1,298 @@
+[
+ {
+  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "PROMOTE",
+  "rule": "R5",
+  "cause": null,
+  "cell": "BINANCE|1h|long",
+  "conditionId": "f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d",
+  "parentId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e",
+  "look": 1,
+  "looks": 1,
+  "alphaLook": 0.004166666666666667,
+  "alphaTested": 0.004166666666666667,
+  "multiple": 0.8383101078500989,
+  "se": 0.12045105966544568,
+  "window": {
+   "fromDay": 21000,
+   "toDay": 21029,
+   "fromMs": 1814400300000,
+   "toMs": 1816941900000,
+   "n": 300,
+   "nRandom": 600,
+   "eras": [
+    "e1:fx"
+   ]
+  },
+  "nEff": 300,
+  "days": 30,
+  "e": 0.55,
+  "eRandom": -0.11499999999999998,
+  "deltaE": 0.665,
+  "lbE": 0.38000000000000006,
+  "ubE": 0.7300000000000001,
+  "lbDeltaE": 0.4599999999999999,
+  "ubDeltaE": 0.86,
+  "servingId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e",
+  "servingE": 0.17000000000000115,
+  "model": {
+   "p": 0.5666666666666667,
+   "k": 2,
+   "c": 0.14999999999999916
+  },
+  "path": null,
+  "score": {
+   "conditionId": "f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d",
+   "era": "e1:fx",
+   "n": null,
+   "nEff": null,
+   "days": null,
+   "maxLosingStreak": null,
+   "maxDrawdownR": null
+  },
+  "reason": "LB(E) 0.38 > 0, LB(ΔE) 0.46 > 0 at α 0.0042, point E 0.55 > the serving condition's 0.17; model (p 0.5667, k 2, c 0.15) registered"
+ },
+ {
+  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "REFUSED",
+  "rule": "R1",
+  "cause": "dials",
+  "cell": "BINANCE|1h|long",
+  "conditionId": "04636b3f8494481461a7580ed7140cbcc02c0d803f8ee7cbfcb57ab32436b0f7",
+  "parentId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e",
+  "look": null,
+  "looks": 0,
+  "alphaLook": 0.004166666666666667,
+  "alphaTested": null,
+  "multiple": null,
+  "se": null,
+  "window": null,
+  "nEff": null,
+  "days": null,
+  "e": null,
+  "eRandom": null,
+  "deltaE": null,
+  "lbE": null,
+  "ubE": null,
+  "lbDeltaE": null,
+  "ubDeltaE": null,
+  "servingId": null,
+  "servingE": null,
+  "model": null,
+  "path": null,
+  "score": {
+   "conditionId": "04636b3f8494481461a7580ed7140cbcc02c0d803f8ee7cbfcb57ab32436b0f7",
+   "era": "e1:fx",
+   "n": null,
+   "nEff": null,
+   "days": null,
+   "maxLosingStreak": null,
+   "maxDrawdownR": null
+  },
+  "reason": "2 dials differ from its parent 71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e (sideRule, floor); exactly one of DIAL_ORDER may"
+ },
+ {
+  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "UNDERPOWERED",
+  "rule": "R2",
+  "cause": "power",
+  "cell": "BINANCE|1h|long",
+  "conditionId": "b4087997bb11e69773f243d2268fababbfb1ec8f4567fb93e915bb016a2ce122",
+  "parentId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e",
+  "look": null,
+  "looks": 0,
+  "alphaLook": 0.004166666666666667,
+  "alphaTested": null,
+  "multiple": 1.9827155117013382,
+  "se": 0.2848828639463892,
+  "window": {
+   "fromDay": 21000,
+   "toDay": 21019,
+   "fromMs": 1814400300000,
+   "toMs": 1816049100000,
+   "n": 40,
+   "nRandom": 80,
+   "eras": [
+    "e1:fx"
+   ]
+  },
+  "nEff": null,
+  "days": null,
+  "e": null,
+  "eRandom": null,
+  "deltaE": null,
+  "lbE": null,
+  "ubE": null,
+  "lbDeltaE": null,
+  "ubDeltaE": null,
+  "servingId": null,
+  "servingE": null,
+  "model": null,
+  "path": null,
+  "score": {
+   "conditionId": "b4087997bb11e69773f243d2268fababbfb1ec8f4567fb93e915bb016a2ce122",
+   "era": "e1:fx",
+   "n": null,
+   "nEff": null,
+   "days": null,
+   "maxLosingStreak": null,
+   "maxDrawdownR": null
+  },
+  "reason": "power multiple 1.9827 > 1 at α_look 0.0042"
+ },
+ {
+  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "DEFERRED",
+  "rule": "R1",
+  "cause": "cap",
+  "cell": "BINANCE|1h|long",
+  "conditionId": "eb3611e543b728b137e062badfd108dc3515dcb0b5366255d9243eee74658d2f",
+  "parentId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e",
+  "look": null,
+  "looks": 0,
+  "alphaLook": 0.004166666666666667,
+  "alphaTested": null,
+  "multiple": null,
+  "se": null,
+  "window": null,
+  "nEff": null,
+  "days": null,
+  "e": null,
+  "eRandom": null,
+  "deltaE": null,
+  "lbE": null,
+  "ubE": null,
+  "lbDeltaE": null,
+  "ubDeltaE": null,
+  "servingId": null,
+  "servingE": null,
+  "model": null,
+  "path": null,
+  "score": {
+   "conditionId": "eb3611e543b728b137e062badfd108dc3515dcb0b5366255d9243eee74658d2f",
+   "era": "e1:fx",
+   "n": null,
+   "nEff": null,
+   "days": null,
+   "maxLosingStreak": null,
+   "maxDrawdownR": null
+  },
+  "reason": "the round judges 3 challengers (first_run_id, condition_id); deferred to a later round"
+ },
+ {
+  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "CELL",
+  "cell": "BINANCE|1h|long",
+  "incumbentId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e",
+  "servingBefore": {
+   "origin": "incumbent",
+   "conditionId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e"
+  },
+  "servingAfter": {
+   "origin": "challenger",
+   "conditionId": "f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d"
+  },
+  "promoted": "f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d",
+  "demoted": null,
+  "outcome": "PROMOTED",
+  "counts": {
+   "PROMOTE": 1,
+   "FAILED_LOOK": 0,
+   "NO_DECISION": 0,
+   "UNDERPOWERED": 1,
+   "INDETERMINATE": 0,
+   "REFUSED": 1,
+   "DEFERRED": 1,
+   "RETIRED": 0,
+   "DEMOTE": 0,
+   "KEEP": 0
+  },
+  "why": "promoted f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d over 71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e"
+ },
+ {
+  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "CELL",
+  "cell": "BINANCE|1h|short",
+  "incumbentId": "f471b9415919ebfd5b91c27eb156d55cae87c79062c1d2aeaa0a72b5d1cbd3a0",
+  "servingBefore": {
+   "origin": "incumbent",
+   "conditionId": "f471b9415919ebfd5b91c27eb156d55cae87c79062c1d2aeaa0a72b5d1cbd3a0"
+  },
+  "servingAfter": {
+   "origin": "incumbent",
+   "conditionId": "f471b9415919ebfd5b91c27eb156d55cae87c79062c1d2aeaa0a72b5d1cbd3a0"
+  },
+  "promoted": null,
+  "demoted": null,
+  "outcome": "NO_CHALLENGER",
+  "counts": {
+   "PROMOTE": 0,
+   "FAILED_LOOK": 0,
+   "NO_DECISION": 0,
+   "UNDERPOWERED": 0,
+   "INDETERMINATE": 0,
+   "REFUSED": 0,
+   "DEFERRED": 0,
+   "RETIRED": 0,
+   "DEMOTE": 0,
+   "KEEP": 0
+  },
+  "why": "none cleared: no challenger; the incumbent f471b9415919ebfd5b91c27eb156d55cae87c79062c1d2aeaa0a72b5d1cbd3a0 is still serving"
+ },
+ {
+  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "ROUND",
+  "t4": "81ac4f2d4bfe14b0e7b0fd3837669d0c3081420fb75ae180fcaccaf861af5fb0",
+  "rhoSha256": "d86571f41cc89a20c8237f00eda0296fb2eb7f0a1a92092f798a2beb48966dd1",
+  "cells": 2,
+  "counts": {
+   "PROMOTE": 1,
+   "FAILED_LOOK": 0,
+   "NO_DECISION": 0,
+   "UNDERPOWERED": 1,
+   "INDETERMINATE": 0,
+   "REFUSED": 1,
+   "DEFERRED": 1,
+   "RETIRED": 0,
+   "DEMOTE": 0,
+   "KEEP": 0
+  },
+  "alphaTotal": 0.025,
+  "maxLooks": 6,
+  "alphaLook": 0.004166666666666667,
+  "holm": [
+   {
+    "k": 1,
+    "alpha": 0.004166666666666667,
+    "tested": [
+     "f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d"
+    ],
+    "passed": [
+     "f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d"
+    ]
+   }
+  ],
+  "looks": [
+   {
+    "conditionId": "f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d",
+    "look": 1,
+    "alphaTested": 0.004166666666666667
+   }
+  ],
+  "alphaSpent": 0.004166666666666667
+ }
+]

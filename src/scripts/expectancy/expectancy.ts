@@ -283,6 +283,9 @@ export interface VersusOpts {
   readonly B: number;
   /** Bootstrap seed, a uint32. No default. */
   readonly seed: number;
+  /** The one-sided level of every bound, in (0, 0.5). Optional: omitted, it is diag-spec.ts `ALPHA` (0.025) and every
+   *  output is byte-identical to a call without it. AOE-CONDITION-GATE-W1 (T7) passes its look's Holm-adjusted α. */
+  readonly alpha?: number;
 }
 
 export type ExpectancyVerdict = 'PASS' | 'FAIL' | 'INDETERMINATE';
@@ -304,8 +307,8 @@ export interface Versus {
 }
 
 const isUint32 = (x: unknown): boolean => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= 0xffffffff;
-const lower = (xs: number[]): number => ciLowerNearestRank(xs, ALPHA) ?? NaN;
-const upper = (xs: number[]): number => { const lo = ciLowerNearestRank(xs.map((x) => -x), ALPHA); return lo === null ? NaN : -lo; };
+const lower = (xs: number[], alpha: number): number => ciLowerNearestRank(xs, alpha) ?? NaN;
+const upper = (xs: number[], alpha: number): number => { const lo = ciLowerNearestRank(xs.map((x) => -x), alpha); return lo === null ? NaN : -lo; };
 /** A mean over two columns of a cluster sum vector: Σ value ÷ Σ weight. */
 const meanOf = (id: string): Stat => ({
   id, m: 2, names: ['mean'], seq: new Uint8Array(0), add: () => false,
@@ -314,12 +317,13 @@ const meanOf = (id: string): Stat => ({
 
 /**
  * E, E_random and ΔE = E − E_random of a cell against its same-bracket random-entry baseline, with one-sided bounds
- * at `ALPHA` from the paired bootstrap of the cell's UTC days, and n_eff beside n. E_random is the stratum-weighted
- * null. PASS needs LB(E) > 0 and LB(ΔE) > 0, at or above both floors; INDETERMINATE is "could not read", never a
- * pass and never a fail.
+ * at `opts.alpha` (default `ALPHA`) from the paired bootstrap of the cell's UTC days, and n_eff beside n. E_random is
+ * the stratum-weighted null. PASS needs LB(E) > 0 and LB(ΔE) > 0, at or above both floors; INDETERMINATE is "could
+ * not read", never a pass and never a fail. The replicates do not depend on alpha: only the bounds' rank does.
  */
 export function versusBaseline(cell: readonly Trade[], random: readonly Trade[], opts: VersusOpts): Versus {
   const a = score(cell), b = score(random);
+  const alpha = opts?.alpha === undefined ? ALPHA : opts.alpha;
   const out: Versus = {
     verdict: 'INDETERMINATE', reason: '', alpha: ALPHA,
     e: NaN, eRandom: NaN, deltaE: NaN, lbE: NaN, ubE: NaN, lbRandom: NaN, ubRandom: NaN, lbDeltaE: NaN, ubDeltaE: NaN,
@@ -333,6 +337,8 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
   }
   if (!(Number.isInteger(opts.B) && opts.B >= 1)) return refuse('opts.B must be a whole number ≥ 1 (no default)');
   if (!isUint32(opts.seed)) return refuse('opts.seed must be a uint32 (no default)');
+  if (!(typeof alpha === 'number' && alpha > 0 && alpha < 0.5)) return refuse('opts.alpha must be a number in (0, 0.5) when given (omitted: ALPHA)');
+  out.alpha = alpha;
   for (const [arm, s] of [['cell', a], ['random', b]] as const) {
     if (s.counts.nonFinite > 0) return refuse(`${arm}: ${s.counts.nonFinite} trade(s) with a non-finite input`);
     if (s.counts.unpriced > 0) return refuse(`${arm}: ${s.counts.unpriced} trade(s) on an unpriced venue (no fee row in venue-fees.ts)`);
@@ -393,7 +399,7 @@ export function versusBaseline(cell: readonly Trade[], random: readonly Trade[],
   const nEff = nEffOf(a.v, a.day);
   const read2: Versus = {
     ...out, e: point[1], eRandom: point[2], deltaE: point[0],
-    lbE: lower(eA), ubE: upper(eA), lbRandom: lower(eR), ubRandom: upper(eR), lbDeltaE: lower(dE), ubDeltaE: upper(dE),
+    lbE: lower(eA, alpha), ubE: upper(eA, alpha), lbRandom: lower(eR, alpha), ubRandom: upper(eR, alpha), lbDeltaE: lower(dE, alpha), ubDeltaE: upper(dE, alpha),
     nEff, days: D, B: opts.B,
   };
   if (![dE, eA, eR].every((xs) => xs.every(Number.isFinite))) return { ...read2, reason: 'a bootstrap replicate is undefined' };
