@@ -369,7 +369,10 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     }
   }
 
-  // 7. what serves each cell now, checked against the ledger
+  // 7. what serves each cell now, checked against the ledger. A cell the ledger shows a promoted challenger serving
+  //    must be in the round: left out, R6 would never watch it (review-1 F1). Every such cell is named, in key order.
+  const omitted = [...servingAt].filter(([k, v]) => v.serving?.origin === 'challenger' && !cellKeys.has(k)).map(([k]) => k).sort(cmp);
+  if (omitted.length > 0) return refuse(`cell(s) ${omitted.join(', ')}: a promoted challenger serves there and the round omits it; R6 judges every promoted condition every round`);
   const servingNow = new Map<string, Condition>();
   for (const cell of cells) {
     const key = cellKeyOf(cell.venue, cell.timeframe, cell.servedSide);

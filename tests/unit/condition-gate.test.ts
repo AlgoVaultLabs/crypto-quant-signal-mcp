@@ -408,6 +408,31 @@ describe('a round that cannot be read is INDETERMINATE and writes nothing', () =
     expect(live.every((t) => t.exitMs > T_DIAG_END_MS && t.exitMs < early)).toBe(true);
     refused({ ...b, timeMs: early, trades: live, spreads: { ...b.spreads, window: { fromMs: early - 2 * DAY, toMs: early - DAY } } }, /sealed \(date\)/);
   });
+  it('refuses a round that omits a cell a promoted challenger serves, naming every omitted cell, sorted (review-1 F1)', () => {
+    const incS = incumbentOf('BINANCE', '1h', 'short', 'S2@4h'), inc4 = incumbentOf('BINANCE', '4h', 'long', 'S2@4h');
+    const sole = (inc: Condition, salt: number, ledger: GateRecord[]): GateInput =>
+      roundOf({ round: 2, ledger, conds: [[inc, 'run-0']], cells: [cellInOf(inc, inc.id, [])], trades: tradesFor(inc, { ...INC_ARM, salt }) });
+    // round 1 promotes f450dbc5 in BINANCE|1h|long; round 2 names only BINANCE|1h|short
+    const r1 = run(fixtureRound());
+    expect(r1.decisions.filter((d) => d.kind === 'PROMOTE').map((d) => d.cell)).toEqual(['BINANCE|1h|long']);
+    refused(sole(incS, 11, r1.ledger), /^cell\(s\) BINANCE\|1h\|long: a promoted challenger serves there and the round omits it/);
+    // two cells served by promoted challengers, both omitted: both named, in key order, whatever the ledger's order
+    const cL = challengerOf(FX_INC, { floor: F + 5 }), cS = challengerOf(incS, { floor: F + 5 });
+    const two = run(roundOf({
+      conds: [[FX_INC, 'run-0'], [incS, 'run-0'], [cL, 'run-1'], [cS, 'run-1']],
+      cells: [cellInOf(FX_INC, FX_INC.id, [cL.id]), cellInOf(incS, incS.id, [cS.id])],
+      trades: [...tradesFor(FX_INC, INC_ARM), ...tradesFor(incS, { ...INC_ARM, salt: 11 }), ...tradesFor(cL, CLEAR), ...tradesFor(cS, { ...CLEAR, salt: 12 })],
+    }));
+    expect(two.decisions.filter((d) => d.kind === 'PROMOTE').map((d) => d.cell)).toEqual(['BINANCE|1h|long', 'BINANCE|1h|short']);
+    refused(sole(inc4, 13, two.ledger), /^cell\(s\) BINANCE\|1h\|long, BINANCE\|1h\|short: /);
+    expect(run(sole(inc4, 13, [...two.ledger].reverse())).reason).toBe(run(sole(inc4, 13, two.ledger)).reason);
+    // the narrow form: an omitted cell its incumbent serves is no refusal
+    const none = run(roundOf({
+      conds: [[FX_INC, 'run-0'], [incS, 'run-0']], cells: [cellInOf(FX_INC, FX_INC.id, []), cellInOf(incS, incS.id, [])],
+      trades: [...tradesFor(FX_INC, INC_ARM), ...tradesFor(incS, { ...INC_ARM, salt: 11 })],
+    }));
+    expect(run(sole(incS, 11, none.ledger)).verdict).toBe('DECIDED');
+  });
 });
 
 // ── R10: the token, the self-test, the CLI ───────────────────────────────────────────────────────────────────────
