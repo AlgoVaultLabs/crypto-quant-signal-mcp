@@ -467,6 +467,13 @@ describe('a round that cannot be read is INDETERMINATE and writes nothing', () =
     same('cells', (rev) => ({ ...b, cells: flip([b.cells[0], { ...b.cells[0], incumbentId: 'nope' }], rev) }));
     // a cell's challengerIds: two not in the input
     same('challengerIds', (rev) => ({ ...b, cells: [{ ...b.cells[0], challengerIds: flip(['zz', 'aa'], rev) }] }));
+    // the ledger's second loop: richRound's round-1 ledger with each of its 3 CELL records twice (review-2)
+    const rich = richRound(), rr = run(rich);
+    const dup = rr.ledger.filter((x): x is CellRecord => x.kind === 'CELL').map((x) => ({ ...x, why: `${x.why} (dup)` }));
+    expect(dup.map((x) => x.cell)).toEqual(['BINANCE|1h|long', 'BINANCE|1h|short', 'BYBIT|1h|long']);
+    const loop2 = (rev: boolean): GateInput => ({ ...rich, round: 2, timeMs: rich.timeMs + DAY, ledger: flip([...rr.ledger, ...dup], rev) });
+    same('ledger loop 2', loop2);
+    expect(run(loop2(false)).reason).toMatch(/^ledger: cell .* has two records in round 1$/);
   });
 });
 
