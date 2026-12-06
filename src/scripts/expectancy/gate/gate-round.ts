@@ -36,6 +36,7 @@
 //       round-trip spread) per trade, from the round's spread table, which names its instrument and window. A coin
 //       missing from the table makes the look INDETERMINATE (spread): no look, no α, never a promotion. Power (R2), the
 //       payoff model and the demotion checks (R6) stay on T4's registered cost basis, the basis of the stored net R.
+// The live start (refused for the whole round): no trade entered on a UTC day before registry-spec.ts LIVE_FROM_MS's.
 // Seals (refused for the whole round): no live trade (exit after T_DIAG_END) before GATE_REGISTERED.liveSealUntilMs;
 // no regime-filter trade on rows from registry-spec.ts REGIME_ROWS_FROM_MS before REGIME_SEAL_UNTIL_MS.
 // A round that cannot be read (a binding, ρ̂, shape, seal or ledger refusal) writes nothing and is INDETERMINATE.
@@ -48,7 +49,7 @@ import { toTrade } from '../bench/bench-sim.js';
 import { DAY_MS, REGISTERED, T_DIAG_END_MS, identifiable, type Registered } from '../bench/bench-spec.js';
 import { bootSeedOf } from '../ceiling/ceiling-pass.js';
 import {
-  DIAL_ORDER, REGIME_ROWS_FROM_MS, REGIME_SEAL_UNTIL_MS, conditionOf, tradedSide, type Condition, type Origin, type SideRule,
+  DIAL_ORDER, LIVE_FROM_MS, REGIME_ROWS_FROM_MS, REGIME_SEAL_UNTIL_MS, conditionOf, tradedSide, type Condition, type Origin, type SideRule,
 } from '../registry/registry-spec.js';
 import { pathStatsOf } from '../registry/registry-score.js';
 import type { ScoreRow, TradeRow } from '../registry/registry-live.js';
@@ -142,6 +143,11 @@ export interface GateDeps { R: Registered | null; G: GateRegistered }
 // ── small pure helpers ──────────────────────────────────────────────────────────────────────────────────────────
 const fin = (x: number | null | undefined): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null);
 const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
+/** The first UTC day a trade may be entered on: the day of registry-spec.ts LIVE_FROM_MS (T3's capture start), the first
+ *  row the store can hold. By day, not by instant: T6's arm-1 random entries on that day can precede the instant. An
+ *  earlier trade is seen data (T4's corpus, T6's bench replay), never a gate input (review-3 F3). */
+const LIVE_DAY = dayOf(LIVE_FROM_MS);
+const isoDay = (day: number): string => new Date(day * DAY_MS).toISOString().slice(0, 10);
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const named = (x: unknown): x is string => typeof x === 'string' && x !== '';
 /** One key element: finite numbers first, in numeric order; anything else after, by its string form. */
@@ -318,7 +324,8 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     const bad = (t.arm !== 0 && t.arm !== 1) ? 'arm' : !named(t.callKey) ? 'call_key' : !named(t.era) ? 'era' : !named(t.coin) ? 'coin'
       : !KINDS.includes(t.kind as Trade['kind']) ? 'kind' : !(Number.isFinite(t.stopPct) && t.stopPct > 0) ? 'stop_pct' : !Number.isFinite(t.fundingPct) ? 'funding_pct'
         : !(t.markPct === null || Number.isFinite(t.markPct)) ? 'mark_pct' : !(Number.isInteger(t.entryMs) && Number.isInteger(t.exitMs) && t.entryMs <= t.exitMs) ? 'entry/exit'
-          : t.exitMs > now ? 'exit after the round time' : null;
+          : dayOf(t.entryMs) < LIVE_DAY ? `entry on UTC day ${isoDay(dayOf(t.entryMs))}, before ${isoDay(LIVE_DAY)}, the live start's day (registry-spec.ts LIVE_FROM_MS): seen data is never a gate input`
+            : t.exitMs > now ? 'exit after the round time' : null;
     if (bad !== null) return refuse(`trade ${id}: ${bad}`);
     if (seenTrade.has(id)) return refuse(`trade ${id} twice`);
     seenTrade.add(id);

@@ -14,7 +14,7 @@ import { versusBaseline, type Trade } from '../../src/scripts/expectancy/expecta
 import { registrationShaOf } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
 import { DAY_MS, REGISTERED, T_DIAG_END_MS } from '../../src/scripts/expectancy/bench/bench-spec.js';
-import { incumbentOf, type Condition } from '../../src/scripts/expectancy/registry/registry-spec.js';
+import { LIVE_FROM_MS, incumbentOf, type Condition } from '../../src/scripts/expectancy/registry/registry-spec.js';
 import { GATE_REGISTERED, alphaLookOf, gateBindRefusal, gateShaOf } from '../../src/scripts/expectancy/gate/gate-spec.js';
 import { pathQuantiles } from '../../src/scripts/expectancy/gate/gate-mc.js';
 import {
@@ -437,6 +437,25 @@ describe('a round that cannot be read is INDETERMINATE and writes nothing', () =
     const live = tradesFor(FX_INC, { ...INC_ARM, fromDay: -170, days: 1 }).map((t) => ({ ...t }));
     expect(live.every((t) => t.exitMs > T_DIAG_END_MS && t.exitMs < early)).toBe(true);
     refused({ ...b, timeMs: early, trades: live, spreads: { ...b.spreads, window: { fromMs: early - 2 * DAY, toMs: early - DAY } } }, /sealed \(date\)/);
+  });
+  it('refuses a trade entered on a UTC day before the live start\'s (registry-spec.ts LIVE_FROM_MS), by day, naming the first in canonical order (review-3 F3)', () => {
+    const b = fixtureRound();
+    const liveDay = Math.floor(LIVE_FROM_MS / DAY), at = (day: number, h: number): number => day * DAY + h * 3_600_000;
+    expect(new Date(liveDay * DAY).toISOString().slice(0, 10)).toBe('2026-12-05');
+    const moved = (i: number, day: number) => ({ ...b.trades[i], entryMs: at(day, 22), exitMs: at(day, 23) });
+    // one trade on the day before the live start's
+    const one1 = b.trades.map((t, i) => (i === 0 ? moved(0, liveDay - 1) : t));
+    const id0 = `${b.trades[0].conditionId}|${b.trades[0].arm}|${b.trades[0].callKey}`;
+    refused({ ...b, trades: one1 }, new RegExp(`^trade ${id0.replace(/[|.]/g, '\\$&')}: entry on UTC day 2026-12-04, before 2026-12-05, the live start's day`));
+    // two such trades: the same reason whatever the order
+    const two = b.trades.map((t, i) => (i === 0 ? moved(0, liveDay - 1) : i === b.trades.length - 1 ? moved(i, liveDay - 300) : t));
+    expect(run({ ...b, trades: [...two].reverse() }).reason).toBe(run({ ...b, trades: two }).reason);
+    // by day, not by instant: an arm-1 random entry on the live start's day, before its instant, is read
+    const r1 = b.trades.findIndex((t) => t.arm === 1);
+    const early = { ...b.trades[r1], entryMs: at(liveDay, 1), exitMs: at(liveDay, 2) };
+    expect(early.entryMs).toBeLessThan(LIVE_FROM_MS);
+    const r = run({ ...b, trades: b.trades.map((t, i) => (i === r1 ? early : t)) });
+    expect([r.verdict, r.reason]).toEqual(['DECIDED', '']);
   });
   it('refuses a round that omits a cell a promoted challenger serves, naming every omitted cell, sorted (review-1 F1)', () => {
     const incS = incumbentOf('BINANCE', '1h', 'short', 'S2@4h'), inc4 = incumbentOf('BINANCE', '4h', 'long', 'S2@4h');
