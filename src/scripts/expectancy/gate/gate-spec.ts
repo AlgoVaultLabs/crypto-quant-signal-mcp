@@ -42,6 +42,10 @@ export interface GateRegistered {
   /** The date seal: a round before this instant may hold no live trade (one that exits after T_DIAG_END): T12's
    *  nightly writes the first live window no earlier. */
   readonly liveSealUntilMs: number;
+  /** The one venue whose cells the gate looks at, promotes and demotes on (PREREGISTRATION-PROCEDURE §4e; ruling
+   *  Q1 of 2026-12-06). Every other venue's cell is a check venue: one CHECK_VENUE record a round, its challengers
+   *  REFUSED (fit venue). */
+  readonly fitVenue: string;
 }
 
 export const GATE_REGISTERED: GateRegistered = Object.freeze({
@@ -57,6 +61,7 @@ export const GATE_REGISTERED: GateRegistered = Object.freeze({
   mcSeed: 'AOE-CONDITION-GATE-W1',
   mcQuantile: 0.99,
   liveSealUntilMs: Date.parse('2027-01-24T10:15:00Z'),
+  fitVenue: 'BINANCE',
 });
 
 /** The stamp every ledger record carries: sha256 of the canonical GATE_REGISTERED. */
@@ -75,5 +80,6 @@ export function gateBindRefusal(R: Registered | null, g: GateRegistered): string
   if (!(g.power > 0.5 && g.power < 1) || !(Number.isInteger(g.maxChallengers) && g.maxChallengers >= 1)) return 'GATE_REGISTERED: power must be in (0.5, 1) and maxChallengers a whole number ≥ 1';
   if (!(Number.isInteger(g.coolDownRounds) && g.coolDownRounds >= 1) || !(Number.isInteger(g.mcRuns) && g.mcRuns >= 100_000)) return 'GATE_REGISTERED: coolDownRounds must be a whole number ≥ 1 and mcRuns ≥ 100,000';
   if (!(g.mcQuantile > 0.5 && g.mcQuantile < 1) || g.mcSeed === '') return 'GATE_REGISTERED: mcQuantile must be in (0.5, 1) and mcSeed named';
+  if (typeof R.slippagePct[g.fitVenue] !== 'number') return `GATE_REGISTERED.fitVenue ${JSON.stringify(g.fitVenue)} has no registered slippage in T4's REGISTERED`;
   return null;
 }

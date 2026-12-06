@@ -28,6 +28,14 @@
 //   R7  a demoted condition stays out coolDownRounds rounds; on re-entry its window starts on the UTC day after both
 //       the last cool-down round and its demotion window, so no trade that informed the demotion is reused.
 //   R8  every cell gets one CELL record a round, naming what serves and why nothing was promoted when nothing was.
+//   Fit venue (PREREGISTRATION-PROCEDURE §4e; ruling Q1 of 2026-12-06): the gate looks, promotes and demotes on
+//       GATE_REGISTERED.fitVenue (BINANCE) cells only. Every other venue's cell gets one CHECK_VENUE record a round, and
+//       its queued challengers are REFUSED (fit venue): no look, no α, and no slot of the round's maxChallengers.
+//   Cost (ruling Q2: the arc ruling of 2026-12-04T20:23): every E the promotion test compares (the challenger's two
+//       arms and the serving condition's comparison E) is charged max(REGISTERED.slippagePct, the coin's measured
+//       round-trip spread) per trade, from the round's spread table, which names its instrument and window. A coin
+//       missing from the table makes the look INDETERMINATE (spread): no look, no α, never a promotion. Power (R2), the
+//       payoff model and the demotion checks (R6) stay on T4's registered cost basis, the basis of the stored net R.
 // Seals (refused for the whole round): no live trade (exit after T_DIAG_END) before GATE_REGISTERED.liveSealUntilMs;
 // no regime-filter trade on rows from registry-spec.ts REGIME_ROWS_FROM_MS before REGIME_SEAL_UNTIL_MS.
 // A round that cannot be read (a binding, ρ̂, shape, seal or ledger refusal) writes nothing and is INDETERMINATE.
@@ -55,6 +63,10 @@ export interface ConditionIn {
 }
 /** One cell (venue, timeframe, served side): its incumbent, what serves it now, and T8's queued challengers. */
 export interface CellIn { venue: string; timeframe: string; servedSide: 'long' | 'short'; incumbentId: string; servingId: string; challengerIds: string[] }
+/** One (venue, coin)'s measured round-trip spread, % of notional: the unit of REGISTERED.slippagePct. */
+export interface SpreadRow { venue: string; coin: string; roundTripPct: number }
+/** The round's spread table (ruling Q2), naming the instrument that measured it and its window. T15 produces it. */
+export interface SpreadTable { instrument: string; window: { fromMs: number; toMs: number }; rows: SpreadRow[] }
 /** A condition's score fields, as T6's score row has them. */
 export type ScoreIn = Pick<ScoreRow, 'conditionId' | 'era' | 'n' | 'nEff' | 'days' | 'maxLosingStreak' | 'maxDrawdownR'>;
 export interface GateInput {
@@ -69,6 +81,8 @@ export interface GateInput {
   scores: ScoreIn[];
   /** The gate's own prior records. */
   ledger: GateRecord[];
+  /** Measured round-trip spreads per (venue, coin): what the promotion test charges above the registered slippage. */
+  spreads: SpreadTable;
 }
 
 // ── the ledger ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -93,6 +107,8 @@ export interface DecisionRecord extends RecordBase {
   window: WindowBounds | null; nEff: number | null; days: number | null;
   e: number | null; eRandom: number | null; deltaE: number | null; lbE: number | null; ubE: number | null; lbDeltaE: number | null; ubDeltaE: number | null;
   servingId: string | null; servingE: number | null;
+  /** A spread-checked look: the round-trip % each coin of its window and of the serving comparison was charged. */
+  chargedPct: Record<string, number> | null;
   /** PROMOTE: the model registered from its window. DEMOTE / KEEP: the model the path was judged against. */
   model: PayoffModel | null;
   path: PathCheck | null;
@@ -101,11 +117,12 @@ export interface DecisionRecord extends RecordBase {
 }
 export interface CellRecord extends RecordBase {
   kind: 'CELL'; cell: string; incumbentId: string; servingBefore: Serving; servingAfter: Serving;
-  promoted: string | null; demoted: string | null; outcome: 'PROMOTED' | 'NO_CHALLENGER' | 'NONE_CLEARED'; counts: Counts; why: string;
+  promoted: string | null; demoted: string | null; outcome: 'PROMOTED' | 'NO_CHALLENGER' | 'NONE_CLEARED' | 'CHECK_VENUE'; counts: Counts; why: string;
 }
 export interface HolmStep { k: number; alpha: number; tested: string[]; passed: string[] }
 export interface RoundRecord extends RecordBase {
-  kind: 'ROUND'; t4: string; rhoSha256: string; cells: number; counts: Counts;
+  kind: 'ROUND'; t4: string; rhoSha256: string; cells: number; counts: Counts; fitVenue: string;
+  spreads: { instrument: string; window: { fromMs: number; toMs: number }; rows: number };
   alphaTotal: number; maxLooks: number; alphaLook: number; holm: HolmStep[];
   looks: Array<{ conditionId: string; look: number; alphaTested: number }>; alphaSpent: number;
 }
@@ -129,6 +146,8 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const named = (x: unknown): x is string => typeof x === 'string' && x !== '';
 export const cellKeyOf = (venue: string, tf: string, side: string): string => `${venue}|${tf}|${side}`;
 const zeroCounts = (): Counts => Object.fromEntries(DECISION_KINDS.map((k) => [k, 0])) as Counts;
+const minOf = (xs: readonly number[]): number | null => (xs.length ? xs.reduce((a, b) => (b < a ? b : a)) : null);
+const maxOf = (xs: readonly number[]): number | null => (xs.length ? xs.reduce((a, b) => (b > a ? b : a)) : null);
 const fmt = (x: number | null): string => (x === null || !Number.isFinite(x) ? 'n/a' : (+x.toFixed(4)).toString());
 
 /** The DIAL_ORDER keys on which two conditions differ, in DIAL_ORDER. */
@@ -169,9 +188,10 @@ export function lookMultiple(cond: Condition, a0: readonly TradeRow[], o: { R: R
   return { se: p.se, multiple, days: p.days };
 }
 
-/** A stored trade as T1 scores it: bench-sim.ts `toTrade` on the condition's bracket, venue and traded side. */
-const t1Of = (cond: Condition, slippagePct: number) => (r: TradeRow): Trade =>
-  toTrade({ kind: r.kind as Trade['kind'], stopPct: r.stopPct, markPct: r.markPct, fundingPct: r.fundingPct, exitIdx: -1 }, cond.bracket, cond.scope.venue, r.coin, tradedSide(cond), slippagePct, r.entryMs);
+/** A stored trade as T1 scores it: bench-sim.ts `toTrade` on the condition's bracket, venue and traded side, at the
+ *  round-trip slippage `slipOf` charges its coin. */
+const t1Of = (cond: Condition, slipOf: (coin: string) => number) => (r: TradeRow): Trade =>
+  toTrade({ kind: r.kind as Trade['kind'], stopPct: r.stopPct, markPct: r.markPct, fundingPct: r.fundingPct, exitIdx: -1 }, cond.bracket, cond.scope.venue, r.coin, tradedSide(cond), slipOf(r.coin), r.entryMs);
 
 /** Canonical trade order: arm, entry, coin, call key (call keys are unique per condition and arm). */
 const tradeOrder = (a: TradeRow, b: TradeRow): number => a.arm - b.arm || a.entryMs - b.entryMs || cmp(a.coin, b.coin) || cmp(a.callKey, b.callKey);
@@ -182,8 +202,7 @@ function windowOf(rows: readonly TradeRow[], fromDay: number): Win {
   const a0 = kept.filter((t) => t.arm === 0), a1 = kept.filter((t) => t.arm === 1);
   const d0 = a0.map((t) => dayOf(t.entryMs));
   const bounds: WindowBounds = {
-    fromDay: d0.length ? Math.min(...d0) : null, toDay: d0.length ? Math.max(...d0) : null,
-    fromMs: a0.length ? Math.min(...a0.map((t) => t.entryMs)) : null, toMs: a0.length ? Math.max(...a0.map((t) => t.exitMs)) : null,
+    fromDay: minOf(d0), toDay: maxOf(d0), fromMs: minOf(a0.map((t) => t.entryMs)), toMs: maxOf(a0.map((t) => t.exitMs)),
     n: a0.length, nRandom: a1.length, eras: [...new Set(kept.map((t) => t.era))].sort(cmp),
   };
   return { a0, a1, bounds };
@@ -211,6 +230,25 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
   try { rho = (JSON.parse(input.rho) as { rho: Record<string, { upper?: unknown }> }).rho; } catch { return refuse('ρ̂: the registered file does not parse'); }
   if (rho === null || typeof rho !== 'object') return refuse('ρ̂: the registered file holds no rho table');
 
+  // 2b. the spread table (ruling Q2): its instrument and its measurement window named, one row per (venue, coin)
+  const sp = input.spreads;
+  if (sp === null || typeof sp !== 'object') return refuse('spreads: no spread table (ruling Q2: a measured round-trip spread % per (venue, coin), naming its instrument and window)');
+  if (!named(sp.instrument)) return refuse('spreads: the table names no instrument');
+  const spw = sp.window;
+  if (spw === null || typeof spw !== 'object' || !Number.isInteger(spw.fromMs) || !Number.isInteger(spw.toMs) || !(spw.fromMs < spw.toMs)) {
+    return refuse('spreads: the table names no measurement window (fromMs < toMs, epoch ms)');
+  }
+  if (spw.toMs > now) return refuse('spreads: the measurement window ends after the round time');
+  if (!Array.isArray(sp.rows)) return refuse('spreads: rows is not an array');
+  const spread = new Map<string, number>();
+  for (const row of sp.rows) {
+    if (!named(row?.venue) || !named(row?.coin)) return refuse('spreads: a row names no venue or coin');
+    const k = `${row.venue}|${row.coin}`;
+    if (!(typeof row.roundTripPct === 'number' && Number.isFinite(row.roundTripPct) && row.roundTripPct >= 0)) return refuse(`spreads: ${k}: roundTripPct ${String(row.roundTripPct)} is not a finite % ≥ 0`);
+    if (spread.has(k)) return refuse(`spreads: ${k} twice`);
+    spread.set(k, row.roundTripPct);
+  }
+
   // 3. conditions: each rebuilt from its dials; its id must be theirs
   const conds = new Map<string, { c: Condition; firstRunId: string }>();
   for (const x of input.conditions) {
@@ -230,7 +268,8 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
 
   // 4. cells
   const cells = [...input.cells].sort((a, b) => cmp(cellKeyOf(a.venue, a.timeframe, a.servedSide), cellKeyOf(b.venue, b.timeframe, b.servedSide)));
-  const cellKeys = new Set<string>(), queuedIn = new Map<string, string>();
+  if (cells.length === 0) return refuse('no cell to judge: the input names no cell');
+  const cellKeys = new Set<string>(), queuedIn = new Map<string, string>(), checkQueued = new Map<string, string>();
   for (const cell of cells) {
     const key = cellKeyOf(cell.venue, cell.timeframe, cell.servedSide);
     if (cellKeys.has(key)) return refuse(`cell ${key} twice`);
@@ -245,10 +284,11 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
       const ch = conds.get(id)?.c;
       if (!ch || ch.origin !== 'challenger') return refuse(`cell ${key}: challenger ${String(id)} is not a challenger in the input`);
       if (!conds.has(ch.parentId as string)) return refuse(`cell ${key}: challenger ${id}'s parent ${ch.parentId} is not in the input`);
-      if (queuedIn.has(id)) return refuse(`challenger ${id} is queued twice (${queuedIn.get(id)}, ${key})`);
-      queuedIn.set(id, key);
+      if (queuedIn.has(id) || checkQueued.has(id)) return refuse(`challenger ${id} is queued twice (${queuedIn.get(id) ?? checkQueued.get(id)}, ${key})`);
+      (cell.venue === G.fitVenue ? queuedIn : checkQueued).set(id, key);
     }
   }
+  if (!cells.some((c) => c.venue === G.fitVenue)) return refuse(`no ${G.fitVenue} cell to judge: the gate looks, promotes and demotes on ${G.fitVenue} cells only (fit venue, PREREGISTRATION-PROCEDURE §4e)`);
 
   // 5. trades and scores
   const byCond = new Map<string, TradeRow[]>(), seenTrade = new Set<string>();
@@ -347,7 +387,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     ...base, kind, rule, cause, cell, conditionId: c.id, parentId: c.parentId, look: null, looks: looksOf.get(c.id) ?? 0,
     alphaLook, alphaTested: null, multiple: null, se: null, window: null, nEff: null, days: null,
     e: null, eRandom: null, deltaE: null, lbE: null, ubE: null, lbDeltaE: null, ubDeltaE: null,
-    servingId: null, servingE: null, model: null, path: null, score: scores.get(c.id) ?? null, reason,
+    servingId: null, servingE: null, chargedPct: null, model: null, path: null, score: scores.get(c.id) ?? null, reason,
   });
   const vOpts = { minNEff: R.minNEff, minDays: R.minDays, B: R.B, seed: bootSeedOf(R.seed) };
   const withV = (d: DecisionRecord, v: Versus, alpha: number): DecisionRecord => ({
@@ -370,9 +410,9 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     return { status: 'POWERED' };
   };
   /** versusBaseline of a window at α, memoized per α (the replicates are α-free, so every α reads one bootstrap). */
-  const versusAt = (c: Condition, w: Win, slip: number) => {
+  const versusAt = (c: Condition, w: Win, slipOf: (coin: string) => number) => {
     const memo = new Map<number, Versus>();
-    const cellT = w.a0.map(t1Of(c, slip)), randT = w.a1.map(t1Of(c, slip));
+    const cellT = w.a0.map(t1Of(c, slipOf)), randT = w.a1.map(t1Of(c, slipOf));
     return (alpha: number): Versus => {
       let v = memo.get(alpha);
       if (!v) { v = versusBaseline(cellT, randT, { ...vOpts, alpha }); memo.set(alpha, v); }
@@ -385,7 +425,8 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
   const put = (cell: string, d: DecisionRecord): void => { const a = decisions.get(cell); if (a) a.push(d); else decisions.set(cell, [d]); };
   const demotedNow = new Map<string, DecisionRecord>();
 
-  // R6: demotion of a promoted serving condition (never an incumbent)
+  // R6: demotion of a promoted serving condition (never an incumbent). Only a fit-venue cell can hold one: the gate
+  // promotes nowhere else, and step 7 refuses a serving condition its ledger did not promote.
   for (const cell of cells) {
     const key = cellKeyOf(cell.venue, cell.timeframe, cell.servedSide), srv = servingNow.get(key)!;
     if (srv.origin !== 'challenger') continue;
@@ -394,7 +435,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     let d: DecisionRecord = { ...blank('KEEP', 'R6', null, key, srv, ''), window: w.bounds, model, servingId: srv.id };
     const slip = R.slippagePct[srv.scope.venue];
     if (typeof slip !== 'number') { put(key, { ...d, cause: 'unreadable', reason: `no registered slippage for ${srv.scope.venue}: the demotion checks could not run` }); continue; }
-    const cellT = w.a0.map(t1Of(srv, slip));
+    const cellT = w.a0.map(t1Of(srv, () => slip));
     const ps = pathStatsOf(cellT, w.a0.map((t) => t.exitMs));
     const nLive = cellT.filter((t) => Number.isFinite(netE([t]).e)).length;
     let byPath = false, byLook = false;
@@ -411,7 +452,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     else if (w.a0.length === 0) why.push('(b) not read: no post-promotion trade');
     else {
       const pd = { multiple: NaN, se: NaN };
-      const at = versusAt(srv, w, slip);
+      const at = versusAt(srv, w, () => slip);
       const r = readWindow(srv, w, slip, rhoU, at, pd);
       d = { ...d, multiple: fin(pd.multiple), se: fin(pd.se) };
       if (r.status === 'POWERED') {
@@ -437,7 +478,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
   const queue = [...queuedIn.keys()].sort((a, b) => cmp(conds.get(a)!.firstRunId, conds.get(b)!.firstRunId) || cmp(a, b));
   const judged = queue.slice(0, G.maxChallengers), deferred = queue.slice(G.maxChallengers);
   const servingIds = new Set([...servingNow.values()].filter((c) => c.origin === 'challenger').map((c) => c.id));
-  interface Look { c: Condition; key: string; w: Win; slip: number; at: (alpha: number) => Versus; d: DecisionRecord }
+  interface Look { c: Condition; key: string; w: Win; slip: number; charged: (coin: string) => number; sw: TradeRow[]; at: (alpha: number) => Versus; d: DecisionRecord }
   const looks: Look[] = [];
   for (const id of judged) {
     const c = condOf(id), key = queuedIn.get(id)!, parent = condOf(c.parentId as string);
@@ -466,12 +507,30 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     if (typeof slip !== 'number') { put(key, { ...dw, kind: 'INDETERMINATE', rule: 'R2', cause: 'unreadable', reason: `no registered slippage for ${c.scope.venue}` }); continue; }
     const rhoU = rhoOf(c);
     if (rhoU === null) { put(key, { ...dw, kind: 'INDETERMINATE', rule: 'R2', cause: 'unreadable', reason: `ρ̂ holds no ${tradedSide(c)}|${c.bracket.id}` }); continue; }
+    // Ruling Q2: every coin the promotion test would charge (both arms, and the serving comparison over the same UTC
+    // days) has a measured spread, or the look is INDETERMINATE (spread) before any α is spent.
+    const srvNow = servingNow.get(key)!, venue = c.scope.venue;
+    const sw = tradesOf(srvNow.id).filter((t) => t.arm === 0 && w.bounds.fromDay !== null && dayOf(t.entryMs) >= w.bounds.fromDay && dayOf(t.entryMs) <= (w.bounds.toDay as number));
+    const coins = [...new Set([...w.a0, ...w.a1, ...sw].map((t) => t.coin))].sort(cmp);
+    const missing = coins.filter((coin) => !spread.has(`${venue}|${coin}`));
+    if (missing.length > 0) {
+      put(key, { ...dw, kind: 'INDETERMINATE', rule: 'R5', cause: 'spread', reason: `INDETERMINATE (spread): no measured spread for ${missing.map((coin) => `${venue}|${coin}`).join(', ')} in the table (${sp.instrument}); never promoted` });
+      continue;
+    }
+    const charged = (coin: string): number => Math.max(slip, spread.get(`${venue}|${coin}`) as number);
+    const chargedPct = Object.fromEntries(coins.map((coin) => [coin, charged(coin)]));
     const pd = { multiple: NaN, se: NaN };
-    const at = versusAt(c, w, slip);
+    const at = versusAt(c, w, charged);
     const r = readWindow(c, w, slip, rhoU, at, pd);
-    const dr = { ...dw, multiple: fin(pd.multiple), se: fin(pd.se) };
+    const dr = { ...dw, multiple: fin(pd.multiple), se: fin(pd.se), chargedPct };
     if (r.status !== 'POWERED') { put(key, { ...dr, kind: r.status, rule: 'R2', cause: r.cause, reason: r.reason }); continue; }
-    looks.push({ c, key, w, slip, at, d: dr });
+    looks.push({ c, key, w, slip, charged, sw, at, d: dr });
+  }
+  const byQueue = (a: string, b: string): number => cmp(conds.get(a)!.firstRunId, conds.get(b)!.firstRunId) || cmp(a, b);
+  const checkList = [...checkQueued.keys()].sort(byQueue);
+  for (const id of checkList) {
+    const c = condOf(id), key = checkQueued.get(id)!;
+    put(key, blank('REFUSED', 'R1', 'fit_venue', key, c, `a ${c.scope.venue} cell is a check venue: the gate looks, promotes and demotes on ${G.fitVenue} cells only (PREREGISTRATION-PROCEDURE §4e); no look, no α`));
   }
   for (const id of deferred) put(queuedIn.get(id)!, blank('DEFERRED', 'R1', 'cap', queuedIn.get(id)!, condOf(id), `the round judges ${G.maxChallengers} challengers (first_run_id, condition_id); deferred to a later round`));
 
@@ -489,12 +548,13 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     let d: DecisionRecord = { ...withV(l.d, v, alpha), look, looks: look, rule: 'R5', cause: null };
     if (pass(v)) {
       const srv = servingNow.get(l.key)!;
-      const ce = netE(l.w.a0.map(t1Of(l.c, l.slip)));
-      const sw = tradesOf(srv.id).filter((t) => t.arm === 0 && dayOf(t.entryMs) >= (l.w.bounds.fromDay as number) && dayOf(t.entryMs) <= (l.w.bounds.toDay as number));
-      const sEras = new Set(sw.map((t) => t.era));
-      const se = sEras.size > 1 ? NaN : netE(sw.map(t1Of(srv, l.slip))).e;
+      const ce = netE(l.w.a0.map(t1Of(l.c, l.charged)));
+      const sEras = new Set(l.sw.map((t) => t.era));
+      const se = sEras.size > 1 ? NaN : netE(l.sw.map(t1Of(srv, l.charged))).e;
       d = { ...d, servingId: srv.id, servingE: fin(se) };
-      const model: PayoffModel = { p: ce.p, k: kOf(l.c.bracket), c: ce.cMean };
+      // The model is registered on T4's cost basis, the basis of the stored net R the demotion path is read on.
+      const reg = netE(l.w.a0.map(t1Of(l.c, () => l.slip)));
+      const model: PayoffModel = { p: reg.p, k: kOf(l.c.bracket), c: reg.cMean };
       if (!Number.isFinite(se)) { settled.push({ l, d: { ...d, kind: 'NO_DECISION', reason: `the serving condition's point E over the same days is undefined (${sEras.size > 1 ? 'pooled eras' : 'no scored trade'}); no promotion` } }); continue; }
       if (!(ce.e > se)) { settled.push({ l, d: { ...d, kind: 'NO_DECISION', reason: `LB(E) and LB(ΔE) > 0, but its point E ${fmt(ce.e)} is not above the serving condition's ${fmt(se)}: the serving condition keeps the cell` } }); continue; }
       if (!Number.isFinite(model.p) || !Number.isFinite(model.c)) { settled.push({ l, d: { ...d, kind: 'NO_DECISION', reason: 'no payoff model can be registered (no decided trade)' } }); continue; }
@@ -523,7 +583,7 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
   // R8: one CELL record per cell, then the ROUND record
   const ledger: GateRecord[] = [], all: DecisionRecord[] = [], roundCounts = zeroCounts();
   const kindOrder = (k: DecisionKind): number => DECISION_KINDS.indexOf(k);
-  const qIndex = new Map(queue.map((id, i) => [id, i] as const));
+  const qIndex = new Map([...queue, ...checkList].map((id, i) => [id, i] as const));
   for (const cell of cells) {
     const key = cellKeyOf(cell.venue, cell.timeframe, cell.servedSide);
     const ds = (decisions.get(key) ?? []).sort((a, b) => {
@@ -538,33 +598,35 @@ export function gateRound(input: GateInput, deps: GateDeps = { R: REGISTERED, G:
     const servingAfter: Serving = { origin: after.origin, conditionId: after.id };
     const demoted = ds.find((d) => d.kind === 'DEMOTE')?.conditionId ?? null;
     const ch = ds.filter((d) => d.kind !== 'DEMOTE' && d.kind !== 'KEEP');
-    const outcome: CellRecord['outcome'] = promoted ? 'PROMOTED' : cell.challengerIds.length === 0 ? 'NO_CHALLENGER' : 'NONE_CLEARED';
+    const outcome: CellRecord['outcome'] = cell.venue !== G.fitVenue ? 'CHECK_VENUE' : promoted ? 'PROMOTED' : cell.challengerIds.length === 0 ? 'NO_CHALLENGER' : 'NONE_CLEARED';
     const serves = servingAfter.origin === 'incumbent' ? `the incumbent ${servingAfter.conditionId} is still serving` : `${servingAfter.conditionId} (promoted) is still serving`;
     const tally = DECISION_KINDS.filter((k) => k !== 'DEMOTE' && k !== 'KEEP' && ch.some((d) => d.kind === k)).map((k) => `${k} ${ch.filter((d) => d.kind === k).length}`).join(', ');
     const dem = demoted ? `demoted ${demoted} (${ds.find((d) => d.kind === 'DEMOTE')!.rule}); ` : '';
-    const why = outcome === 'PROMOTED' ? `${dem}promoted ${promoted!.conditionId} over ${(promoted!.servingId)}`
+    const why = outcome === 'CHECK_VENUE' ? `check venue (§4e): the gate looks, promotes and demotes on ${G.fitVenue} cells only; ${ch.length ? `${ch.length} challenger(s) REFUSED (fit venue)` : 'no challenger'}; ${serves}`
+      : outcome === 'PROMOTED' ? `${dem}promoted ${promoted!.conditionId} over ${(promoted!.servingId)}`
       : outcome === 'NO_CHALLENGER' ? `${dem}none cleared: no challenger; ${serves}`
         : `${dem}none cleared: every challenger ${tally}; ${serves}`;
     ledger.push(...ds);
     all.push(...ds);
     ledger.push({ ...base, kind: 'CELL', cell: key, incumbentId: cell.incumbentId, servingBefore: before, servingAfter, promoted: promoted?.conditionId ?? null, demoted, outcome, counts, why });
   }
-  if (cells.length === 0) return refuse('no cell to judge: the input names no cell');
   ledger.push({
-    ...base, kind: 'ROUND', t4: G.t4RegistrationSha, rhoSha256: rhoSha, cells: cells.length, counts: roundCounts,
+    ...base, kind: 'ROUND', t4: G.t4RegistrationSha, rhoSha256: rhoSha, cells: cells.length, counts: roundCounts, fitVenue: G.fitVenue,
+    spreads: { instrument: sp.instrument, window: { fromMs: spw.fromMs, toMs: spw.toMs }, rows: spread.size },
     alphaTotal: G.alphaTotal, maxLooks: G.maxLooks, alphaLook, holm: holm.steps, looks: lookLog, alphaSpent: lookLog.length * alphaLook,
   });
   return { verdict: 'DECIDED', reason: '', decisions: all, ledger };
 }
 
 // ── the token ───────────────────────────────────────────────────────────────────────────────────────────────────
-/** CONDITION_GATE_VERDICT=DECIDED (exit 0) only when the round judged at least one cell; otherwise INDETERMINATE
+/** CONDITION_GATE_VERDICT=DECIDED (exit 0) only when the round judged at least one fit-venue cell; otherwise INDETERMINATE
  *  (exit 3), and nothing is recorded. The line carries every decision kind's count and the round's α ledger. */
 export function gateTokenOf(r: GateResult): { line: string; code: number } {
   const round = r.ledger.find((x): x is RoundRecord => x.kind === 'ROUND');
-  const cells = r.ledger.filter((x) => x.kind === 'CELL').length;
+  const cellRecs = r.ledger.filter((x): x is CellRecord => x.kind === 'CELL');
+  const cells = cellRecs.filter((x) => x.outcome !== 'CHECK_VENUE').length, checks = cellRecs.length - cells;
   if (r.verdict !== 'DECIDED' || round === undefined || cells < 1) return { line: `${TOKEN}=INDETERMINATE — ${r.reason || 'no cell judged'}; nothing recorded`, code: 3 };
   const counts = DECISION_KINDS.map((k) => `${k}=${round.counts[k]}`).join(' ');
   const holm = round.holm.map((s) => `K${s.k}@${+s.alpha.toFixed(6)}:${s.passed.length}/${s.tested.length}`).join(',') || 'none';
-  return { line: `${TOKEN}=DECIDED — round=${round.round} cells=${cells} ${counts} looks=${round.looks.length} alpha_look=${+round.alphaLook.toFixed(6)} alpha_spent=${+round.alphaSpent.toFixed(6)} holm=${holm}`, code: 0 };
+  return { line: `${TOKEN}=DECIDED — round=${round.round} cells=${cells} check_cells=${checks} ${counts} looks=${round.looks.length} alpha_look=${+round.alphaLook.toFixed(6)} alpha_spent=${+round.alphaSpent.toFixed(6)} holm=${holm}`, code: 0 };
 }

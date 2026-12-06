@@ -20,7 +20,7 @@ import {
   gateRound, gateTokenOf, holmSteps, type CellRecord, type DecisionRecord, type GateInput, type GateRecord, type GateResult, type RoundRecord,
 } from '../../src/scripts/expectancy/gate/gate-round.js';
 import {
-  FX_DAY0, FX_DEPS, FX_G, FX_INC, FX_R, FX_RHO, cellInOf, challengerOf, fixtureRound, gateSelfTest, reversedRound, tradesFor,
+  FX_DAY0, FX_DEPS, FX_G, FX_INC, FX_R, FX_RHO, cellInOf, challengerOf, fixtureRound, fxSpreads, gateSelfTest, reversedRound, tradesFor,
 } from '../../src/scripts/expectancy/gate/gate-self-test.js';
 import {
   CLEAR, F, FLAT, INC_ARM, NEG, THIN, dayIndex, richRound, roundOf, scoreOf, shuffledRound, timeOfRound,
@@ -111,7 +111,7 @@ describe('GATE_REGISTERED: every constant in one object, bound to T4 REGISTERED 
   it('refuses an unbound or out-of-range registration by name, and a round under it writes nothing', () => {
     expect(gateBindRefusal(null, GATE_REGISTERED)).toMatch(/REGISTERED is null/);
     expect(gateBindRefusal(FX_R, GATE_REGISTERED)).toMatch(/hashes to .* \(GATE_REGISTERED\.t4RegistrationSha\)/);
-    for (const [k, v] of [['mcRuns', 99_999], ['maxLooks', 0], ['alphaTotal', 0.5], ['power', 0.5], ['maxChallengers', 0], ['coolDownRounds', 0], ['mcQuantile', 1], ['mcSeed', '']] as const) {
+    for (const [k, v] of [['mcRuns', 99_999], ['maxLooks', 0], ['alphaTotal', 0.5], ['power', 0.5], ['maxChallengers', 0], ['coolDownRounds', 0], ['mcQuantile', 1], ['mcSeed', ''], ['fitVenue', 'NOWHERE']] as const) {
       expect(gateBindRefusal(FX_R, { ...FX_G, [k]: v }), k).not.toBeNull();
     }
     const r = gateRound(fixtureRound(), { R: FX_R, G: GATE_REGISTERED });
@@ -356,7 +356,7 @@ describe('R8: every cell gets one CELL record a round, with the reason when noth
   it('names why nothing was promoted: no challenger, or each challenger\'s decision (mutant 16)', () => {
     const r = run(richRound());
     const cells = cellsOf(r);
-    expect(cells.map((c) => c.cell)).toEqual(['BINANCE|1h|long', 'BINANCE|1h|short']);
+    expect(cells.map((c) => c.cell)).toEqual(['BINANCE|1h|long', 'BINANCE|1h|short', 'BYBIT|1h|long']);
     expect(cells[1]).toMatchObject({ outcome: 'NO_CHALLENGER', promoted: null });
     expect(cells[1].why).toMatch(/^none cleared: no challenger; the incumbent .* is still serving$/);
     const thinOnly = run(cellRound([[C57, 'run-1', THIN]]));
@@ -379,7 +379,7 @@ describe('R9 / AC1.3: the fixture round is byte-equal on a rerun and under any p
   });
   it('the pinned round carries every R1/R2 decision it was built for', () => {
     const kinds = run(richRound()).decisions.map((d) => d.kind).sort();
-    expect(kinds).toEqual(['DEFERRED', 'PROMOTE', 'REFUSED', 'UNDERPOWERED']);
+    expect(kinds).toEqual(['DEFERRED', 'PROMOTE', 'REFUSED', 'REFUSED', 'UNDERPOWERED']);
   });
 });
 
@@ -406,7 +406,7 @@ describe('a round that cannot be read is INDETERMINATE and writes nothing', () =
     const early = Date.parse('2027-01-20T00:00:00Z');
     const live = tradesFor(FX_INC, { ...INC_ARM, fromDay: -170, days: 1 }).map((t) => ({ ...t }));
     expect(live.every((t) => t.exitMs > T_DIAG_END_MS && t.exitMs < early)).toBe(true);
-    refused({ ...b, timeMs: early, trades: live }, /sealed \(date\)/);
+    refused({ ...b, timeMs: early, trades: live, spreads: { ...b.spreads, window: { fromMs: early - 2 * DAY, toMs: early - DAY } } }, /sealed \(date\)/);
   });
 });
 
@@ -415,7 +415,7 @@ describe('R10: CONDITION_GATE_VERDICT=DECIDED|INDETERMINATE, its two-way self-te
   it('DECIDED (exit 0) carries every kind\'s count and the round\'s α ledger; INDETERMINATE (exit 3) otherwise', () => {
     const t = gateTokenOf(run(richRound()));
     expect(t.code).toBe(0);
-    expect(t.line).toMatch(/^CONDITION_GATE_VERDICT=DECIDED — round=1 cells=2 PROMOTE=1 FAILED_LOOK=0 NO_DECISION=0 UNDERPOWERED=1 INDETERMINATE=0 REFUSED=1 DEFERRED=1 RETIRED=0 DEMOTE=0 KEEP=0 looks=1 alpha_look=0\.004167 alpha_spent=0\.004167 holm=K1@0\.004167:1\/1$/);
+    expect(t.line).toMatch(/^CONDITION_GATE_VERDICT=DECIDED — round=1 cells=2 check_cells=1 PROMOTE=1 FAILED_LOOK=0 NO_DECISION=0 UNDERPOWERED=1 INDETERMINATE=0 REFUSED=2 DEFERRED=1 RETIRED=0 DEMOTE=0 KEEP=0 looks=1 alpha_look=0\.004167 alpha_spent=0\.004167 holm=K1@0\.004167:1\/1$/);
     expect(gateTokenOf({ verdict: 'INDETERMINATE', reason: 'x', decisions: [], ledger: [] })).toEqual({ line: 'CONDITION_GATE_VERDICT=INDETERMINATE — x; nothing recorded', code: 3 });
   });
 
@@ -446,10 +446,103 @@ describe('R10: CONDITION_GATE_VERDICT=DECIDED|INDETERMINATE, its two-way self-te
   });
 });
 
+// ── the rulings of 2026-12-06T21:03 (spec § Rulings): Q1 fit venue, Q2 cost ─────────────────────────────────────
+describe('Ruling Q1 (§4e fit venue): the gate looks, promotes and demotes on BINANCE cells only', () => {
+  const BY = incumbentOf('BYBIT', '1h', 'long', 'S2@4h'), BYC = challengerOf(BY, { floor: F + 5 });
+  const withBybit = (binance: Array<[Condition, string]>, bybitRun = 'run-1'): GateInput => roundOf({
+    conds: [[FX_INC, 'run-0'], [BY, 'run-0'], [BYC, bybitRun], ...binance],
+    cells: [cellInOf(FX_INC, FX_INC.id, binance.map(([c]) => c.id)), cellInOf(BY, BY.id, [BYC.id])],
+    trades: [...tradesFor(FX_INC, INC_ARM), ...tradesFor(BY, INC_ARM), ...tradesFor(BYC, CLEAR), ...binance.flatMap(([c]) => tradesFor(c, THIN))],
+  });
+
+  it('the fit venue is registered: GATE_REGISTERED.fitVenue is BINANCE', () => {
+    expect(GATE_REGISTERED.fitVenue).toBe('BINANCE');
+  });
+
+  it('a BYBIT cell gets one CHECK_VENUE record and its clearing challenger is REFUSED (fit venue): no look, no α', () => {
+    const r = run(withBybit([]));
+    const d = one(r, BYC);
+    expect([d.kind, d.rule, d.cause, d.look]).toEqual(['REFUSED', 'R1', 'fit_venue', null]);
+    expect(d.reason).toMatch(/BYBIT.*BINANCE/);
+    const cell = cellsOf(r).find((c) => c.cell === 'BYBIT|1h|long')!;
+    expect(cell).toMatchObject({ outcome: 'CHECK_VENUE', promoted: null, demoted: null, servingAfter: { origin: 'incumbent', conditionId: BY.id }, counts: { REFUSED: 1 } });
+    expect(cell.why).toMatch(/^check venue \(§4e\)/);
+    expect(roundRec(r).looks).toEqual([]);
+    expect(gateTokenOf(r).code).toBe(0);
+  });
+
+  it('a check-venue challenger takes none of the round\'s three slots', () => {
+    const r = run(withBybit([[C57, 'run-2'], [C62, 'run-3'], [C67, 'run-4']]));
+    expect(r.decisions.filter((d) => d.kind === 'DEFERRED')).toEqual([]);
+    for (const c of [C57, C62, C67]) expect(one(r, c).kind).toBe('UNDERPOWERED');
+  });
+
+  it('a round with no BINANCE cell judges nothing: INDETERMINATE, exit 3, nothing recorded', () => {
+    const r = run(roundOf({ conds: [[BY, 'run-0'], [BYC, 'run-1']], cells: [cellInOf(BY, BY.id, [BYC.id])], trades: [...tradesFor(BY, INC_ARM), ...tradesFor(BYC, CLEAR)] }));
+    expect(r.verdict).toBe('INDETERMINATE');
+    expect(r.reason).toMatch(/no BINANCE cell/);
+    expect(r.ledger).toEqual([]);
+    expect(gateTokenOf(r).code).toBe(3);
+  });
+});
+
+describe('Ruling Q2 (cost): every E the promotion test compares is charged max(REGISTERED slippage, the coin\'s measured spread)', () => {
+  const refusedRound = (i: GateInput): GateResult => { const r = run(i); expect(r.verdict, r.reason).toBe('INDETERMINATE'); expect(r.ledger).toEqual([]); return r; };
+
+  it('the spread table must name its instrument and window; a missing or malformed table refuses the round', () => {
+    const b = fixtureRound(), t = b.spreads;
+    const bad: unknown[] = [
+      undefined, { ...t, instrument: '' }, { ...t, window: undefined }, { ...t, window: { fromMs: 2, toMs: 1 } },
+      { ...t, window: { fromMs: b.timeMs - DAY, toMs: b.timeMs + 1 } }, { ...t, rows: [{ venue: 'BINANCE', coin: 'AAA', roundTripPct: -0.01 }] },
+      { ...t, rows: [{ venue: 'BINANCE', coin: 'AAA', roundTripPct: Number.NaN }] }, { ...t, rows: [...t.rows, t.rows[0]] }, { ...t, rows: undefined },
+    ];
+    for (const spreads of bad) expect(refusedRound({ ...b, spreads: spreads as GateInput['spreads'] }).reason, JSON.stringify(spreads)).toMatch(/spread/);
+  });
+
+  it('a coin missing from the table makes the look INDETERMINATE (spread): no look, no α, never promoted', () => {
+    const r = run({ ...fixtureRound(), spreads: fxSpreads([['BINANCE', 'BBB', 0.05], ['BYBIT', 'AAA', 0.05]]) });
+    const d = one(r, C57);
+    expect([d.kind, d.rule, d.cause, d.look]).toEqual(['INDETERMINATE', 'R5', 'spread', null]);
+    expect(d.reason).toMatch(/BINANCE\|AAA/);
+    expect(roundRec(r).looks).toEqual([]);
+    expect(cellsOf(r)[0].servingAfter.conditionId).toBe(FX_INC.id);
+  });
+
+  it('a wide spread on the window\'s coin is charged on both arms: the window that promotes at 0.05 % fails at 1 %', () => {
+    const r = run({ ...fixtureRound(), spreads: fxSpreads([['BINANCE', 'AAA', 1]]) });
+    const d = one(r, C57);
+    expect(d.kind).not.toBe('PROMOTE');
+    expect(d.ubE!).toBeLessThan(0);
+    expect(d.chargedPct).toEqual({ AAA: 1 });
+    expect(roundRec(r).spreads).toEqual({ instrument: 'fixture — not a measurement', window: { fromMs: FX_DAY0 - DAY_MS, toMs: FX_DAY0 }, rows: 1 });
+  });
+
+  it('the serving condition\'s comparison E is charged its own coins\' spreads', () => {
+    const r = run(roundOf({
+      conds: [[FX_INC, 'run-0'], [C57, 'run-1']], cells: [cellInOf(FX_INC, FX_INC.id, [C57.id])],
+      trades: [...tradesFor(FX_INC, { ...INC_ARM, p: 0.8, coin: 'BBB' }), ...tradesFor(C57, CLEAR)],
+      spreads: fxSpreads([['BINANCE', 'AAA', 0.05], ['BINANCE', 'BBB', 1]]),
+    }));
+    const d = one(r, C57);
+    expect(d.kind).toBe('PROMOTE');
+    expect(d.chargedPct).toEqual({ AAA: 0.05, BBB: 1 });
+    expect(d.servingE!).toBeLessThan(d.e!);
+  });
+
+  it('max(): a spread below REGISTERED.slippagePct charges the registered figure, byte for byte; the model keeps the registered cost basis', () => {
+    const base = run(fixtureRound());
+    expect(JSON.stringify(run({ ...fixtureRound(), spreads: fxSpreads([['BINANCE', 'AAA', 0.01], ['BYBIT', 'AAA', 0.05]]) }).ledger)).toBe(JSON.stringify(base.ledger));
+    const wider = one(run({ ...fixtureRound(), spreads: fxSpreads([['BINANCE', 'AAA', 0.2]]) }), C57);
+    expect(wider.kind).toBe('PROMOTE');
+    expect(wider.e!).toBeCloseTo(one(base, C57).e! - 0.15, 9);
+    expect(wider.model).toEqual(one(base, C57).model);
+  });
+});
+
 // ── the pinned GATE_REGISTERED sha (the registration states it) ──────────────────────────────────────────────────
 describe('the registration binds GATE_REGISTERED by sha', () => {
   it('gateShaOf(GATE_REGISTERED) is the sha the registration states', () => {
     expect(gateShaOf(GATE_REGISTERED)).toBe(PINNED_GATE_SHA);
   });
 });
-const PINNED_GATE_SHA = '992fbb279cf09fde411ab0624d791bf380d51165e3a13dbe7308d94007403611';
+const PINNED_GATE_SHA = '2116a982d5eb3662903328c1e9b5cc3f76caff731a071c97d6be765a9876de27';

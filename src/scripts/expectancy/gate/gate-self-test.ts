@@ -12,7 +12,7 @@ import { MIN_TRACKABLE_CONFIDENCE } from '../../../lib/published-population.js';
 import { conditionOf, incumbentOf, tradedSide, type Condition, type Dials } from '../registry/registry-spec.js';
 import type { TradeRow } from '../registry/registry-live.js';
 import { GATE_REGISTERED, TOKEN, gateBindRefusal, type GateRegistered } from './gate-spec.js';
-import { gateRound, gateTokenOf, type CellIn, type ConditionIn, type GateDeps, type GateInput, type GateResult } from './gate-round.js';
+import { gateRound, gateTokenOf, type CellIn, type ConditionIn, type GateDeps, type GateInput, type GateResult, type SpreadTable } from './gate-round.js';
 
 const HOUR_MS = 3_600_000;
 /** The fixture's first UTC day: after every seal (live, 2027-01-24; regime, 2027-06-16). */
@@ -22,12 +22,18 @@ export const FX_RHO = `${JSON.stringify({
   window: { from: new Date(RHO_WINDOW.fromMs).toISOString(), to: new Date(RHO_WINDOW.endMs).toISOString(), source: 'fixture — not a read' },
 })}\n`;
 export const FX_R: Registered = Object.freeze({
-  path: 'fixture', m: 2, seed: 'AOE-CONDITION-GATE-FX', B: 200, minNEff: 10, slippagePct: Object.freeze({ BINANCE: 0.05 }),
+  path: 'fixture', m: 2, seed: 'AOE-CONDITION-GATE-FX', B: 200, minNEff: 10, slippagePct: Object.freeze({ BINANCE: 0.05, BYBIT: 0.05 }),
   skeletonSha: '', deltaR: 0.5, underpowered: Object.freeze([]), rhoSha256: sha256Hex(FX_RHO), inputs: Object.freeze({}), rhoK: 4, minDays: 20,
   windows: Object.freeze({ corpusFromMs: CORPUS_FROM_MS, tDiagEndMs: T_DIAG_END_MS, rhoFromMs: RHO_WINDOW.fromMs, rhoEndMs: RHO_WINDOW.endMs }),
 });
 export const FX_G: GateRegistered = Object.freeze({ ...GATE_REGISTERED, t4RegistrationSha: registrationShaOf(FX_R) });
 export const FX_DEPS: GateDeps = Object.freeze({ R: FX_R, G: FX_G });
+/** A spread table naming its instrument and window, every fixture coin at the registered 0.05 % (so it charges
+ *  exactly what REGISTERED does). Not a measurement. */
+export const fxSpreads = (rows: Array<[string, string, number]> = [['BINANCE', 'AAA', 0.05], ['BYBIT', 'AAA', 0.05]]): SpreadTable => ({
+  instrument: 'fixture — not a measurement', window: { fromMs: FX_DAY0 - DAY_MS, toMs: FX_DAY0 },
+  rows: rows.map(([venue, coin, roundTripPct]) => ({ venue, coin, roundTripPct })),
+});
 
 /** The fixture cell's incumbent: BINANCE 1h long, S2@4h, follow, any regime, the trackable floor. */
 export const FX_INC = incumbentOf('BINANCE', '1h', 'long', 'S2@4h');
@@ -80,7 +86,7 @@ export function tradesFor(c: Condition, s: ArmSpec): TradeRow[] {
 export function fixtureRound(o: { challenger?: Condition } = {}): GateInput {
   const ch = o.challenger ?? challengerOf(FX_INC, { floor: MIN_TRACKABLE_CONFIDENCE + 5 });
   return {
-    round: 1, timeMs: FX_DAY0 + 31 * DAY_MS, rho: FX_RHO,
+    round: 1, timeMs: FX_DAY0 + 31 * DAY_MS, rho: FX_RHO, spreads: fxSpreads(),
     conditions: [conditionInOf(FX_INC, 'run-0'), conditionInOf(ch, 'run-1')],
     cells: [cellInOf(FX_INC, FX_INC.id, [ch.id])],
     trades: [...tradesFor(FX_INC, { fromDay: 0, days: 30, perDay: 10, p: 0.4, pRandom: 0.33, salt: 1 }), ...tradesFor(ch, { fromDay: 0, days: 30, perDay: 10, p: 0.62, pRandom: 0.33, salt: 2 })],
@@ -103,7 +109,7 @@ export function gateSelfTest(seams: { tokenOf?: typeof gateTokenOf; round?: type
   const lines: string[] = [];
   const check = (name: string, ok: boolean): void => { lines.push(`${ok ? 'ok' : 'FAIL'} ${name}`); };
   const counts = { PROMOTE: 0, FAILED_LOOK: 0, NO_DECISION: 0, UNDERPOWERED: 0, INDETERMINATE: 0, REFUSED: 0, DEFERRED: 0, RETIRED: 0, DEMOTE: 0, KEEP: 0 };
-  const roundRec = { gate: 'x', round: 1, timeMs: 1, kind: 'ROUND' as const, t4: 'x', rhoSha256: 'x', cells: 1, counts, alphaTotal: 0.025, maxLooks: 6, alphaLook: 0.025 / 6, holm: [], looks: [], alphaSpent: 0 };
+  const roundRec = { gate: 'x', round: 1, timeMs: 1, kind: 'ROUND' as const, t4: 'x', rhoSha256: 'x', cells: 1, counts, fitVenue: 'BINANCE', spreads: { instrument: 'x', window: { fromMs: 0, toMs: 1 }, rows: 0 }, alphaTotal: 0.025, maxLooks: 6, alphaLook: 0.025 / 6, holm: [], looks: [], alphaSpent: 0 };
   const cellRec = { gate: 'x', round: 1, timeMs: 1, kind: 'CELL' as const, cell: 'c', incumbentId: 'i', servingBefore: { origin: 'incumbent' as const, conditionId: 'i' }, servingAfter: { origin: 'incumbent' as const, conditionId: 'i' }, promoted: null, demoted: null, outcome: 'NO_CHALLENGER' as const, counts, why: 'none cleared: no challenger' };
   const decided: GateResult = { verdict: 'DECIDED', reason: '', decisions: [], ledger: [cellRec, roundRec] };
   const tk = tokenOf(decided);
@@ -119,6 +125,8 @@ export function gateSelfTest(seams: { tokenOf?: typeof gateTokenOf; round?: type
   check('a challenger two dials away is REFUSED (dials) and nothing is promoted', two.verdict === 'DECIDED' && two.decisions.length === 1 && two.decisions[0].kind === 'REFUSED' && two.decisions[0].cause === 'dials');
   const unreg = round({ ...fixtureRound(), rho: FX_RHO.replace('"upper":0', '"upper":0.5') }, FX_DEPS);
   check('an unregistered ρ̂ refuses the round: INDETERMINATE, exit 3, nothing recorded', unreg.verdict === 'INDETERMINATE' && unreg.ledger.length === 0 && tokenOf(unreg).code === 3);
+  const noInstrument = round({ ...fixtureRound(), spreads: { ...fxSpreads(), instrument: '' } }, FX_DEPS);
+  check('a spread table that names no instrument refuses the round: INDETERMINATE, nothing recorded', noInstrument.verdict === 'INDETERMINATE' && noInstrument.ledger.length === 0);
   check('the shipped GATE_REGISTERED binds the shipped T4 REGISTERED by sha', gateBindRefusal(REGISTERED, GATE_REGISTERED) === null);
   return { ok: lines.every((l) => l.startsWith('ok')), lines };
 }

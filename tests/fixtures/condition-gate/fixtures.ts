@@ -7,9 +7,9 @@
 import { DAY_MS } from '../../../src/scripts/expectancy/bench/bench-spec.js';
 import { MIN_TRACKABLE_CONFIDENCE } from '../../../src/lib/published-population.js';
 import { incumbentOf, type Condition } from '../../../src/scripts/expectancy/registry/registry-spec.js';
-import type { CellIn, GateInput, GateRecord, ScoreIn } from '../../../src/scripts/expectancy/gate/gate-round.js';
+import type { CellIn, GateInput, GateRecord, ScoreIn, SpreadTable } from '../../../src/scripts/expectancy/gate/gate-round.js';
 import type { TradeRow } from '../../../src/scripts/expectancy/registry/registry-live.js';
-import { FX_DAY0, FX_INC, FX_RHO, cellInOf, challengerOf, conditionInOf, tradesFor, type ArmSpec } from '../../../src/scripts/expectancy/gate/gate-self-test.js';
+import { FX_DAY0, FX_INC, FX_RHO, cellInOf, challengerOf, conditionInOf, fxSpreads, tradesFor, type ArmSpec } from '../../../src/scripts/expectancy/gate/gate-self-test.js';
 
 export const F = MIN_TRACKABLE_CONFIDENCE;
 /** Arm specs: a window that clears (E and ΔE well above 0), a flat one (E > 0, ΔE ≈ 0), a negative one, a thin one. */
@@ -32,23 +32,26 @@ export interface RoundSpec {
   trades: TradeRow[];
   scores?: ScoreIn[];
   ledger?: GateRecord[];
+  spreads?: SpreadTable;
 }
 export const roundOf = (s: RoundSpec): GateInput => ({
-  round: s.round ?? 1, timeMs: s.timeMs ?? timeOfRound(s.round ?? 1), rho: FX_RHO,
+  round: s.round ?? 1, timeMs: s.timeMs ?? timeOfRound(s.round ?? 1), rho: FX_RHO, spreads: s.spreads ?? fxSpreads(),
   conditions: s.conds.map(([c, run]) => conditionInOf(c, run)), cells: s.cells, trades: s.trades,
   scores: s.scores ?? s.conds.map(([c]) => scoreOf(c)), ledger: s.ledger ?? [],
 });
 
-/** AC1.3's round: two cells; one with four queued challengers (one clears, one is two dials away, one is thin, one is
- *  the fourth by first_run_id), one with none. */
+/** AC1.3's round: three cells. A BINANCE one with four queued challengers (one clears, one is two dials away, one is
+ *  thin, one is the fourth by first_run_id), a BINANCE one with none, and a BYBIT check-venue cell whose challenger is
+ *  refused (fit venue). */
 export function richRound(): GateInput {
   const incS = incumbentOf('BINANCE', '1h', 'short', 'S2@4h');
   const clr = challengerOf(FX_INC, { floor: F + 5 }), two = challengerOf(FX_INC, { floor: F + 10, sideRule: 'fade' });
   const thin = challengerOf(FX_INC, { holdH: 8 }), late = challengerOf(FX_INC, { floor: F + 20 });
+  const incB = incumbentOf('BYBIT', '1h', 'long', 'S2@4h'), chB = challengerOf(incB, { floor: F + 5 });
   return roundOf({
-    conds: [[FX_INC, 'run-0'], [incS, 'run-0'], [clr, 'run-1'], [two, 'run-2'], [thin, 'run-3'], [late, 'run-9']],
-    cells: [cellInOf(FX_INC, FX_INC.id, [clr.id, two.id, thin.id, late.id]), cellInOf(incS, incS.id, [])],
-    trades: [...tradesFor(FX_INC, INC_ARM), ...tradesFor(incS, { ...INC_ARM, salt: 11 }), ...tradesFor(clr, CLEAR), ...tradesFor(thin, THIN), ...tradesFor(late, CLEAR)],
+    conds: [[FX_INC, 'run-0'], [incS, 'run-0'], [incB, 'run-0'], [clr, 'run-1'], [two, 'run-2'], [thin, 'run-3'], [late, 'run-9'], [chB, 'run-1']],
+    cells: [cellInOf(FX_INC, FX_INC.id, [clr.id, two.id, thin.id, late.id]), cellInOf(incS, incS.id, []), cellInOf(incB, incB.id, [chB.id])],
+    trades: [...tradesFor(FX_INC, INC_ARM), ...tradesFor(incS, { ...INC_ARM, salt: 11 }), ...tradesFor(incB, { ...INC_ARM, salt: 12 }), ...tradesFor(clr, CLEAR), ...tradesFor(thin, THIN), ...tradesFor(late, CLEAR), ...tradesFor(chB, CLEAR)],
   });
 }
 

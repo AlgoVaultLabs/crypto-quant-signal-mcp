@@ -1,6 +1,6 @@
 [
  {
-  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "PROMOTE",
@@ -37,6 +37,9 @@
   "ubDeltaE": 0.86,
   "servingId": "71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e",
   "servingE": 0.17000000000000115,
+  "chargedPct": {
+   "AAA": 0.05
+  },
   "model": {
    "p": 0.5666666666666667,
    "k": 2,
@@ -55,7 +58,7 @@
   "reason": "LB(E) 0.38 > 0, LB(ΔE) 0.46 > 0 at α 0.0042, point E 0.55 > the serving condition's 0.17; model (p 0.5667, k 2, c 0.15) registered"
  },
  {
-  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "REFUSED",
@@ -82,6 +85,7 @@
   "ubDeltaE": null,
   "servingId": null,
   "servingE": null,
+  "chargedPct": null,
   "model": null,
   "path": null,
   "score": {
@@ -96,7 +100,7 @@
   "reason": "2 dials differ from its parent 71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e (sideRule, floor); exactly one of DIAL_ORDER may"
  },
  {
-  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "UNDERPOWERED",
@@ -133,6 +137,9 @@
   "ubDeltaE": null,
   "servingId": null,
   "servingE": null,
+  "chargedPct": {
+   "AAA": 0.05
+  },
   "model": null,
   "path": null,
   "score": {
@@ -147,7 +154,7 @@
   "reason": "power multiple 1.9827 > 1 at α_look 0.0042"
  },
  {
-  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "DEFERRED",
@@ -174,6 +181,7 @@
   "ubDeltaE": null,
   "servingId": null,
   "servingE": null,
+  "chargedPct": null,
   "model": null,
   "path": null,
   "score": {
@@ -188,7 +196,7 @@
   "reason": "the round judges 3 challengers (first_run_id, condition_id); deferred to a later round"
  },
  {
-  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "CELL",
@@ -220,7 +228,7 @@
   "why": "promoted f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d over 71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e"
  },
  {
-  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "CELL",
@@ -252,24 +260,107 @@
   "why": "none cleared: no challenger; the incumbent f471b9415919ebfd5b91c27eb156d55cae87c79062c1d2aeaa0a72b5d1cbd3a0 is still serving"
  },
  {
-  "gate": "9173d07eb116fde0363e1d52074855c686e91792a6ad0b96b92fc27475abef67",
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "REFUSED",
+  "rule": "R1",
+  "cause": "fit_venue",
+  "cell": "BYBIT|1h|long",
+  "conditionId": "6838d3530930ff7b9e81198d425a80a9abbaeed8006680362a60e401271ee016",
+  "parentId": "a7c92d1faac9035fddaf47815679a4fd547d88f287b594bf4738e5f8de8394de",
+  "look": null,
+  "looks": 0,
+  "alphaLook": 0.004166666666666667,
+  "alphaTested": null,
+  "multiple": null,
+  "se": null,
+  "window": null,
+  "nEff": null,
+  "days": null,
+  "e": null,
+  "eRandom": null,
+  "deltaE": null,
+  "lbE": null,
+  "ubE": null,
+  "lbDeltaE": null,
+  "ubDeltaE": null,
+  "servingId": null,
+  "servingE": null,
+  "chargedPct": null,
+  "model": null,
+  "path": null,
+  "score": {
+   "conditionId": "6838d3530930ff7b9e81198d425a80a9abbaeed8006680362a60e401271ee016",
+   "era": "e1:fx",
+   "n": null,
+   "nEff": null,
+   "days": null,
+   "maxLosingStreak": null,
+   "maxDrawdownR": null
+  },
+  "reason": "a BYBIT cell is a check venue: the gate looks, promotes and demotes on BINANCE cells only (PREREGISTRATION-PROCEDURE §4e); no look, no α"
+ },
+ {
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "round": 1,
+  "timeMs": 1817078400000,
+  "kind": "CELL",
+  "cell": "BYBIT|1h|long",
+  "incumbentId": "a7c92d1faac9035fddaf47815679a4fd547d88f287b594bf4738e5f8de8394de",
+  "servingBefore": {
+   "origin": "incumbent",
+   "conditionId": "a7c92d1faac9035fddaf47815679a4fd547d88f287b594bf4738e5f8de8394de"
+  },
+  "servingAfter": {
+   "origin": "incumbent",
+   "conditionId": "a7c92d1faac9035fddaf47815679a4fd547d88f287b594bf4738e5f8de8394de"
+  },
+  "promoted": null,
+  "demoted": null,
+  "outcome": "CHECK_VENUE",
+  "counts": {
+   "PROMOTE": 0,
+   "FAILED_LOOK": 0,
+   "NO_DECISION": 0,
+   "UNDERPOWERED": 0,
+   "INDETERMINATE": 0,
+   "REFUSED": 1,
+   "DEFERRED": 0,
+   "RETIRED": 0,
+   "DEMOTE": 0,
+   "KEEP": 0
+  },
+  "why": "check venue (§4e): the gate looks, promotes and demotes on BINANCE cells only; 1 challenger(s) REFUSED (fit venue); the incumbent a7c92d1faac9035fddaf47815679a4fd547d88f287b594bf4738e5f8de8394de is still serving"
+ },
+ {
+  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "ROUND",
-  "t4": "81ac4f2d4bfe14b0e7b0fd3837669d0c3081420fb75ae180fcaccaf861af5fb0",
+  "t4": "ed571440dcde61280cafdf88a96aa9aa350d56c7399410d79593f8712d5c00a2",
   "rhoSha256": "d86571f41cc89a20c8237f00eda0296fb2eb7f0a1a92092f798a2beb48966dd1",
-  "cells": 2,
+  "cells": 3,
   "counts": {
    "PROMOTE": 1,
    "FAILED_LOOK": 0,
    "NO_DECISION": 0,
    "UNDERPOWERED": 1,
    "INDETERMINATE": 0,
-   "REFUSED": 1,
+   "REFUSED": 2,
    "DEFERRED": 1,
    "RETIRED": 0,
    "DEMOTE": 0,
    "KEEP": 0
+  },
+  "fitVenue": "BINANCE",
+  "spreads": {
+   "instrument": "fixture — not a measurement",
+   "window": {
+    "fromMs": 1814313600000,
+    "toMs": 1814400000000
+   },
+   "rows": 2
   },
   "alphaTotal": 0.025,
   "maxLooks": 6,
