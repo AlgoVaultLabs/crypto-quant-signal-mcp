@@ -690,5 +690,10 @@ describe('the registration binds GATE_REGISTERED by sha', () => {
     expect(/(?:^|[\s·])seed:\s*([^\s·,;|]+)/.exec(base)?.[1]).toBe(REGISTERED!.seed);
     expect(line('BRACKET_MENU').split(/[\s,]+/).filter(Boolean)).toEqual(BRACKET_MENU.map((b) => b.id));
   });
+  it('it states T4\'s ρ̂ sha, and its FIT_VENUE `from` date is the UTC day of registry-spec.ts LIVE_FROM_MS (review-3)', () => {
+    expect(md).toContain(`\`${REGISTERED!.rhoSha256}\``);
+    const from = /(?:^|[\s·])from\s+(\d{4}-\d{2}-\d{2})(?![\d-])/.exec(line('FIT_VENUE'))?.[1];
+    expect(from).toBe(new Date(Math.floor(LIVE_FROM_MS / DAY_MS) * DAY_MS).toISOString().slice(0, 10));
+  });
 });
 const PINNED_GATE_SHA = '2116a982d5eb3662903328c1e9b5cc3f76caff731a071c97d6be765a9876de27';
