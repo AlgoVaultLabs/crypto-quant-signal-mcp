@@ -1,8 +1,8 @@
 // expectancy/gate/gate-run.ts — AOE-CONDITION-GATE-W1 (ARC-AOE-AUTOTUNE T7): the promotion gate's entry point.
 //
 // T10 runs one round over a JSON input file; the gate itself is pure (gate-round.ts `gateRound`):
-//   --input FILE   the round: { round, timeMs, conditions, cells, trades, scores, ledger } (gate-round.ts GateInput
-//                  without `rho`)
+//   --input FILE   the round: { round, timeMs, conditions, cells, trades, scores, ledger, spreads } (gate-round.ts
+//                  GateInput without `rho`)
 //   --rho FILE     T4's registered ρ̂ file (bench-pass.ts `rhoArgRefusal`: its window, source and sha256)
 //   --out FILE     where a DECIDED round's { decisions, ledger } JSON is written; nothing is written otherwise
 //   --self-test    the token's and the rounds' two-way self-test (CONDITION_GATE_SELFTEST=PASS|FAIL)

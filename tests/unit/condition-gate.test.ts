@@ -5,13 +5,14 @@
 // Each spec mutant of CH1 turns at least one test here red; the vault evidence file records the mutation run.
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALPHA } from '../../src/scripts/regime-diag/diag-spec.js';
 import { CLUSTER_EDGE_CONTRACT } from '../../src/scripts/dwr-cluster-edge.js';
 import { versusBaseline, type Trade } from '../../src/scripts/expectancy/expectancy.js';
 import { registrationShaOf } from '../../src/scripts/expectancy/bench/bench-pass.js';
+import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
 import { DAY_MS, REGISTERED, T_DIAG_END_MS } from '../../src/scripts/expectancy/bench/bench-spec.js';
 import { incumbentOf, type Condition } from '../../src/scripts/expectancy/registry/registry-spec.js';
 import { GATE_REGISTERED, alphaLookOf, gateBindRefusal, gateShaOf } from '../../src/scripts/expectancy/gate/gate-spec.js';
@@ -608,8 +609,38 @@ describe('Ruling Q2 (cost): every E the promotion test compares is charged max(R
 
 // ── the pinned GATE_REGISTERED sha (the registration states it) ──────────────────────────────────────────────────
 describe('the registration binds GATE_REGISTERED by sha', () => {
+  const file = join(ROOT, GATE_REGISTERED.path);
+  const md = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const line = (key: string): string => (new RegExp(`^${key}:(.*)$`, 'm').exec(md)?.[1] ?? '').replace(/`/g, '').trim();
+  /** The rows of the first table after a heading matching `re`, as trimmed cells with backticks dropped. */
+  const table = (re: RegExp): string[][] => {
+    const m = re.exec(md);
+    if (!m) return [];
+    const after = md.slice(m.index + m[0].length), end = after.search(/^#{1,6}\s/m);
+    const lines = (end === -1 ? after : after.slice(0, end)).split('\n').map((l) => l.trim()).filter((l) => l.startsWith('|'));
+    return lines.slice(2).map((l) => l.split('|').slice(1, -1).map((c) => c.replace(/`/g, '').trim()));
+  };
   it('gateShaOf(GATE_REGISTERED) is the sha the registration states', () => {
     expect(gateShaOf(GATE_REGISTERED)).toBe(PINNED_GATE_SHA);
+  });
+  it('the registration exists and states gateShaOf and t4RegistrationSha exactly as the code pins them', () => {
+    expect(md.length, GATE_REGISTERED.path).toBeGreaterThan(0);
+    expect(md).toContain(`\`${PINNED_GATE_SHA}\``);
+    expect(md).toContain(`\`${GATE_REGISTERED.t4RegistrationSha}\``);
+    expect(registrationShaOf(REGISTERED!)).toBe(GATE_REGISTERED.t4RegistrationSha);
+  });
+  it('its GATE_REGISTERED table is gate-spec.ts GATE_REGISTERED, constant for constant', () => {
+    const got = Object.fromEntries(table(/^## GATE_REGISTERED\b.*$/m).map(([k, v]) => [k, v]));
+    const want = Object.fromEntries(Object.entries(GATE_REGISTERED).map(([k, v]) => [k, k === 'liveSealUntilMs' ? new Date(v as number).toISOString() : String(v)]));
+    expect(got).toEqual(want);
+  });
+  it('its §4e and §4f lines carry the fit venue, T4\'s seed and m, and the whole bracket menu', () => {
+    expect(/^[A-Z]+/.exec(line('FIT_VENUE'))?.[0]).toBe(GATE_REGISTERED.fitVenue);
+    expect(line('FIT_VENUE')).toMatch(/·\s*check:\s*BYBIT$/);
+    const base = line('BASELINE');
+    expect(Number(/(?:^|[\s·])m:\s*(\d+)/.exec(base)?.[1])).toBe(REGISTERED!.m);
+    expect(/(?:^|[\s·])seed:\s*([^\s·,;|]+)/.exec(base)?.[1]).toBe(REGISTERED!.seed);
+    expect(line('BRACKET_MENU').split(/[\s,]+/).filter(Boolean)).toEqual(BRACKET_MENU.map((b) => b.id));
   });
 });
 const PINNED_GATE_SHA = '2116a982d5eb3662903328c1e9b5cc3f76caff731a071c97d6be765a9876de27';
