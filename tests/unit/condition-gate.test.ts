@@ -316,6 +316,35 @@ describe('R6–R7: a promoted condition is demoted only on its own model\'s p99 
     expect(cellsOf(r)[0]).toMatchObject({ demoted: C57.id, servingAfter: { origin: 'incumbent', conditionId: FX_INC.id } });
   });
 
+  it('R6a reads the whole post-promotion path across eras; R6b is not read on a window of two eras; no score-row era check (review-3 F1)', () => {
+    /** C57's post-promotion trades: days 32–34 in era e1, days 35–36 in era e2; its score row says `scoreEra`. */
+    const twoEras = (a: Array<'target' | 'stop'>, b: Array<'target' | 'stop'>, scoreEra: string): GateInput => {
+      const base = fixtureRound();
+      return {
+        ...base, round: 2, timeMs: FX_DAY0 + 38 * DAY_MS, ledger: r1.ledger, cells: [cellInOf(FX_INC, C57.id, [])],
+        scores: base.scores.map((s) => (s.conditionId === C57.id ? { ...s, era: scoreEra } : s)),
+        trades: [...base.trades, ...tradesFor(C57, { ...POST(a), days: 3 }), ...tradesFor(C57, { ...POST(b), fromDay: 35, days: 2, era: 'e2:fx', salt: 23 }), ...tradesFor(FX_INC, { ...INC_ARM, fromDay: 32, days: 5, salt: 22 })],
+      };
+    };
+    const pooled = /\(b\) not read: the post-promotion window spans 2 eras \(pooled\)/;
+    // a losing run of 9 across the era boundary (4 stops closing e1, 5 opening e2): past the model's p99 → DEMOTE (R6a)
+    const promo = one(r1, C57);
+    const q = pathQuantiles(promo.model!, 40, { runs: GATE_REGISTERED.mcRuns, seed: GATE_REGISTERED.mcSeed, q: GATE_REGISTERED.mcQuantile });
+    const a = Array.from({ length: 24 }, (_, j): 'target' | 'stop' => (j >= 20 ? 'stop' : 'target'));
+    const b = Array.from({ length: 16 }, (_, j): 'target' | 'stop' => (j < 5 ? 'stop' : 'target'));
+    const dem = one(run(twoEras(a, b, 'e9:other')), C57);
+    expect(dem.window!.eras).toEqual(['e1:fx', 'e2:fx']);
+    expect([dem.kind, dem.rule]).toEqual(['DEMOTE', 'R6a']);
+    expect(dem.path).toMatchObject({ n: 40, maxLosingStreak: 9, streakQ: q.streak });
+    expect(9).toBeGreaterThan(q.streak);
+    expect(dem.reason).toMatch(pooled);
+    // inside the p99 across eras → KEEP, path read, (b) named as not read
+    const keep = one(run(twoEras(Array(24).fill('target'), Array(16).fill('target'), 'e9:other')), C57);
+    expect([keep.kind, keep.rule]).toEqual(['KEEP', 'R6']);
+    expect(keep.path).toMatchObject({ n: 40, maxLosingStreak: 0 });
+    expect(keep.reason).toMatch(pooled);
+  });
+
   it('a powered negative post-promotion window DEMOTES by R6b', () => {
     const base = fixtureRound();
     const r = run({ ...base, round: 2, timeMs: FX_DAY0 + 60 * DAY_MS, ledger: r1.ledger, cells: [cellInOf(FX_INC, C57.id, [])], trades: [...base.trades, ...tradesFor(C57, { ...NEG, fromDay: 32, days: 25 }), ...tradesFor(FX_INC, { ...INC_ARM, fromDay: 32, days: 25, salt: 22 })] });
