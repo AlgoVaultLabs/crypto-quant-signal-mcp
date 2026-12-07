@@ -1086,13 +1086,36 @@ function flipSentence(ledger: FactorLedger, call: string, driver: FactorRow | nu
   return `Turns directional if ${change}`;
 }
 
+/** The non-default verdict rules this renderer can disclose. `M` (today's rule) is never one. */
+export type DeclaredRuleVariant = 'F' | 'H';
+
+/**
+ * The sentence each non-default verdict rule is disclosed with. Public copy, number-free.
+ *
+ * APPROVED by Mr.1 (first switch: 3m), 2026-10-31 — the F sentence. The H sentence stays
+ * unreachable while the registry refuses H. Moved here VERBATIM from an inline ternary by
+ * SIGNAL-REASONING-SERVED-LEAD-W1; the words are unchanged.
+ *
+ * A `Record` over the option's own union, so a new variant cannot reach the renderer without its
+ * sentence: widening `DeclaredRuleVariant` without a row here is a tsc error. The ternary it
+ * replaces sent anything that was not `'F'` to the HOLD sentence.
+ *
+ * EXPORTED because `tests/unit/reasoning-lead-agrees-with-call.test.ts` iterates it, so the
+ * lead-sentence invariant covers every declared variant without anyone editing the test.
+ */
+export const RULE_VARIANT_SENTENCE: Readonly<Record<DeclaredRuleVariant, string>> = {
+  F: 'Fade rule active for this timeframe and trend, so the call is the opposite side of this reading',
+  H: 'Hold rule active for this timeframe and trend, so this reading is not called',
+};
+
 /**
  * Project the ledger to the public `reasoning` string.
  *
  * Pure and total. The invariants the gate pins — only `contributes:true` rows may be
  * named as drivers, every named direction matches the ledger's, exactly three
- * sentences, `<=280` chars — are properties of THIS function, so a future edit that
- * breaks one turns a test red rather than shipping a contradiction.
+ * sentences, `<=280` chars, and sentence 1 never argues against the SERVED call (under a
+ * verdict-rule variant the rule sentence leads) — are properties of THIS function, so a
+ * future edit that breaks one turns a test red rather than shipping a contradiction.
  */
 export function renderVerdictReasoning(
   ledger: FactorLedger,
@@ -1120,11 +1143,13 @@ export function renderVerdictReasoning(
      * fade (the call is the opposite side of the reading the ledger describes); `'H'` = a hold.
      * Absent ⇒ today's rule served it, and every sentence below is byte-unchanged.
      *
-     * APPROVED by Mr.1 (first switch: 3m), 2026-10-31 — the F sentence and the cadence sentence
-     * below, the latter as edited at approval. The H sentence stays unreachable while H is refused.
-     * Number-free by construction.
+     * APPROVED by Mr.1 (first switch: 3m), 2026-10-31 — the F sentence (`RULE_VARIANT_SENTENCE`)
+     * and the cadence sentence below, the latter as edited at approval. The H sentence stays
+     * unreachable while H is refused. Number-free by construction.
+     *
+     * SIGNAL-REASONING-SERVED-LEAD-W1: when set, the rule sentence LEADS (see `assemble`).
      */
-    ruleVariant?: 'F' | 'H';
+    ruleVariant?: DeclaredRuleVariant;
   } = {},
 ): string {
   const { rows, netDirection, counterweight } = ledger;
@@ -1191,12 +1216,11 @@ export function renderVerdictReasoning(
       ? `Underlying market closed and the book is not trading, so the ${opts.suppressedSide}${conviction} was withheld until it reopens`
       : `Book not trading: ${bars}, so the ${opts.suppressedSide}${conviction} was withheld`;
   } else if (opts.ruleVariant) {
-    // SIGNAL-VERDICT-RULE-REGISTRY-W1: the served call is NOT the reading slot 1 describes, so the
-    // reader must be told before anything else. A suppressed call is HOLD before a variant can
-    // apply, so the two states cannot co-occur.
-    s2 = opts.ruleVariant === 'F'
-      ? 'Fade rule active for this timeframe and trend, so the call is the opposite side of this reading'
-      : 'Hold rule active for this timeframe and trend, so this reading is not called';
+    // SIGNAL-VERDICT-RULE-REGISTRY-W1: the served call is NOT the reading s1 describes, so the
+    // reader must be told before anything else — which `assemble` below makes literal by putting
+    // this sentence FIRST. A suppressed call is HOLD before a variant can apply, so the two states
+    // cannot co-occur.
+    s2 = RULE_VARIANT_SENTENCE[opts.ruleVariant];
   } else if (opts.marketClosed) {
     // A TradFi perp whose cash market is shut is priced off a CAPPED synthetic index,
     // so the directional read is provisional. This used to ride as a 4th appended
@@ -1257,16 +1281,38 @@ export function renderVerdictReasoning(
   // >280 fallback would replace slot 2 — i.e. DELETE the very explanation this wave adds, and
   // do it only on the longest responses, which is the worst possible way to lose it.
   const join = (a: string, b: string, c: string) => [a, b, c].map((s) => s.replace(/\.*$/, '')).join('. ') + '.';
-  let out = join(s1, s2, s3);
+
+  // ── Slot ORDER: sentence 1 must explain the SERVED call ──
+  //
+  // SIGNAL-REASONING-SERVED-LEAD-W1. Every one-line consumer shows sentence 1 ALONE: the MCP
+  // digest's `trimReasoning`, the bot's `_trim_reasoning` mirror, and through them the weekly
+  // Telegram showcase, `/scan`, `/scanwatch` and the dev.to showcase. Under a variant the served
+  // call is the opposite side of (F), or withheld from (H), the reading s1 describes, so leading
+  // with s1 published a reason arguing AGAINST the call it sat under. Measured: the 2026-12-07
+  // weekly showcase printed `PIEVERSE — SELL … TRENDING_UP` over "Regime is trending up on the
+  // moving-average cross → bullish"; the fade disclosure was cut away with sentence 2.
+  //
+  // So under a variant the rule sentence LEADS and the reading follows it. Every other state is
+  // byte-unchanged, because there the driver agrees with the served call by construction: it is
+  // chosen to agree with the net, and rule M serves the net's side or HOLD.
+  //
+  // Placement only — every sentence is the approved one, unchanged. Pinned in three legs by
+  // `tests/unit/reasoning-lead-agrees-with-call.test.ts`: the producer declares every change of
+  // side; the renderer leads with every declared variant's sentence; and the real producer
+  // through the real digest consumer never puts the other side in the 💡 line.
+  const assemble = (reading: string, context: string, flip: string) =>
+    opts.ruleVariant ? join(context, reading, flip) : join(reading, context, flip);
+
+  let out = assemble(s1, s2, s3);
   if (out.length > REASONING_MAX_CHARS && !counterweight && !opts.marketClosed && !opts.suppressedSide && !opts.ruleVariant) {
     const ctx = others.filter((r) => r.factor === 'regime' || r.factor === 'breakout_pending' || r.factor === 'oi_change_pct');
-    if (ctx.length) out = join(s1, clauseFor(ctx[0]), s3);
+    if (ctx.length) out = assemble(s1, clauseFor(ctx[0]), s3);
   }
   if (out.length > REASONING_MAX_CHARS && !opts.marketClosed && !opts.suppressedSide && !opts.ruleVariant) {
     const short = counterweight
       ? `Against: ${counterweight.factor.replace(/_/g, ' ')} reads ${counterweight.direction}`
       : 'Nothing else cleared its threshold';
-    out = join(s1, short, s3);
+    out = assemble(s1, short, s3);
   }
   // Last resort on a SUPPRESSED response only: degrade slot 1, never slot 2. The driver
   // sentence is the one the reader can most afford to lose here, because the withheld call and
@@ -1275,9 +1321,10 @@ export function renderVerdictReasoning(
   if (out.length > REASONING_MAX_CHARS && opts.suppressedSide) {
     out = join(`Signal computed ${netDirection}`, s2, s3);
   }
-  // Same last resort under a variant: slot 2 carries the rule, so slot 1 is the one to shorten.
+  // Same last resort under a variant: the rule sentence carries the call and LEADS, so the reading
+  // — now sentence 2 — is the one to shorten.
   if (out.length > REASONING_MAX_CHARS && opts.ruleVariant) {
-    out = join(`Signal computed ${netDirection}`, s2, s3);
+    out = assemble(`Signal computed ${netDirection}`, s2, s3);
   }
   return out;
 }
