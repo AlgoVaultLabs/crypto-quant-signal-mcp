@@ -190,5 +190,7 @@
     "note": "When `rule_variant` is present, `reasoning` names the rule in sentence 2 and replaces the flip sentence (sentence 3) with the rule cadence, because the flip sentence reasons from the reading toward a call the variant did not serve. Number-free; approved by Mr.1 2026-10-31.",
     "sentence_2_fade": "Fade rule active for this timeframe and trend, so the call is the opposite side of this reading",
     "sentence_3": "Rules are set per timeframe and re-checked on new data"
-  }
+  },
+  "superseded_by": "get-trade-call-shape-snapshot-2026-12-07.json",
+  "superseded_reason": "SIGNAL-REASONING-SERVED-LEAD-W1: this snapshot declared the fade sentence as sentence 2, the position every one-line consumer cuts away; it now leads `reasoning`."
 }
