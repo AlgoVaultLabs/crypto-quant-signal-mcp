@@ -25,11 +25,16 @@
 # token's (0 / 1 / 3), never the child's raw code. (A tick that finds the crontab line's lock held prints
 # nothing at all — `flock -n` exits before this file runs.)
 #
-# anchor_root_mismatch pages CRITICAL_PERSISTENT when the run prints an ANCHOR_ROOT_MISMATCH line: the registry
-# holds a different root for a batch id this ledger sealed, or the recheck rebuilt a root from the stored rows
-# that differs from the one on chain. The run stopped there; the batch stays sealed; nothing new is anchored
-# until a human resolves it, so every later run fails the same way (repetition is send_telegram.sh's 24 h
-# cooldown). The body is those lines. Any other FAIL or INDETERMINATE pages nothing HERE: a stalled anchor
+# anchor_root_mismatch pages CRITICAL_PERSISTENT when the run prints an ANCHOR_ROOT_MISMATCH line, and the page
+# states what THAT kind of line means — never one sentence for both (OPS-ANCHOR-RECHECK-ABSENT-W1: a recheck
+# page told the operator the anchor had stopped on a night it had anchored):
+#   reconcile  the registry holds a different root for a batch id this ledger sealed. The run stopped there; the
+#              batch stays sealed; nothing new is anchored until a human resolves it, so every later run fails
+#              the same way (repetition is send_telegram.sh's 24 h cooldown).
+#   recheck    `ANCHOR_ROOT_MISMATCH recheck …`: a verified batch whose stored check rows no longer rebuild the
+#              root the registry holds. The anchor itself PASSed — anchoring goes on. (A head read showing no
+#              root is read again at the batch's anchor block, so a lagging RPC node is INDETERMINATE, not this.)
+# The body is those lines. Any other FAIL or INDETERMINATE pages nothing HERE: a stalled anchor
 # is the health canary's call_ledger_stale (a leaf unanchored > 26 h), whatever stalled it. A PASS calls
 # --clear (silent).
 #
@@ -61,8 +66,17 @@ clear_alert() {
 }
 
 mismatch_body() { # output_file
+  # Counts, never `… | grep -q`: under pipefail that can false-miss on SIGPIPE.
+  local all rechecks
+  all="$(grep -ac '^ANCHOR_ROOT_MISMATCH ' "$1")"
+  rechecks="$(grep -ac '^ANCHOR_ROOT_MISMATCH recheck ' "$1")"
   printf '🛑 %s\n' "$ALERT_ID"
-  printf 'The call-ledger anchor stopped on a root mismatch: the registry on Base holds a different root for a batch this ledger sealed, or a recheck rebuilt a root from the stored check rows that differs from the one on chain. Nothing further is sealed or sent until it is resolved.\n'
+  if [ "${all:-0}" -gt "${rechecks:-0}" ]; then
+    printf 'The call-ledger anchor stopped on a root mismatch: the registry on Base holds a different root for a batch this ledger sealed. Nothing further is sealed or sent until it is resolved.\n'
+  fi
+  if [ "${rechecks:-0}" -gt 0 ]; then
+    printf 'A recheck could not rebuild, from the stored check rows, the root the registry on Base holds for a verified batch. Anchoring goes on; the anchored record of that batch is in question until it is resolved.\n'
+  fi
   grep -a '^ANCHOR_ROOT_MISMATCH ' "$1" | head -5 | sed 's/^/- /'
   printf 'Batches: call_ledger_batches (state, tx_hash, recheck_ok_at) · log: /var/log/publish-call-ledger-batch.log\n'
   printf 'Recommended wave: DECISION-CALL-V2-W{NEXT}\n'
@@ -143,7 +157,10 @@ EOF
   pages() { local n; n="$(grep -c "^ARGV $ALERT_ID CRITICAL_PERSISTENT -" "$st/sent" 2>/dev/null)"; echo "${n:-0}"; }
   clears() { local n; n="$(grep -c "^ARGV --clear $ALERT_ID" "$st/sent" 2>/dev/null)"; echo "${n:-0}"; }
   local M1='ANCHOR_ROOT_MISMATCH call-ledger batch 3: the ledger holds root 0xaa over 8 leaves, the registry holds root 0xbb over 8 — stopped, nothing further sealed or sent'
-  local M2='ANCHOR_ROOT_MISMATCH recheck batch 2: rebuilt root 0xcc over 6 leaves, the registry holds 0xdd'
+  local M2="ANCHOR_ROOT_MISMATCH recheck call-ledger batch 2: the rebuilt root 0xcc over 6 leaves is not the registry's 0xdd over 6"
+  lines() { wc -l < "$st/sent" | tr -d ' '; }
+  since() { tail -n +"$(( $1 + 1 ))" "$st/sent"; } # the records written after line $1
+  local mark
 
   # (1) PASS: one token, exit 0, the alert clears, nothing pages; the exec is the script and nothing else.
   child 0 '[publish-call-ledger-batch] [anchor] call-ledger batch 4: sealed 6 leaves, root 0xee' 'CALL_LEDGER_ANCHOR_SEALED=4' 'CALL_LEDGER_ANCHOR_VERIFIED=4' 'CALL_LEDGER_ANCHOR_VERDICT=PASS'
@@ -155,7 +172,10 @@ EOF
   ck 'pass: the exec is the container, node and the script — no -e, so no key on a command line' "$(tr '\n' ' ' < "$st/exec.argv")" "crypto-quant-signal-mcp-mcp-server-1 node dist/scripts/publish-call-ledger-batch.js "
   has 'pass: the child output is kept in the log' "$(cat "$st/run.out")" 'CALL_LEDGER_ANCHOR_SEALED=4'
   # (2) A reconcile mismatch: FAIL, exit 1, ONE page whose body is the mismatch line; no clear.
+  mark="$(lines)"
   child 1 "$M1" 'CALL_LEDGER_ANCHOR_SEALED=' 'CALL_LEDGER_ANCHOR_VERIFIED=' 'CALL_LEDGER_ANCHOR_VERDICT=FAIL'
+  has 'mismatch: a reconcile page says the run stopped' "$(since "$mark")" 'Nothing further is sealed or sent until it is resolved.'
+  hasnt 'mismatch: a reconcile page never says anchoring goes on' "$(since "$mark")" 'Anchoring goes on'
   ck 'mismatch: token FAIL' "$(tok)" FAIL
   ck 'mismatch: exit 1' "$(cat "$st/run.rc")" 1
   ck 'mismatch: PAGES' "$(pages)" 1
@@ -164,10 +184,13 @@ EOF
   has 'mismatch: the body names where to look' "$(cat "$st/sent")" 'call_ledger_batches (state, tx_hash, recheck_ok_at)'
   has 'mismatch: the body carries the template wave id' "$(cat "$st/sent")" 'Recommended wave: DECISION-CALL-V2-W{NEXT}'
   ck 'mismatch: never clears' "$(clears)" 1
-  # (3) A recheck mismatch pages too (PASS anchor, FAIL recheck).
-  child 1 '[publish-call-ledger-batch] RECHECK verdict=FAIL batches_ok=1 [1] failures=1' "$M2" 'CALL_LEDGER_ANCHOR_VERDICT=FAIL'
+  # (3) A recheck mismatch pages too (PASS anchor, FAIL recheck) — and says the anchoring went on, never that it stopped.
+  mark="$(lines)"
+  child 1 '[call-ledger-anchor] RECHECK verdict=FAIL batches_ok=1 [1] failures=1 undecided=0' "$M2" 'CALL_LEDGER_ANCHOR_VERDICT=FAIL'
   ck 'recheck mismatch: pages' "$(pages)" 2
   has 'recheck mismatch: the body carries the recheck line' "$(cat "$st/sent")" "- $M2"
+  has 'recheck mismatch: the page says anchoring goes on' "$(since "$mark")" 'Anchoring goes on'
+  hasnt 'recheck mismatch: the page never says the run stopped' "$(since "$mark")" 'Nothing further is sealed or sent'
   # (4) Any other FAIL (a reverted tx) pages nothing here and clears nothing: call_ledger_stale owns a stall.
   child 1 '[publish-call-ledger-batch] call-ledger batch 5: tx 0x01 reverted in block 9' 'CALL_LEDGER_ANCHOR_VERDICT=FAIL'
   ck 'other FAIL: token FAIL' "$(tok)" FAIL
@@ -214,13 +237,13 @@ EOF
   hasnt 'this file never names the publisher key' "$(grep -v '^ *hasnt ' "$me")" 'MERKLE_PUBLISHER_KEY'
 
   # Vacuity guard: a self-test that asserted nothing must never report a pass.
-  if [ "$checked" -lt 43 ]; then
-    echo "SELF_TEST_VERDICT=INDETERMINATE — only $checked assertions ran (expected >= 43)"; return 3
+  if [ "$checked" -lt 47 ]; then
+    echo "SELF_TEST_VERDICT=INDETERMINATE — only $checked assertions ran (expected >= 47)"; return 3
   fi
   if [ -n "$fails" ]; then
     echo "SELF_TEST_VERDICT=FAIL — ${fails#|}"; return 1
   fi
-  echo "SELF_TEST_VERDICT=PASS — $checked assertions (pass + clear · reconcile and recheck mismatch page + body · other FAIL silent · child INDETERMINATE · killed and token-less runs INDETERMINATE · exit = token · stopped container · unsent page · no key)"
+  echo "SELF_TEST_VERDICT=PASS — $checked assertions (pass + clear · reconcile and recheck mismatch page + body, each with its own consequence · other FAIL silent · child INDETERMINATE · killed and token-less runs INDETERMINATE · exit = token · stopped container · unsent page · no key)"
   return 0
 }
 
