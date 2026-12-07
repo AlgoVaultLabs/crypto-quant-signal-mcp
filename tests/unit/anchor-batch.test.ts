@@ -38,7 +38,17 @@ vi.mock('../../src/lib/performance-db.js', async (orig) => {
   };
 });
 
-import { runAnchor, ANCHOR_LOCK_KEY, type AnchorHooks, type AnchorStep } from '../../src/lib/anchor-batch.js';
+import { RpcRequestError, createPublicClient, custom, encodeAbiParameters } from 'viem';
+import { base } from 'viem/chains';
+import {
+  runAnchor,
+  classifyRegistryRead,
+  viemAnchorChain,
+  ANCHOR_LOCK_KEY,
+  type AnchorHooks,
+  type AnchorPublicClient,
+  type AnchorStep,
+} from '../../src/lib/anchor-batch.js';
 import {
   main as signalMain,
   signalAnchorLedger,
@@ -539,6 +549,121 @@ describe('the recheck proves each recent batch again FROM THE CHECK ROWS', () =>
     expect(RECHECK_BATCHES).toBe(7);
     expect(read('src/scripts/publish-call-ledger-batch.ts')).toMatch(/WHERE state = 'verified' ORDER BY batch_id DESC LIMIT \$1::integer`,\s*\[RECHECK_BATCHES\]/);
   });
+
+  // OPS-ANCHOR-RECHECK-ABSENT-W1 — call-ledger batch 29 paged ANCHOR_ROOT_MISMATCH against the zero struct while its
+  // root sat on chain: the recheck's head read came from a load-balanced RPC node behind the block the root landed in.
+  /** From the moment the run marks its batch verified, the next `reads` reads come from a node one block behind. */
+  const lagAfterVerified = (chain: FakeAnchorChain, reads: number): AnchorHooks => ({
+    at: (s) => { if (s === 'after-verified') chain.lagNextReads(reads, 1n); },
+    sleep: async () => {},
+  });
+  const pages = (lines: string[]) => lines.filter((l) => l.startsWith('ANCHOR_ROOT_MISMATCH'));
+  const recheckOkAt = async (batchId: number) =>
+    ((await db.query('SELECT recheck_ok_at FROM call_ledger_batches WHERE batch_id = $1', [batchId])).rows[0] as { recheck_ok_at: unknown }).recheck_ok_at;
+
+  it('a head read from a node behind the anchor block is no mismatch: the read pinned at that block settles it', async () => {
+    await logChecks(3);
+    const chain = new FakeAnchorChain();
+    const r = await runPub('call-ledger', chain, { hooks: lagAfterVerified(chain, 1) });
+    expect(pages(r.lines), r.lines.join('\n')).toEqual([]);
+    expect(r.token).toBe('PASS');
+    expect(r.lines.some((l) => /RECHECK verdict=PASS batches_ok=1 \[1\] failures=0 undecided=0/.test(l))).toBe(true);
+    expect(r.lines).toContainEqual(expect.stringMatching(
+      /^\[call-ledger-anchor\] RECHECK note call-ledger batch 1: the head read showed no root; at its anchor block \d+ the registry holds 0x[0-9a-f]{64} over 6 \(the head read came from an RPC node behind that block\)$/,
+    ));
+    expect(await recheckOkAt(1)).not.toBeNull();
+  });
+
+  it('a node that cannot serve the anchor block either leaves the batch undecided: INDETERMINATE, never a page', async () => {
+    await logChecks(3);
+    const chain = new FakeAnchorChain();
+    const r = await runPub('call-ledger', chain, { hooks: lagAfterVerified(chain, 2) });
+    expect(pages(r.lines), r.lines.join('\n')).toEqual([]);
+    expect(r.token).toBe('INDETERMINATE');
+    expect(r.code).toBe(3);
+    expect(r.lines).toContainEqual(expect.stringMatching(/^\[call-ledger-anchor\] RECHECK undecided call-ledger batch 1: could not be read — block not found/));
+    expect(await recheckOkAt(1)).toBeNull();
+  });
+
+  it('a root the registry does not hold even at its anchor block still pages (a reorg, a wrong registry)', async () => {
+    await logChecks(3);
+    const chain = new FakeAnchorChain();
+    expect((await runPub('call-ledger', chain)).token).toBe('PASS');
+    chain.registry.delete(1);
+    const r = await runPub('call-ledger', chain);
+    expect(r.token).toBe('FAIL');
+    expect(pages(r.lines)).toHaveLength(1);
+    expect(pages(r.lines)[0]).toMatch(
+      /^ANCHOR_ROOT_MISMATCH recheck call-ledger batch 1: the rebuilt root 0x[0-9a-f]{64} over 6 leaves is not on chain: the registry holds no root for it at block \d+, the block its anchor tx landed in$/,
+    );
+  });
+
+  it('a batch that cannot be read never hides another batch that does not reproduce', async () => {
+    await logChecks(2);
+    const chain = new FakeAnchorChain();
+    expect((await runPub('call-ledger', chain)).token).toBe('PASS');
+    await ageSeals('call-ledger');
+    await logChecks(2);
+    expect((await runPub('call-ledger', chain)).token).toBe('PASS');
+    await db.exec('UPDATE pre_trade_checks SET size_usd = size_usd + 1 WHERE id = (SELECT MIN(id) FROM pre_trade_checks)');
+    chain.unreadable.add(2); // read first: the recheck walks the newest batch first
+    const r = await runPub('call-ledger', chain);
+    expect(r.token).toBe('FAIL');
+    expect(pages(r.lines)).toHaveLength(1);
+    expect(pages(r.lines)[0]).toMatch(/^ANCHOR_ROOT_MISMATCH recheck call-ledger batch 1: /);
+    expect(r.lines).toContainEqual(expect.stringMatching(/^\[call-ledger-anchor\] RECHECK undecided call-ledger batch 2: could not be read — fetch failed/));
+  });
+});
+
+// ── the one reading ─────────────────────────────────────────────────────────────────────────────
+
+describe('classifyRegistryRead — the ONE reading of the registry, three outcomes', () => {
+  const R = `0x${'ab'.repeat(32)}` as Hex;
+  const ZERO = `0x${'0'.repeat(64)}` as Hex;
+  it.each([
+    ['the same root over the same count is a match', { root: R, count: 4n, timestamp: 9n }, 'match'],
+    ['another root is a mismatch', { root: OTHER_ROOT, count: 4n, timestamp: 9n }, 'mismatch'],
+    ['the same root over another count is a mismatch', { root: R, count: 5n, timestamp: 9n }, 'mismatch'],
+    ['the zero struct (nothing published, or a node behind the anchor block) is absent', { root: ZERO, count: 0n, timestamp: 0n }, 'absent'],
+    ['timestamp 0 is absent whatever else the struct carries', { root: R, count: 4n, timestamp: 0n }, 'absent'],
+  ] as const)('%s', (_name, on, want) => {
+    expect(classifyRegistryRead({ root: R, leafCount: 4 }, on)).toBe(want);
+  });
+});
+
+describe('the viem adapter names a block only on a pinned read', () => {
+  it('head read: the tag viem always sent; pinned read: that block; a block the node has not reached: block not found', async () => {
+    const HEAD = 100n;
+    const R = `0x${'ab'.repeat(32)}` as Hex;
+    const blocks: string[] = [];
+    const node = {
+      async request({ method, params }: { method: string; params?: unknown }): Promise<unknown> {
+        if (method === 'eth_chainId') return '0x2105';
+        if (method !== 'eth_call') throw new Error(`unexpected ${method}`);
+        const tag = String((params as unknown[])[1]);
+        blocks.push(tag);
+        // as mainnet.base.org and base-rpc.publicnode.com answered a read past their head (measured 2026-12-07)
+        if (tag !== 'latest' && BigInt(tag) > HEAD) {
+          throw new RpcRequestError({ body: { method }, error: { code: -32001, message: `block not found: ${tag}` }, url: 'http://fake-base-node' });
+        }
+        return encodeAbiParameters([{ type: 'bytes32' }, { type: 'uint256' }, { type: 'uint256' }], [R, 4n, 9n]);
+      },
+    };
+    const chain = viemAnchorChain({
+      registry: LEDGER_REGISTRY,
+      rpcUrl: 'http://fake-base-node',
+      publisherKey: 'unused-the-clients-are-given',
+      clients: {
+        publicClient: createPublicClient({ chain: base, transport: custom(node) }) as unknown as AnchorPublicClient,
+        walletClient: { writeContract: async () => { throw new Error('this test never writes'); } },
+        account: { address: `0x${'11'.repeat(20)}` as Hex },
+      },
+    });
+    expect(await chain.verifyRoot(7)).toEqual({ root: R, count: 4n, timestamp: 9n });
+    expect(await chain.verifyRoot(7, 90n)).toEqual({ root: R, count: 4n, timestamp: 9n });
+    await expect(chain.verifyRoot(7, 101n)).rejects.toThrow(/block not found/);
+    expect(blocks).toEqual(['latest', '0x5a', '0x65']);
+  });
 });
 
 // ── the pins ────────────────────────────────────────────────────────────────────────────────────
@@ -588,6 +713,25 @@ describe('pins', () => {
     expect(at('await chain.send(')).toBeGreaterThan(0);
     expect(at('await ledger.markSent(')).toBeGreaterThan(at('await chain.send('));
     expect(at('await chain.waitReceipt(')).toBeGreaterThan(at('await ledger.markSent('));
+  });
+
+  it('no comparison with the registry outside classifyRegistryRead — one reading, never a second copy', () => {
+    // OPS-ANCHOR-RECHECK-ABSENT-W1: the recheck compared roots inline, read the zero struct a lagging node returned as
+    // a different root, and paged. Every reader of verifyRoot projects from the ONE classifier.
+    const SCRIPT = read('src/scripts/publish-call-ledger-batch.ts');
+    const start = ENGINE.indexOf('export function classifyRegistryRead');
+    const end = ENGINE.indexOf('\n}\n', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    expect(ENGINE.slice(start, end)).toContain("return 'absent'");
+    const outside = ENGINE.slice(0, start) + ENGINE.slice(end);
+    for (const [name, src] of [['the engine outside the classifier', outside], ['the call-ledger publisher', SCRIPT]] as const) {
+      for (const re of [/\.timestamp\s*[!=]==?\s*0n/, /\.root\s*[!=]==?|[!=]==?\s*[\w.]*\.root\b/, /\.count\s*[!=]==?|[!=]==?\s*[\w.]*\.count\b/]) {
+        expect(src, `${name}: ${re}`).not.toMatch(re);
+      }
+    }
+    expect(SCRIPT.match(/classifyRegistryRead\(/g)).toHaveLength(2);
+    expect(SCRIPT).toContain('chain.verifyRoot(batchId, anchorBlock)');
   });
 
   it('a direct runAnchor on the signal ledger never throws, even on a database error', async () => {

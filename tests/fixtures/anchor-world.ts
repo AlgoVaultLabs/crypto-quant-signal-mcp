@@ -17,6 +17,12 @@ interface MempoolTx { hash: Hex; batchId: number; root: Hex; count: bigint }
 
 export class FakeAnchorChain implements AnchorChain {
   readonly registry = new Map<number, OnchainBatch>();
+  /** The block each batch id's root landed in: a read at a height below it shows the zero struct. */
+  readonly landedAt = new Map<number, bigint>();
+  /** Reads of these batch ids throw, as an unreachable RPC does. */
+  readonly unreadable = new Set<number>();
+  /** The next `n` reads are answered by a node `behind` blocks under the head — a load-balanced RPC's lagging backend. */
+  private lagging = { n: 0, behind: 0n };
   mempool: MempoolTx[] = [];
   readonly mined = new Map<Hex, { status: 'success' | 'reverted'; blockNumber: bigint; batchId: number }>();
   readonly sends: Array<{ batchId: number; root: Hex; count: number; hash: Hex }> = [];
@@ -31,8 +37,29 @@ export class FakeAnchorChain implements AnchorChain {
     return this.chain;
   }
 
-  async verifyRoot(batchId: number): Promise<OnchainBatch> {
-    return this.registry.get(batchId) ?? { root: ZERO_ROOT, count: 0n, timestamp: 0n };
+  /** Route the next `n` reads to a node `behind` blocks under the head. */
+  lagNextReads(n: number, behind: bigint): void {
+    this.lagging = { n, behind };
+  }
+
+  /**
+   * The registry as one node sees it. A lagging node shows the zero struct for a root that landed above its height,
+   * and answers a read pinned above its height with `block not found` — as mainnet.base.org and
+   * base-rpc.publicnode.com were measured to (2026-12-07), never with zeros.
+   */
+  async verifyRoot(batchId: number, atBlock?: bigint): Promise<OnchainBatch> {
+    if (this.unreadable.has(batchId)) throw new Error(`fetch failed: verifyRoot(${batchId}) could not reach the RPC`);
+    let height = this.block;
+    if (this.lagging.n > 0) {
+      this.lagging.n -= 1;
+      height = this.block - this.lagging.behind;
+    }
+    if (atBlock !== undefined) {
+      if (atBlock > height) throw Object.assign(new Error(`block not found: 0x${atBlock.toString(16)}`), { name: 'CallExecutionError' });
+      height = atBlock;
+    }
+    const on = this.registry.get(batchId);
+    return on !== undefined && (this.landedAt.get(batchId) ?? 0n) <= height ? on : { root: ZERO_ROOT, count: 0n, timestamp: 0n };
   }
 
   async txInFlight(): Promise<boolean> {
@@ -51,7 +78,10 @@ export class FakeAnchorChain implements AnchorChain {
     this.block += 1n;
     this.clock += 2n;
     const taken = this.registry.has(t.batchId);
-    if (!taken) this.registry.set(t.batchId, { root: t.root, count: t.count, timestamp: this.clock });
+    if (!taken) {
+      this.registry.set(t.batchId, { root: t.root, count: t.count, timestamp: this.clock });
+      this.landedAt.set(t.batchId, this.block);
+    }
     this.mined.set(t.hash, { status: taken ? 'reverted' : 'success', blockNumber: this.block, batchId: t.batchId });
   }
 

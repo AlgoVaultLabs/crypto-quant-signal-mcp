@@ -29,6 +29,12 @@
  * Verdicts: PASS (reconciled and, if there was anything to seal, anchored), FAIL (a root mismatch, or a tx that
  * reverted), INDETERMINATE (anything that could not be decided — the lock busy, an RPC or database error, a tx still
  * in flight, a confirmed tx whose root the RPC cannot read back yet). State is never advanced on an INDETERMINATE.
+ *
+ * ONE READING OF THE REGISTRY (OPS-ANCHOR-RECHECK-ABSENT-W1). Every comparison of a batch with `verifyRoot` — this
+ * engine's and the call-ledger recheck's — is `classifyRegistryRead`, and it has THREE outcomes, never two. The
+ * registry is write-once per batch id, so for a published batch a node can only ever show its root or the zero
+ * struct of an id not yet published — and a node behind the block the root landed in shows exactly that zero.
+ * `absent` is therefore never a mismatch: it is either "not sent yet" or "this node has not caught up".
  */
 import { createPublicClient, createWalletClient, http, type Hex } from 'viem';
 import { base } from 'viem/chains';
@@ -78,6 +84,26 @@ export interface OnchainBatch {
   timestamp: bigint;
 }
 
+/**
+ * How one `verifyRoot` read relates to a batch:
+ *   match     the registry holds this root over this leaf count
+ *   absent    the registry holds nothing for the id (timestamp 0) — unpublished, or read from a node that has not
+ *             reached the block it landed in. NEVER evidence of a different root.
+ *   mismatch  the registry holds a different root or count for the id — the only ANCHOR_ROOT_MISMATCH
+ */
+export type RegistryRead = 'match' | 'absent' | 'mismatch';
+
+/** The ONE comparison of a batch with the registry. Every caller switches on all three outcomes. */
+export function classifyRegistryRead(batch: { root: Hex; leafCount: number }, on: OnchainBatch): RegistryRead {
+  if (on.timestamp === 0n) return 'absent';
+  return on.root === batch.root && on.count === BigInt(batch.leafCount) ? 'match' : 'mismatch';
+}
+
+/** Compile-time exhaustiveness for a switch on a RegistryRead: a fourth outcome fails tsc at every caller. */
+export function unreachableRead(read: never): never {
+  throw new Error(`unhandled registry read: ${String(read)}`);
+}
+
 export interface TxReceiptLite {
   txHash: Hex;
   blockNumber: bigint;
@@ -86,7 +112,12 @@ export interface TxReceiptLite {
 
 export interface AnchorChain {
   chainId(): Promise<number>;
-  verifyRoot(batchId: number): Promise<OnchainBatch>;
+  /**
+   * The registry's record for a batch id, at the head — or, given `atBlock`, at that block. A node that has not
+   * reached `atBlock` answers `block not found` (measured on mainnet.base.org and base-rpc.publicnode.com,
+   * 2026-12-07), so a pinned read throws where a head read would return the zero struct.
+   */
+  verifyRoot(batchId: number, atBlock?: bigint): Promise<OnchainBatch>;
   /** True when the publisher has a tx in the mempool (pending nonce above the latest). */
   txInFlight(): Promise<boolean>;
   /** Broadcast `publishRoot(batchId, root, leafCount)`; resolves with the tx hash as soon as it is broadcast. */
@@ -160,9 +191,15 @@ export async function runAnchor(deps: {
   const undecided = (reason: string): Settled => ({ kind: 'stop', verdict: 'INDETERMINATE', rootMismatch: false, reason });
 
   /** A root already on chain for this batch id: the same root and count is this batch (find its tx and mark it
-   *  verified); anything else is a mismatch, and the run stops. */
+   *  verified); a different one is a mismatch, and the run stops. No root at all is nothing to adopt. */
   const adopt = async (b: PendingBatch, on: OnchainBatch, knownTx: Hex | null): Promise<Settled> => {
-    if (on.root !== b.root || on.count !== BigInt(b.leafCount)) return mismatch(b, on);
+    const read = classifyRegistryRead(b, on);
+    switch (read) {
+      case 'match': break;
+      case 'mismatch': return mismatch(b, on);
+      case 'absent': return undecided(`${ledger.name} batch ${b.batchId}: the registry reads no root for it, so there is nothing to adopt`);
+      default: return unreachableRead(read);
+    }
     let tx: { txHash: Hex; blockNumber: bigint } | null = null;
     if (knownTx !== null) {
       const rc = await chain.receipt(knownTx);
@@ -190,18 +227,23 @@ export async function runAnchor(deps: {
       // A revert with the id already taken on chain ("Batch already published") is settled against the registry
       // at once: the same root is this batch, landed by an earlier tx; a different root is a mismatch.
       const taken = await chain.verifyRoot(b.batchId);
-      if (taken.timestamp !== 0n) return adopt(b, taken, null);
+      if (classifyRegistryRead(b, taken) !== 'absent') return adopt(b, taken, null);
       return { kind: 'stop', verdict: 'FAIL', rootMismatch: false, reason: `${ledger.name} batch ${b.batchId}: tx ${txHash} reverted in block ${rc.blockNumber}` };
     }
     let on = await chain.verifyRoot(b.batchId);
-    for (let i = 1; i < READ_BACK_TRIES && on.timestamp === 0n; i++) {
+    let read = classifyRegistryRead(b, on);
+    for (let i = 1; i < READ_BACK_TRIES && read === 'absent'; i++) {
       await sleep(READ_BACK_GAP_MS);
       on = await chain.verifyRoot(b.batchId);
+      read = classifyRegistryRead(b, on);
     }
-    if (on.timestamp === 0n) {
-      return undecided(`${ledger.name} batch ${b.batchId}: tx ${txHash} confirmed in block ${rc.blockNumber}, but verifyRoot still reads no root after ${READ_BACK_TRIES} tries`);
+    switch (read) {
+      case 'match': break;
+      case 'mismatch': return mismatch(b, on);
+      case 'absent':
+        return undecided(`${ledger.name} batch ${b.batchId}: tx ${txHash} confirmed in block ${rc.blockNumber}, but verifyRoot still reads no root after ${READ_BACK_TRIES} tries`);
+      default: return unreachableRead(read);
     }
-    if (on.root !== b.root || on.count !== BigInt(b.leafCount)) return mismatch(b, on);
     await ledger.markVerified(b.batchId, { txHash: rc.txHash, blockNumber: rc.blockNumber, anchoredAtSec: on.timestamp });
     await hooks.at?.('after-verified', b.batchId);
     log(`[anchor] ${ledger.name} batch ${b.batchId}: verified in block ${rc.blockNumber} (tx ${rc.txHash})`);
@@ -211,7 +253,7 @@ export async function runAnchor(deps: {
   /** Settle one sealed or sent batch against the registry. */
   const settle = async (b: PendingBatch): Promise<Settled> => {
     const on = await chain.verifyRoot(b.batchId);
-    if (on.timestamp === 0n) {
+    if (classifyRegistryRead(b, on) === 'absent') {
       if (b.txHash !== null) {
         const rc = await chain.receipt(b.txHash);
         if (rc !== null && rc.status === 'success') {
@@ -310,7 +352,7 @@ type ViemReceipt = { transactionHash: Hex; blockNumber: bigint; status: 'success
 /** The slice of a viem PublicClient the anchor reads. A test passes a recording fake with this shape. */
 export interface AnchorPublicClient {
   getChainId(): Promise<number>;
-  readContract(args: { address: Hex; abi: typeof MERKLE_ROOT_REGISTRY_ABI; functionName: 'verifyRoot'; args: readonly [bigint] }): Promise<readonly [Hex, bigint, bigint]>;
+  readContract(args: { address: Hex; abi: typeof MERKLE_ROOT_REGISTRY_ABI; functionName: 'verifyRoot'; args: readonly [bigint]; blockNumber?: bigint }): Promise<readonly [Hex, bigint, bigint]>;
   getTransactionCount(args: { address: Hex; blockTag: 'latest' | 'pending' }): Promise<number>;
   simulateContract(args: Record<string, unknown>): Promise<unknown>;
   getTransactionReceipt(args: { hash: Hex }): Promise<ViemReceipt>;
@@ -365,12 +407,14 @@ export function viemAnchorChain(o: ViemAnchorChainOptions): AnchorChain {
 
   return {
     chainId: () => pc.getChainId(),
-    async verifyRoot(batchId) {
+    async verifyRoot(batchId, atBlock) {
       const [root, count, timestamp] = await pc.readContract({
         address: o.registry,
         abi: MERKLE_ROOT_REGISTRY_ABI,
         functionName: 'verifyRoot',
         args: [BigInt(batchId)] as const,
+        // Only a pinned read names a block: the head read stays the call the publishers have always made.
+        ...(atBlock !== undefined ? { blockNumber: atBlock } : {}),
       });
       return { root: root.toLowerCase() as Hex, count, timestamp };
     },

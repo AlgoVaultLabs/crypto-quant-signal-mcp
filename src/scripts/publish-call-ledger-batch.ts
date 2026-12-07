@@ -16,6 +16,10 @@
  * tree is rebuilt from the recomputed leaves, and the root is compared with `verifyRoot`. A match stamps
  * `recheck_ok_at`. Reading the stored leaves back would prove nothing — it is the check rows that must still say
  * what was anchored. A recheck failure is reported as ANCHOR_ROOT_MISMATCH, like a reconcile mismatch.
+ * The comparison is the engine's `classifyRegistryRead` (match / absent / mismatch), never a second copy of it: a
+ * head read showing NO root is read again pinned at the batch's anchor block, because a load-balanced RPC node
+ * behind that block shows exactly that zero (OPS-ANCHOR-RECHECK-ABSENT-W1: batch 29 paged on it with its root on
+ * chain). A batch whose reads fail is undecided — INDETERMINATE, never a page, never hiding another batch's FAIL.
  *
  * Tokens (exactly one verdict per run): CALL_LEDGER_ANCHOR_VERDICT=PASS|FAIL|INDETERMINATE (exit 0 / 1 / 3).
  * Every `ANCHOR_ROOT_MISMATCH …` line is the wrapper's page body. INDETERMINATE covers everything undecided:
@@ -31,6 +35,8 @@ import {
   runAnchor,
   pgAdvisoryAnchorLock,
   viemAnchorChain,
+  classifyRegistryRead,
+  unreachableRead,
   type AnchorChain,
   type AnchorHooks,
   type AnchorLedger,
@@ -160,68 +166,108 @@ export interface RecheckResult {
   verdict: AnchorVerdict;
   /** Batch ids whose recomputed root equals the registry's (recheck_ok_at stamped). */
   ok: number[];
-  /** One line per batch that did not recheck, naming the batch and why. */
+  /** One line per batch that does not reproduce, naming the batch and why. Each is a page line. */
   failures: string[];
+  /** One line per batch the recheck could not decide (a database or RPC read failed). Never a page. */
+  undecided: string[];
+  /** Forensics, never a page: a head read that showed no root, settled by the read pinned at the anchor block. */
+  notes: string[];
+}
+
+const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 300);
+
+/**
+ * One verified batch, proved again from its check rows. Returns why it does not reproduce (empty when it does).
+ * Throws when a read fails: the caller holds that batch undecided.
+ */
+async function recheckBatch(chain: Pick<AnchorChain, 'verifyRoot'>, batchId: number, leafCount: number, anchorBlock: bigint, notes: string[]): Promise<string[]> {
+  const leaves = await dbQuery<{ id: number | string; ledger_id: string; kind: 'verdict' | 'odds'; ref_id: number | string; leaf: string; salt: string | null }>(
+    `SELECT id, ledger_id, kind, ref_id, leaf, salt FROM call_ledger WHERE batch_id = $1::integer ORDER BY id`,
+    [batchId],
+  );
+  const refIds = [...new Set(leaves.map((l) => Number(l.ref_id)))];
+  const checks = new Map((await readLedgerCheckRows(refIds)).map((c) => [String(c.id), c]));
+  const rebuilt: Hex[] = [];
+  const bad: string[] = [];
+  for (const l of leaves) {
+    const check = checks.get(String(l.ref_id));
+    if (!check) {
+      bad.push(`leaf ${String(l.id)}: its check row ${String(l.ref_id)} is gone`);
+      continue;
+    }
+    if (check.ledger_id !== l.ledger_id) {
+      bad.push(`leaf ${String(l.id)}: check row ${String(l.ref_id)} carries ledger id ${String(check.ledger_id)}, the leaf ${l.ledger_id}`);
+      continue;
+    }
+    try {
+      const leaf = l.kind === 'verdict' ? verdictLeaf(verdictRecordFromRow(check)) : oddsLeaf(oddsRecordFromRow(check), l.salt as Hex);
+      if (leaf !== l.leaf) bad.push(`the ${l.kind} leaf of ${l.ledger_id} does not rebuild from check row ${String(l.ref_id)}`);
+      rebuilt.push(leaf);
+    } catch (e) {
+      bad.push(`the ${l.kind} leaf of ${l.ledger_id} cannot be rebuilt: ${errMsg(e)}`);
+    }
+  }
+  if (rebuilt.length !== leafCount) bad.push(`${rebuilt.length} of its ${leafCount} leaves rebuilt`);
+  if (rebuilt.length === 0) return [...bad, 'no leaf rebuilt, so there is no root to compare with the registry'];
+
+  const mine = { root: buildMerkleTree(rebuilt).root, leafCount: rebuilt.length };
+  let on = await chain.verifyRoot(batchId);
+  let read = classifyRegistryRead(mine, on);
+  if (read === 'absent') {
+    // The head read may come from a node behind the block the root landed in. Read again AT that block: a node that
+    // has not reached it throws (`block not found`), and one that has must show the root.
+    on = await chain.verifyRoot(batchId, anchorBlock);
+    read = classifyRegistryRead(mine, on);
+    if (read !== 'absent') {
+      notes.push(`call-ledger batch ${batchId}: the head read showed no root; at its anchor block ${anchorBlock} the registry holds ${on.root} over ${on.count} (the head read came from an RPC node behind that block)`);
+    }
+  }
+  switch (read) {
+    case 'match':
+      break;
+    case 'mismatch':
+      bad.push(`the rebuilt root ${mine.root} over ${mine.leafCount} leaves is not the registry's ${on.root} over ${on.count}`);
+      break;
+    case 'absent':
+      bad.push(`the rebuilt root ${mine.root} over ${mine.leafCount} leaves is not on chain: the registry holds no root for it at block ${anchorBlock}, the block its anchor tx landed in`);
+      break;
+    default:
+      unreachableRead(read);
+  }
+  return bad;
 }
 
 /**
  * Prove the newest RECHECK_BATCHES verified batches again from the CHECK ROWS: recompute every leaf, rebuild the
- * tree, compare with `verifyRoot`. FAIL names each batch that does not reproduce; INDETERMINATE when the reads fail.
+ * tree, compare with `verifyRoot` through the engine's ONE reading, `classifyRegistryRead`. FAIL names each batch
+ * that does not reproduce. A batch whose reads fail is undecided (INDETERMINATE) and never hides another's FAIL.
  */
 export async function recheckRecentBatches(chain: Pick<AnchorChain, 'verifyRoot'>): Promise<RecheckResult> {
-  const out: RecheckResult = { verdict: 'PASS', ok: [], failures: [] };
+  const out: RecheckResult = { verdict: 'PASS', ok: [], failures: [], undecided: [], notes: [] };
+  let batches: Array<{ batch_id: number; leaf_count: number; block_number: number | string | bigint }>;
   try {
-    const batches = await dbQuery<{ batch_id: number; leaf_count: number }>(
-      `SELECT batch_id, leaf_count FROM call_ledger_batches WHERE state = 'verified' ORDER BY batch_id DESC LIMIT $1::integer`,
+    batches = await dbQuery<{ batch_id: number; leaf_count: number; block_number: number | string | bigint }>(
+      `SELECT batch_id, leaf_count, block_number FROM call_ledger_batches WHERE state = 'verified' ORDER BY batch_id DESC LIMIT $1::integer`,
       [RECHECK_BATCHES],
     );
-    for (const b of batches) {
-      const batchId = Number(b.batch_id);
-      const leaves = await dbQuery<{ id: number | string; ledger_id: string; kind: 'verdict' | 'odds'; ref_id: number | string; leaf: string; salt: string | null }>(
-        `SELECT id, ledger_id, kind, ref_id, leaf, salt FROM call_ledger WHERE batch_id = $1::integer ORDER BY id`,
-        [batchId],
-      );
-      const refIds = [...new Set(leaves.map((l) => Number(l.ref_id)))];
-      const checks = new Map((await readLedgerCheckRows(refIds)).map((c) => [String(c.id), c]));
-      const rebuilt: Hex[] = [];
-      const bad: string[] = [];
-      for (const l of leaves) {
-        const check = checks.get(String(l.ref_id));
-        if (!check) {
-          bad.push(`leaf ${String(l.id)}: its check row ${String(l.ref_id)} is gone`);
-          continue;
-        }
-        if (check.ledger_id !== l.ledger_id) {
-          bad.push(`leaf ${String(l.id)}: check row ${String(l.ref_id)} carries ledger id ${String(check.ledger_id)}, the leaf ${l.ledger_id}`);
-          continue;
-        }
-        try {
-          const leaf = l.kind === 'verdict' ? verdictLeaf(verdictRecordFromRow(check)) : oddsLeaf(oddsRecordFromRow(check), l.salt as Hex);
-          if (leaf !== l.leaf) bad.push(`the ${l.kind} leaf of ${l.ledger_id} does not rebuild from check row ${String(l.ref_id)}`);
-          rebuilt.push(leaf);
-        } catch (e) {
-          bad.push(`the ${l.kind} leaf of ${l.ledger_id} cannot be rebuilt: ${e instanceof Error ? e.message : String(e)}`);
-        }
-      }
-      if (rebuilt.length !== Number(b.leaf_count)) {
-        bad.push(`${rebuilt.length} of its ${Number(b.leaf_count)} leaves rebuilt`);
-      }
-      const on = await chain.verifyRoot(batchId);
-      const root = rebuilt.length > 0 ? buildMerkleTree(rebuilt).root : null;
-      if (root !== on.root || on.count !== BigInt(rebuilt.length)) {
-        bad.push(`the rebuilt root ${root ?? 'none'} over ${rebuilt.length} leaves is not the registry's ${on.root} over ${on.count}`);
-      }
+  } catch (e) {
+    return { ...out, verdict: 'INDETERMINATE', undecided: [`the recheck could not list its batches: ${errMsg(e)}`] };
+  }
+  for (const b of batches) {
+    const batchId = Number(b.batch_id);
+    try {
+      const bad = await recheckBatch(chain, batchId, Number(b.leaf_count), BigInt(String(b.block_number)), out.notes);
       if (bad.length > 0) {
         out.failures.push(`call-ledger batch ${batchId}: ${bad.slice(0, 3).join('; ')}${bad.length > 3 ? ` (+${bad.length - 3} more)` : ''}`);
         continue;
       }
       await dbQuery(`UPDATE call_ledger_batches SET recheck_ok_at = now() WHERE batch_id = $1::integer`, [batchId]);
       out.ok.push(batchId);
+    } catch (e) {
+      out.undecided.push(`call-ledger batch ${batchId}: could not be read — ${errMsg(e)}`);
     }
-  } catch (e) {
-    return { ...out, verdict: 'INDETERMINATE', failures: [...out.failures, `the recheck could not read: ${e instanceof Error ? e.message : String(e)}`] };
   }
-  if (out.failures.length > 0) out.verdict = 'FAIL';
+  out.verdict = out.failures.length > 0 ? 'FAIL' : out.undecided.length > 0 ? 'INDETERMINATE' : 'PASS';
   return out;
 }
 
@@ -281,8 +327,11 @@ export async function main(env: NodeJS.ProcessEnv = process.env, deps: PublishCa
   let reason = result.reason;
   if (result.verdict === 'PASS') {
     const r = await recheckRecentBatches(chain);
-    log(`${TAG} RECHECK verdict=${r.verdict} batches_ok=${r.ok.length} [${r.ok.join(',')}] failures=${r.failures.length}`);
-    for (const f of r.failures) log(r.verdict === 'FAIL' ? `ANCHOR_ROOT_MISMATCH recheck ${f}` : `${TAG} RECHECK ${f}`);
+    log(`${TAG} RECHECK verdict=${r.verdict} batches_ok=${r.ok.length} [${r.ok.join(',')}] failures=${r.failures.length} undecided=${r.undecided.length}`);
+    for (const n of r.notes) log(`${TAG} RECHECK note ${n}`);
+    // Only a batch that does not reproduce is a page line; one that could not be read never is, and never hides one.
+    for (const f of r.failures) log(`ANCHOR_ROOT_MISMATCH recheck ${f}`);
+    for (const u of r.undecided) log(`${TAG} RECHECK undecided ${u}`);
     verdict = worst(verdict, r.verdict);
     if (r.verdict !== 'PASS') reason = `${reason}; the recheck is ${r.verdict}`;
   }
