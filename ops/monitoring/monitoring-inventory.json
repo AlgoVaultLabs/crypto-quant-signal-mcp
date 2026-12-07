@@ -2316,7 +2316,7 @@
       ],
       "criticality": "medium",
       "install_state": "installed",
-      "sha256": "eaf677878c3514c0363a880907f0bd2d185e5aa01e53877437716ff48adb4d82",
+      "sha256": "bb7108eded46db40f79821835985a28a3cf55d942c28c14ff8b06e899d486e34",
       "alert_ids": [],
       "exempt_consumers": null,
       "owner_wave": "OPS-ALERT-RECOVERY-NOTICE-W1",
