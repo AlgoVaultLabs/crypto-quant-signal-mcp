@@ -2,7 +2,9 @@
 //
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts skeleton --jobs N --run RUN [--venue BYBIT]   (T4's skeleton, at HEAD)
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts cells --jobs N --run RUN --venue BYBIT         (a check venue only)
-//   npx tsx src/scripts/expectancy/registry/registry-run.ts bench --jobs N --run RUN [--venue BYBIT]
+//   npx tsx src/scripts/expectancy/registry/registry-run.ts bench --jobs N --run RUN [--venue BYBIT] [--batch-mb N]
+//                    (--batch-mb: AOE-LEAN-BENCH-W1's lean pass — batches of ≤ N MB projected sim records, the lean eval;
+//                     every output byte-identical to the default pass's)
 //   npx tsx src/scripts/expectancy/registry/registry-run.ts render --run-BINANCE RUN --run-BYBIT RUN --out FILE
 //   npx tsx src/scripts/expectancy/registry/registry-run.ts self-test
 // Every study setting comes from bench-spec.ts REGISTERED (bound by CEILING_REGISTERED.t4RegistrationSha); arguments
@@ -19,7 +21,7 @@ import { loadCorpusCoin } from '../bench/bench-read.js';
 import { REGISTERED, T_DIAG_END_MS, applyServedFlags } from '../bench/bench-spec.js';
 import { argOf } from '../ceiling/ceiling-pass.js';
 import { CEILING_REGISTERED } from '../ceiling/ceiling-spec.js';
-import { benchPass, benchSelfTest, runBenchShard, type BenchDeps } from './registry-bench.js';
+import { BENCH_SHARD_MODES, benchPass, benchSelfTest, runBenchShard, type BenchDeps } from './registry-bench.js';
 import { renderResults } from './registry-render.js';
 
 const REPO = path.resolve(__dirname, '..', '..', '..', '..');
@@ -61,11 +63,16 @@ async function main(): Promise<number> {
     console.log(`CONDITION_REGISTRY_RENDER_VERDICT=${bad === 0 ? 'PASS' : 'FAIL'} — cells=${r.cells} parity_mismatches=${bad} → ${out}`);
     return bad === 0 ? 0 : 1;
   }
-  if (mode === 'bench-sim-shard' || mode === 'bench-eval-shard') { runBenchShard(mode, argv, deps()); return 0; }
+  if (mode !== undefined && BENCH_SHARD_MODES.includes(mode)) { runBenchShard(mode, argv, deps()); return 0; }
   if (mode === 'bench') {
     const run = argOf('--run', argv);
     if (!run) { console.log('CONDITION_REGISTRY_VERDICT=INDETERMINATE — --run DIR is required'); return 3; }
-    return benchPass({ venue: argOf('--venue', argv) ?? 'BINANCE', run, jobs: Number(argOf('--jobs', argv) ?? '10'), argv }, deps());
+    // AOE-LEAN-BENCH-W1: `--batch-mb N` selects the lean pass (registry-bench.ts). It is this CLI's operational flag
+    // (every output byte-identical at any value), so it is taken here and never reaches T4's settings check.
+    const i = argv.indexOf('--batch-mb');
+    const batchMb = i < 0 ? undefined : /^\d+(\.\d+)?$/.test(argv[i + 1] ?? '') ? Number(argv[i + 1]) : NaN;
+    const rest = i < 0 ? argv : [...argv.slice(0, i), ...argv.slice(i + 2)];
+    return benchPass({ venue: argOf('--venue', rest) ?? 'BINANCE', run, jobs: Number(argOf('--jobs', rest) ?? '10'), argv: rest, batchMb }, deps());
   }
   console.log(`CONDITION_REGISTRY_VERDICT=INDETERMINATE — unknown mode ${mode ?? '(none)'}`);
   return 3;

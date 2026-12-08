@@ -13,6 +13,17 @@
 // endMs = T_DIAG_END_MS: no price after it) and an eval pass (per condition, the score row), then the merge with a
 // coverage check (records + drops = admitted calls). Outputs only under the run dir (the caller names a path under
 // ~/.cache/algovault/condition-registry/); figures go to the vault by `render`, never to the repository.
+//
+// AOE-LEAN-BENCH-W1 — the lean pass (`batchMb` set; registry-run.ts `--batch-mb N`), for aoe-1's 45 GB disk and
+// 3,500 MiB container. Per hold the conditions go through sim and eval in BATCHES, each batch's projected sim bytes
+// (admitted skeleton calls × (1 + m) records × REC_BYTES, an upper bound: a dropped call writes nothing) at most
+// N × 10⁶ — a lone condition over it is its own batch — and each batch's records are swept once evaluated, so the sim
+// term on disk is one batch, not one hold. The eval is registry-lean.ts `leanEval`. Every file under registry-bench/
+// is byte-identical to the default pass's at any shard count and batch size: the batches' per-shard drops are merged
+// into the same `stats.<i>.json` (conditions in plan order), and `done.<i>.json` counts what the default eval shard i
+// would have taken. The lean pass's own state lives beside the tree, in <run>/registry-lean/<hold>/ (the partition,
+// the batch the shards read, per-batch drops and completion marks, the eval's scratch file), and is removed once the
+// hold is merged. A killed pass resumes from its finished batches; a resume under another partition is refused.
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -29,6 +40,7 @@ import type { CeilingRegistered } from '../ceiling/ceiling-spec.js';
 import { REGISTRY_VERSION, WAVE, cellOf, conditionOf, costBasisOf, incumbentOf, type Condition } from './registry-spec.js';
 import { XREC, conditionRecsOfCoin, sortRecs, tradesOfRecs, type RegistryCall } from './registry-trades.js';
 import { scoreOf } from './registry-score.js';
+import { REC_BYTES, leanEval } from './registry-lean.js';
 
 export interface BenchDeps {
   exec: Exec;
@@ -78,11 +90,16 @@ const planOfText = (text: string): Condition[] =>
 const benchStampOf = (t4: Stamp, t4readSha: string, planSha: string): Stamp => ({ ...t4, inputs: { ...t4.inputs, registry: REGISTRY_VERSION, t4read: t4readSha, plan: planSha } });
 
 // ── the parent ─────────────────────────────────────────────────────────────────────────────────────────────────────
-export interface BenchOpts { venue: string; run: string; jobs: number; argv: readonly string[] }
+export interface BenchOpts {
+  venue: string; run: string; jobs: number; argv: readonly string[];
+  /** AOE-LEAN-BENCH-W1: the lean pass's batch budget in MB (10⁶ bytes) of projected sim records; absent, the default pass. */
+  batchMb?: number;
+}
 type Row = Record<string, unknown> & { status: string };
 
 export async function benchPass(o: BenchOpts, d: BenchDeps): Promise<number> {
   const ind = (why: string): number => { d.log(`CONDITION_REGISTRY_VERDICT=INDETERMINATE — ${o.venue}: ${why}`); return 3; };
+  if (o.batchMb !== undefined && !(Number.isFinite(o.batchMb) && o.batchMb >= 0)) return ind(`--batch-mb ${o.batchMb}: the lean pass's batch budget is a number of MB ≥ 0`);
   const bind = bindRefusal(d.R, d.CR);
   if (bind !== null) return ind(bind);
   const R = d.R as Registered;
@@ -112,8 +129,20 @@ export async function benchPass(o: BenchOpts, d: BenchDeps): Promise<number> {
   const shards = async (mode: string, hold: number): Promise<string | null> => {
     try { await d.runShards(mode, [...args, '--hold', String(hold)], o.jobs); return null; } catch (e) { return `${mode}: ${e instanceof Error ? e.message : String(e)} — a shard refused or failed`; }
   };
+  // The lean pass's projected sim bytes per condition: every admitted call simulated, on both arms (1 + m records).
+  const admitted = new Map<string, number>();
+  const boundOf = (c: Condition): number => {
+    const k = `${c.scope.tf}|${c.scope.servedSide}|${c.dials.floor}`;
+    if (!admitted.has(k)) admitted.set(k, admittedOf(c, b.sks!));
+    return admitted.get(k)! * (1 + s.m) * REC_BYTES;
+  };
   for (const hold of HOLDS_H.filter((h) => plan.some((c) => c.bracket.holdH === h))) {
     const hd = path.join(dir, String(hold));
+    if (o.batchMb !== undefined) {
+      const r = await leanHold({ run: o.run, jobs: o.jobs, hold, hd, conds: plan.filter((c) => c.bracket.holdH === hold), boundOf, batchMb: o.batchMb, shards });
+      if (r !== null) return ind(r);
+      continue;
+    }
     if (!shardsDone(path.join(hd, 'eval'), o.jobs, doneName)) {
       if (!shardsDone(path.join(hd, 'sim'), o.jobs, (i) => `stats.${i}.json`)) { const r = await shards('bench-sim-shard', hold); if (r) return ind(r); }
       const r = await shards('bench-eval-shard', hold);
@@ -124,6 +153,9 @@ export async function benchPass(o: BenchOpts, d: BenchDeps): Promise<number> {
     const sim = path.join(hd, 'sim');
     if (fs.existsSync(sim)) for (const f of fs.readdirSync(sim)) if (f.endsWith('.bin')) fs.rmSync(path.join(sim, f));
   }
+  // The lean pass's state dir, once every hold has emptied it.
+  const lean = path.join(o.run, 'registry-lean');
+  if (o.batchMb !== undefined && fs.existsSync(lean) && fs.readdirSync(lean).length === 0) fs.rmdirSync(lean);
   // ── merge: coverage per condition, then the rows in plan order ──
   const rows: Row[] = [];
   for (const c of plan) {
@@ -157,6 +189,81 @@ function admittedOf(c: Condition, sks: readonly CoinSkeleton[]): number {
   let n = 0;
   for (const sk of sks) for (const [, s, conf] of sk.tfs[c.scope.tf]?.calls ?? []) if (s === si && conf >= c.dials.floor) n++;
   return n;
+}
+
+// ── the lean pass (AOE-LEAN-BENCH-W1) ──────────────────────────────────────────────────────────────────────────────
+/** A hold's lean state, beside registry-bench/ (never inside it). */
+const leanDirOf = (run: string, hold: number): string => path.join(run, 'registry-lean', String(hold));
+/** The batch a lean shard runs, written by its parent before it spawns the shards. */
+const BATCH_FILE = 'batch.json';
+
+/** A hold's batches: its conditions in plan order, a new batch begun when the next condition's projected sim bytes
+ *  would carry the current one over `budget` (a condition over it alone is its own batch). */
+function batchesOf(conds: readonly Condition[], boundOf: (c: Condition) => number, budget: number): Condition[][] {
+  const out: Condition[][] = [];
+  let cur: Condition[] = [], bytes = 0;
+  for (const c of conds) {
+    const b = boundOf(c);
+    if (cur.length > 0 && bytes + b > budget) { out.push(cur); cur = []; bytes = 0; }
+    cur.push(c);
+    bytes += b;
+  }
+  if (cur.length > 0) out.push(cur);
+  return out;
+}
+
+interface LeanHold {
+  run: string; jobs: number; hold: number; hd: string; conds: Condition[]; boundOf: (c: Condition) => number; batchMb: number;
+  shards: (mode: string, hold: number) => Promise<string | null>;
+}
+/** One hold of the lean pass: batch by batch, sim then eval then sweep; then the default pass's stats and done files. */
+async function leanHold(h: LeanHold): Promise<string | null> {
+  const L = leanDirOf(h.run, h.hold), sim = path.join(h.hd, 'sim'), ev = path.join(h.hd, 'eval');
+  const sweep = (ids?: ReadonlySet<string>): void => {
+    if (fs.existsSync(sim)) for (const f of fs.readdirSync(sim)) if (f.endsWith('.bin') && (ids === undefined || ids.has(f.split('.')[0]))) fs.rmSync(path.join(sim, f));
+  };
+  if (shardsDone(ev, h.jobs, doneName)) { sweep(); fs.rmSync(L, { recursive: true, force: true }); return null; }
+  const batches = batchesOf(h.conds, h.boundOf, h.batchMb * 1e6);
+  const part = `${JSON.stringify({ batchMb: h.batchMb, jobs: h.jobs, batches: batches.map((b) => b.map((c) => c.id)) })}\n`;
+  const pf = path.join(L, 'partition.json');
+  if (fs.existsSync(pf) && fs.readFileSync(pf, 'utf8') !== part) return `${pf}: hold ${h.hold} was batched under another --batch-mb, shard count or plan — resume with the same ones (its lean state is left as it is)`;
+  fs.mkdirSync(L, { recursive: true });
+  if (!fs.existsSync(pf)) fs.writeFileSync(pf, part);
+  for (const [k, batch] of batches.entries()) {
+    if (fs.existsSync(path.join(L, `batch.${k}.done`))) continue;
+    writeJson(path.join(L, BATCH_FILE), { hold: h.hold, k, ids: batch.map((c) => c.id) });
+    if (!shardsDone(L, h.jobs, (i) => `stats.${i}.${k}.json`)) { const r = await h.shards('bench-lean-sim-shard', h.hold); if (r) return r; }
+    const r = await h.shards('bench-lean-eval-shard', h.hold);
+    if (r) return r;
+    const missing = batch.filter((c) => !fs.existsSync(path.join(ev, `${c.id}.json`))).length;
+    if (missing > 0 || !shardsDone(L, h.jobs, (i) => `eval.${i}.${k}.json`)) return `${L}: batch ${k} — an eval shard wrote no completion file (${missing} condition(s) without an eval row)`;
+    // Marked done BEFORE the sweep: a pass killed between the two finds the batch done (its leftover records go with the
+    // next sweep); swept first, a resume would re-evaluate a batch whose records are gone.
+    fs.writeFileSync(path.join(L, `batch.${k}.done`), '');
+    sweep(new Set(batch.map((c) => c.id)));
+  }
+  // The default pass's files: each shard's drops of every condition of the hold, in plan order; the default eval shard
+  // i's count (the hold's conditions by id, j % jobs === i).
+  const kOf = new Map<string, number>();
+  batches.forEach((b, k) => { for (const c of b) kOf.set(c.id, k); });
+  fs.mkdirSync(sim, { recursive: true });
+  for (let i = 0; i < h.jobs; i++) {
+    const per = new Map<number, Record<string, Partial<Record<Drop, number>>>>();
+    const stats: Record<string, Partial<Record<Drop, number>>> = {};
+    for (const c of h.conds) {
+      const k = kOf.get(c.id)!;
+      if (!per.has(k)) per.set(k, readJson(path.join(L, `stats.${i}.${k}.json`)));
+      const x = per.get(k)![c.id];
+      if (x === undefined) return `${L}: stats.${i}.${k}.json holds no drops for ${c.id}`;
+      stats[c.id] = x;
+    }
+    writeJson(path.join(sim, `stats.${i}.json`), stats);
+  }
+  const byId = [...h.conds].sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (let i = 0; i < h.jobs; i++) writeJson(path.join(ev, doneName(i)), { conditions: byId.filter((_, j) => j % h.jobs === i).length });
+  sweep();
+  fs.rmSync(L, { recursive: true, force: true });
+  return null;
 }
 
 /** CONDITION_REGISTRY_VERDICT: READ (exit 0) only when at least one condition was read; else INDETERMINATE (exit 3). */
@@ -205,6 +312,53 @@ function simShard(argv: readonly string[], d: BenchDeps): void {
   const dir = path.join(x.dir, String(hold), 'sim');
   fs.mkdirSync(dir, { recursive: true });
   for (const f of fs.readdirSync(dir)) if (f.endsWith(`.${x.i}.bin`) || f === `stats.${x.i}.json`) fs.rmSync(path.join(dir, f));
+  writeJson(path.join(dir, `stats.${x.i}.json`), simCoins(x, d, conds, dir));
+}
+
+/** The batch a lean shard runs: the one its parent wrote for this hold, each id a planned condition of the hold. */
+function batchOf(x: Entered, hold: number): { k: number; conds: Condition[]; L: string } {
+  const L = leanDirOf(x.run, hold), f = path.join(L, BATCH_FILE);
+  if (!fs.existsSync(f)) throw new Error(`shard refused: ${f} absent — a lean shard runs only in a batch its parent opened`);
+  const b = readJson<{ hold: number; k: number; ids: string[] }>(f);
+  if (b.hold !== hold) throw new Error(`shard refused: ${f} is hold ${b.hold}'s batch, not hold ${hold}'s`);
+  const want = new Set(b.ids);
+  const conds = x.plan.filter((c) => c.bracket.holdH === hold && want.has(c.id));
+  if (conds.length !== b.ids.length) throw new Error(`shard refused: ${f} names ${b.ids.length - conds.length} condition(s) that are not the plan's at hold ${hold}`);
+  return { k: b.k, conds, L };
+}
+/** The lean sim pass of one batch: the default sim pass's per-coin loop over the batch's conditions; its drops go to the
+ *  hold's lean state, per shard and batch. */
+function leanSimShard(argv: readonly string[], d: BenchDeps): void {
+  const x = enterShard(argv, d);
+  const hold = Number(argOf('--hold', argv));
+  const bt = batchOf(x, hold);
+  const dir = path.join(x.dir, String(hold), 'sim'), statsFile = path.join(bt.L, `stats.${x.i}.${bt.k}.json`);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of fs.readdirSync(dir)) if (f.endsWith(`.${x.i}.bin`)) fs.rmSync(path.join(dir, f));
+  fs.rmSync(statsFile, { force: true });
+  writeJson(statsFile, simCoins(x, d, bt.conds, dir));
+}
+/** The lean eval pass of one batch: per condition of the batch this shard takes (by id, j % of === i), registry-lean.ts
+ *  `leanEval` on its shard files in shard order; then this shard's completion mark for the batch. */
+function leanEvalShard(argv: readonly string[], d: BenchDeps): void {
+  const x = enterShard(argv, d);
+  const hold = Number(argOf('--hold', argv));
+  const bt = batchOf(x, hold);
+  const hd = path.join(x.dir, String(hold)), out = path.join(hd, 'eval'), tmp = path.join(bt.L, 'tmp');
+  fs.mkdirSync(out, { recursive: true });
+  fs.mkdirSync(tmp, { recursive: true });
+  const mine = [...bt.conds].sort((a, b) => (a.id < b.id ? -1 : 1)).filter((_, j) => j % x.of === x.i);
+  const opts = versusOptsOf(x.s);
+  for (const c of mine) {
+    const files = Array.from({ length: x.of }, (_, i) => path.join(hd, 'sim', `${c.id}.${i}.bin`)).filter((f) => fs.existsSync(f));
+    writeJson(path.join(out, `${c.id}.json`), leanEval(files, c, x.coins, x.s.slippagePct, opts, path.join(tmp, `${c.id}.${x.i}.random`)));
+  }
+  writeJson(path.join(bt.L, `eval.${x.i}.${bt.k}.json`), { conditions: mine.length });
+}
+
+/** Per coin of the shard (`coin index % of === shard`), per condition of `conds` with calls on its timeframe, the one
+ *  trades function: records appended to `<dir>/<condition id>.<shard>.bin`; returns the drops per condition. */
+function simCoins(x: Entered, d: BenchDeps, conds: readonly Condition[], dir: string): Record<string, Partial<Record<Drop, number>>> {
   const stats: Record<string, Partial<Record<Drop, number>>> = {};
   for (const c of conds) stats[c.id] = {};
   x.coins.forEach((coin, ci) => {
@@ -225,7 +379,7 @@ function simShard(argv: readonly string[], d: BenchDeps): void {
       if (r.recs.length > 0) fs.appendFileSync(path.join(dir, `${c.id}.${x.i}.bin`), Buffer.from(Float64Array.from(r.recs).buffer));
     }
   });
-  writeJson(path.join(dir, `stats.${x.i}.json`), stats);
+  return stats;
 }
 
 /** The eval pass of one hold: per planned condition of this shard, its records across the shards in canonical order,
@@ -256,10 +410,14 @@ function evalShard(argv: readonly string[], d: BenchDeps): void {
   writeJson(path.join(out, doneName(x.i)), { conditions: mine.length });
 }
 
+/** The shard modes the bench spawns (registry-run.ts runs each): the default pass's two, then the lean pass's two. */
+export const BENCH_SHARD_MODES: readonly string[] = Object.freeze(['bench-sim-shard', 'bench-eval-shard', 'bench-lean-sim-shard', 'bench-lean-eval-shard']);
 /** A bench shard mode; throws on a refusal (the parent reads INDETERMINATE). */
 export function runBenchShard(mode: string, argv: readonly string[], d: BenchDeps): void {
   if (mode === 'bench-sim-shard') simShard(argv, d);
   else if (mode === 'bench-eval-shard') evalShard(argv, d);
+  else if (mode === 'bench-lean-sim-shard') leanSimShard(argv, d);
+  else if (mode === 'bench-lean-eval-shard') leanEvalShard(argv, d);
   else throw new Error(`unknown shard mode ${mode}`);
 }
 
