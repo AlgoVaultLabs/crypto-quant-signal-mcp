@@ -21,7 +21,7 @@ import { incumbentOf, type Condition } from '../../src/scripts/expectancy/regist
 import { XREC, conditionRecsOfCoin, sortRecs, tradesOfRecs, type RegistryCall } from '../../src/scripts/expectancy/registry/registry-trades.js';
 import { scoreOf } from '../../src/scripts/expectancy/registry/registry-score.js';
 import { benchPass, runBenchShard, type BenchDeps } from '../../src/scripts/expectancy/registry/registry-bench.js';
-import { REC_BYTES, armOrder, iterateOnly, leanEval, readRecs } from '../../src/scripts/expectancy/registry/registry-lean.js';
+import { REC_BYTES, armOrder, iterateOnly, leanEval, readRecs, releaseHeap } from '../../src/scripts/expectancy/registry/registry-lean.js';
 import { COINS, FX_OPTS, READ, benchArgv, coinOf, leanFixture, mkTmp, skOf, treeShas, type LeanFx } from '../fixtures/registry-bench-lean/bench-fixture.js';
 
 // Every skeleton bench-read.ts `readSkeleton` parses while `track.on`, held weakly: R1's instrument for "the parent
@@ -378,6 +378,41 @@ describe('R1: the lean pass releases memory it no longer reads', () => {
     // First: no scratch yet (no record buffer allocated). Second: the random arm fully written (the buffer is dropped).
     expect(at).toEqual([null, nRandom * REC_BYTES]);
     expect(JSON.stringify(row)).toBe(want);
+  });
+
+  // CH3 (aoe-1, node 24): after a plain gc() the lean parent's heap was 181 MiB but its RSS stayed 1,800 MiB — V8 keeps
+  // the freed pages in its page pool, resident — and the shard's next record buffer would land on the last condition's.
+  // V8's last-resort collection releases the pool (RSS 215 MiB). releaseHeap must ask for it.
+  it('releaseHeap asks V8 for its last-resort full collection, and is a no-op without gc', () => {
+    const g = globalThis as { gc?: (o?: unknown) => void };
+    const had = g.gc;
+    const seen: unknown[] = [];
+    g.gc = (o?: unknown) => { seen.push(o); };
+    try { releaseHeap(); } finally { delete g.gc; }
+    try { expect(() => releaseHeap()).not.toThrow(); } finally { if (had !== undefined) g.gc = had; }
+    expect(seen).toEqual([{ type: 'major', execution: 'sync', flavor: 'last-resort' }]);
+  });
+
+  it('after releaseHeap the dropped heap is no longer resident (a plain gc() leaves V8 page pool resident)', { timeout: 120_000 }, () => {
+    const f = join(TMP, 'release-rss.ts');
+    writeFileSync(f, [
+      `import { releaseHeap } from ${JSON.stringify(join(ROOT, 'src', 'scripts', 'expectancy', 'registry', 'registry-lean.ts'))};`,
+      'const rss = (): number => process.memoryUsage().rss;',
+      'releaseHeap();',
+      'const base = rss();',
+      'let a: Array<{ i: number; s: string }> | null = [];',
+      'for (let i = 0; i < 3_000_000; i++) a.push({ i, s: `x${i}` });',
+      'const peak = rss();',
+      'a = null;',
+      'releaseHeap();',
+      'console.log(JSON.stringify({ base, peak, after: rss(), gc: typeof (globalThis as { gc?: unknown }).gc }));',
+    ].join('\n'));
+    const out = spawnSync(join(ROOT, 'node_modules', '.bin', 'tsx'), ['--expose-gc', f], { cwd: ROOT, encoding: 'utf8' });
+    expect(out.status).toBe(0);
+    const m = JSON.parse(out.stdout.trim().split('\n').pop()!) as { base: number; peak: number; after: number; gc: string };
+    expect(m.gc).toBe('function');
+    expect(m.peak - m.base).toBeGreaterThan(100 * 2 ** 20); // the heap did grow
+    expect(m.after - m.base).toBeLessThan(0.25 * (m.peak - m.base));
   });
 });
 

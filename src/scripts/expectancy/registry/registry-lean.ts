@@ -158,8 +158,10 @@ function splitArms(files: readonly string[], cond: Condition, coins: readonly st
  * allocated only once the previous condition's heap is collected, and scoreOf's heap (the score arrays of the random
  * arm) grows only once the record buffer is released. registry-bench.ts's lean parent calls it once it has dropped the
  * parsed skeleton, before its shards. Collections free memory; they change no value.
+ * It asks for V8's LAST-RESORT collection: a plain gc() leaves the freed pages in V8's page pool, resident (measured on
+ * aoe-1, node 24: the parent's heap 181 MiB after it, its RSS still 1,800 MiB; after the last-resort one, 215 MiB).
  */
-export const releaseHeap = (): void => { (globalThis as { gc?: () => void }).gc?.(); };
+export const releaseHeap = (): void => { (globalThis as { gc?: (o: object) => void }).gc?.({ type: 'major', execution: 'sync', flavor: 'last-resort' }); };
 
 /** One condition's eval row — `{ records, ...scoreOf(...) }`, as registry-bench.ts `evalShard` writes it — from its
  *  shard files in shard order. `scratch` is a file path outside the bench's output tree; it is removed on return.
