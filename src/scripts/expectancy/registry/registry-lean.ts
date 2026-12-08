@@ -7,14 +7,16 @@
 //   readRecs     the shard files read straight into ONE buffer, in shard order (no parts, no concatenated copy);
 //   armOrder     per arm, an index sort on a Uint32Array in registry-trades.ts `sortRecs`'s order (entry, coin, arm,
 //                kind, stop, mark, funding, exit; NaN last), ties in input order — exactly what the stable sort of the
-//                whole array gives each arm (see the note at `cmpRecs`);
+//                whole array gives each arm (see the note at `cmpRecs`; the tie property it needs is asserted);
 //   leanEval     the cell arm's Trades as an array (scoreOf indexes it); the random arm's sorted records written to a
 //                scratch file and the buffer dropped, then the random arm handed to scoreOf as an ITERATE-ONLY arm that
 //                rebuilds its Trades chunk by chunk from that file, through the one constructor (registry-trades.ts
 //                `tradesOfRecs`). scoreOf (registry-score.ts, imported, unchanged) reads the random arm only by
 //                `for … of` (expectancy.ts `score`, `strataMultiple`, `netE`); any other read of it throws, so a later
 //                change there is a loud refusal, never a silently different score.
-// The score is scoreOf's, called once per condition; nothing here re-derives E or a bound.
+// Under node --expose-gc, a full collection before the record buffer and another before scoreOf keep the eval's
+// off-heap peak and its heap peak apart (`releaseHeap`). The score is scoreOf's, called once per condition; nothing
+// here re-derives E or a bound.
 import fs from 'node:fs';
 import type { Trade, VersusOpts } from '../expectancy.js';
 import type { Condition } from './registry-spec.js';
@@ -54,9 +56,10 @@ export function readRecs(files: readonly string[]): Float64Array {
 const KEYS = [5, 6, 0, 1, 2, 3, 4, 7] as const;
 /**
  * `sortRecs`'s comparison of records a and b (record indices), then input order. Two NaNs compare equal here, where
- * `sortRecs` returns 1 both ways; within one arm of one condition a record is a function of its (entry, coin) — one
- * coin, side and bracket, simulated deterministically — so records that tie on (entry, coin) are identical in every
- * field, and their order cannot change a byte.
+ * `sortRecs` returns 1 both ways. The two orders agree because, within one arm of one condition, records that tie on
+ * (entry, coin) are identical in every field (one coin, side and bracket, simulated deterministically), so their
+ * order cannot change a byte. `armOrder` asserts that property on every input (`tieRefusal`); it is not taken on
+ * trust from registry-trades.ts.
  */
 function cmpRecs(recs: Float64Array, a: number, b: number): number {
   for (const k of KEYS) {
@@ -71,13 +74,32 @@ function cmpRecs(recs: Float64Array, a: number, b: number): number {
   return a - b;
 }
 
-/** The records of one arm, as record indices, in canonical order. */
+const same = (x: number, y: number): boolean => x === y || (Number.isNaN(x) && Number.isNaN(y));
+/** In one pass over the sorted order: the first two adjacent records that tie on (entry, coin) but differ in another
+ *  field, named; null when every such tie is an exact duplicate. A tied group is contiguous (entry and coin lead the
+ *  key order), so adjacent equality covers the whole group. */
+function tieRefusal(recs: Float64Array, idx: Uint32Array, arm: number): string | null {
+  for (let j = 1; j < idx.length; j++) {
+    const a = idx[j - 1] * XREC, b = idx[j] * XREC;
+    if (recs[a + 5] !== recs[b + 5] || recs[a + 6] !== recs[b + 6]) continue;
+    for (let k = 0; k < XREC; k++) {
+      if (!same(recs[a + k], recs[b + k])) return `records ${idx[j - 1]} and ${idx[j]} of arm ${arm} tie on entry ${recs[a + 5]} and coin ${recs[a + 6]} but differ in field ${k} (${recs[a + k]} vs ${recs[b + k]}) — sortRecs's order of them is not determined, so the lean order cannot be shown equal to it`;
+    }
+  }
+  return null;
+}
+
+/** The records of one arm, as record indices, in canonical order; throws when a tie on (entry, coin) is not an exact
+ *  duplicate (the property `cmpRecs` relies on). */
 export function armOrder(recs: Float64Array, arm: number): Uint32Array {
   let n = 0;
   for (let i = 0; i < recs.length; i += XREC) if (recs[i] === arm) n++;
   const idx = new Uint32Array(n);
   for (let i = 0, j = 0; i < recs.length; i += XREC) if (recs[i] === arm) idx[j++] = i / XREC;
-  return idx.sort((a, b) => cmpRecs(recs, a, b));
+  idx.sort((a, b) => cmpRecs(recs, a, b));
+  const tie = tieRefusal(recs, idx, arm);
+  if (tie !== null) throw new Error(`registry-lean: ${tie}`);
+  return idx;
 }
 
 /** The records `order` names, from `at` for `n` records, gathered into `out`. */
@@ -130,13 +152,24 @@ function splitArms(files: readonly string[], cond: Condition, coins: readonly st
   return { trades: cell.trades, exits: cell.exits, nRandom: o1.length };
 }
 
+/**
+ * A full collection, when node runs with --expose-gc (registry-run.ts requires it for --batch-mb); a no-op otherwise.
+ * It keeps the eval's two memory phases apart (AOE-LEAN-BENCH-W1 R1): the record buffer (off-heap, 64 B a record) is
+ * allocated only once the previous condition's heap is collected, and scoreOf's heap (the score arrays of the random
+ * arm) grows only once the record buffer is released. registry-bench.ts's lean parent calls it once it has dropped the
+ * parsed skeleton, before its shards. Collections free memory; they change no value.
+ */
+export const releaseHeap = (): void => { (globalThis as { gc?: () => void }).gc?.(); };
+
 /** One condition's eval row — `{ records, ...scoreOf(...) }`, as registry-bench.ts `evalShard` writes it — from its
  *  shard files in shard order. `scratch` is a file path outside the bench's output tree; it is removed on return.
  *  `chunkRecs` sizes the random arm's chunks (any value gives the same Trades in the same order; tests shrink it). */
 export function leanEval(files: readonly string[], cond: Condition, coins: readonly string[], slippagePct: number, opts: VersusOpts, scratch: string, chunkRecs = CHUNK): { records: number } & Score {
   if (!(Number.isInteger(chunkRecs) && chunkRecs > 0)) throw new Error(`registry-lean: chunkRecs ${chunkRecs} is not a positive integer`);
   try {
+    releaseHeap();
     const { trades, exits, nRandom } = splitArms(files, cond, coins, slippagePct, scratch, chunkRecs);
+    releaseHeap();
     const random = iterateOnly(() => fileTrades(scratch, nRandom, cond, coins, slippagePct, chunkRecs));
     return { records: trades.length, ...scoreOf(trades, exits, random, cond.scope.tf, opts) };
   } finally { fs.rmSync(scratch, { force: true }); }

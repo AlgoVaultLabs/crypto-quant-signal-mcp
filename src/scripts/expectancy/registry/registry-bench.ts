@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   beginPass, beginShard, canonicalJson, openPass, readPreflight, settingsOf, sha256Hex, shardsDone, stampDiff,
-  MANIFEST, PASS_DIR, type Exec, type Settings, type Stamp,
+  MANIFEST, PASS_DIR, type Begun, type Exec, type Settings, type Stamp,
 } from '../bench/bench-pass.js';
 import { SIDES, coinCtx, dayPool, readSkeleton, writeJson, type CoinSkeleton } from '../bench/bench-read.js';
 import { T_DIAG_END_MS, type Registered } from '../bench/bench-spec.js';
@@ -40,7 +40,7 @@ import type { CeilingRegistered } from '../ceiling/ceiling-spec.js';
 import { REGISTRY_VERSION, WAVE, cellOf, conditionOf, costBasisOf, incumbentOf, type Condition } from './registry-spec.js';
 import { XREC, conditionRecsOfCoin, sortRecs, tradesOfRecs, type RegistryCall } from './registry-trades.js';
 import { scoreOf } from './registry-score.js';
-import { REC_BYTES, leanEval } from './registry-lean.js';
+import { REC_BYTES, leanEval, releaseHeap } from './registry-lean.js';
 
 export interface BenchDeps {
   exec: Exec;
@@ -129,13 +129,13 @@ export async function benchPass(o: BenchOpts, d: BenchDeps): Promise<number> {
   const shards = async (mode: string, hold: number): Promise<string | null> => {
     try { await d.runShards(mode, [...args, '--hold', String(hold)], o.jobs); return null; } catch (e) { return `${mode}: ${e instanceof Error ? e.message : String(e)} — a shard refused or failed`; }
   };
+  // The admitted skeleton calls of every planned condition, once: the lean pass's batch bound and the merge read only
+  // these counts. The lean parent then drops the parsed skeleton (AOE-LEAN-BENCH-W1 R1: ~4.5× the skeleton dir on the
+  // heap, resident beside every shard otherwise); the default pass keeps it, as 35f6922b did.
+  const admitted = admittedOfPlan(plan, b);
+  if (o.batchMb !== undefined) { b.sks = undefined; releaseHeap(); }
   // The lean pass's projected sim bytes per condition: every admitted call simulated, on both arms (1 + m records).
-  const admitted = new Map<string, number>();
-  const boundOf = (c: Condition): number => {
-    const k = `${c.scope.tf}|${c.scope.servedSide}|${c.dials.floor}`;
-    if (!admitted.has(k)) admitted.set(k, admittedOf(c, b.sks!));
-    return admitted.get(k)! * (1 + s.m) * REC_BYTES;
-  };
+  const boundOf = (c: Condition): number => admitted.get(admittedKey(c))! * (1 + s.m) * REC_BYTES;
   for (const hold of HOLDS_H.filter((h) => plan.some((c) => c.bracket.holdH === h))) {
     const hd = path.join(dir, String(hold));
     if (o.batchMb !== undefined) {
@@ -166,12 +166,12 @@ export async function benchPass(o: BenchOpts, d: BenchDeps): Promise<number> {
       for (const [k, v] of Object.entries(x[c.id] ?? {})) drops[k as Drop] = (drops[k as Drop] ?? 0) + (v ?? 0);
     }
     const e = readJson<Record<string, unknown> & { records: number }>(path.join(hd, 'eval', `${c.id}.json`));
-    const admitted = admittedOf(c, b.sks!);
+    const adm = admitted.get(admittedKey(c))!;
     const dropped = Object.values(drops).reduce((n, v) => n + (v ?? 0), 0);
-    if (e.records + dropped !== admitted) return ind(`coverage: ${cellOf(c)} accounts for ${e.records} call records + ${dropped} drops of ${admitted} admitted skeleton calls`);
+    if (e.records + dropped !== adm) return ind(`coverage: ${cellOf(c)} accounts for ${e.records} call records + ${dropped} drops of ${adm} admitted skeleton calls`);
     const { records: _r, ...score } = e;
     rows.push({
-      conditionId: c.id, cell: cellOf(c), origin: c.origin, parentId: c.parentId, ...c.scope, ...c.dials, admitted, records: e.records,
+      conditionId: c.id, cell: cellOf(c), origin: c.origin, parentId: c.parentId, ...c.scope, ...c.dials, admitted: adm, records: e.records,
       ...score, status: String(score.status), drops: Object.fromEntries(Object.entries(drops).sort(([a], [z]) => (a < z ? -1 : 1))), costBasis: costBasisOf(s.slippagePct),
     });
   }
@@ -189,6 +189,15 @@ function admittedOf(c: Condition, sks: readonly CoinSkeleton[]): number {
   let n = 0;
   for (const sk of sks) for (const [, s, conf] of sk.tfs[c.scope.tf]?.calls ?? []) if (s === si && conf >= c.dials.floor) n++;
   return n;
+}
+/** What a condition's admitted count depends on: its timeframe, served side and floor. */
+const admittedKey = (c: Condition): string => `${c.scope.tf}|${c.scope.servedSide}|${c.dials.floor}`;
+/** `admittedOf` of every planned condition, by `admittedKey`. It reads `b.sks` in its own frame, so no register of the
+ *  suspended parent still points at the skeleton once the caller drops it. */
+function admittedOfPlan(plan: readonly Condition[], b: Begun): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const c of plan) { const k = admittedKey(c); if (!out.has(k)) out.set(k, admittedOf(c, b.sks!)); }
+  return out;
 }
 
 // ── the lean pass (AOE-LEAN-BENCH-W1) ──────────────────────────────────────────────────────────────────────────────

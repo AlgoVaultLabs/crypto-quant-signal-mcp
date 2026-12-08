@@ -4,7 +4,7 @@
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts cells --jobs N --run RUN --venue BYBIT         (a check venue only)
 //   npx tsx src/scripts/expectancy/registry/registry-run.ts bench --jobs N --run RUN [--venue BYBIT] [--batch-mb N]
 //                    (--batch-mb: AOE-LEAN-BENCH-W1's lean pass — batches of ≤ N MB projected sim records, the lean eval;
-//                     every output byte-identical to the default pass's)
+//                     every output byte-identical to the default pass's; needs node --expose-gc)
 //   npx tsx src/scripts/expectancy/registry/registry-run.ts render --run-BINANCE RUN --run-BYBIT RUN --out FILE
 //   npx tsx src/scripts/expectancy/registry/registry-run.ts self-test
 // Every study setting comes from bench-spec.ts REGISTERED (bound by CEILING_REGISTERED.t4RegistrationSha); arguments
@@ -72,6 +72,12 @@ async function main(): Promise<number> {
     const i = argv.indexOf('--batch-mb');
     const batchMb = i < 0 ? undefined : /^\d+(\.\d+)?$/.test(argv[i + 1] ?? '') ? Number(argv[i + 1]) : NaN;
     const rest = i < 0 ? argv : [...argv.slice(0, i), ...argv.slice(i + 2)];
+    // The lean eval's memory fit counts on its collections (registry-lean.ts `releaseHeap`). Shards inherit this
+    // process's execArgv and NODE_OPTIONS, so a parent with gc exposed gives every shard gc.
+    if (batchMb !== undefined && typeof (globalThis as { gc?: unknown }).gc !== 'function') {
+      console.log(`CONDITION_REGISTRY_VERDICT=INDETERMINATE — ${argOf('--venue', rest) ?? 'BINANCE'}: --batch-mb needs node --expose-gc (NODE_OPTIONS or the node command line): the lean eval's memory fit counts on its collections`);
+      return 3;
+    }
     return benchPass({ venue: argOf('--venue', rest) ?? 'BINANCE', run, jobs: Number(argOf('--jobs', rest) ?? '10'), argv: rest, batchMb }, deps());
   }
   console.log(`CONDITION_REGISTRY_VERDICT=INDETERMINATE — unknown mode ${mode ?? '(none)'}`);
