@@ -3819,11 +3819,15 @@
       "criticality": "load-bearing",
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
-      "install_state": "pending",
+      "install_state": "installed",
       "sha256": "f77c3f78c83ab5662f1dad9d9353acd1137826fa9f9069298b16c42c224a9fe6",
       "alert_ids": [],
       "owner_wave": "OPS-DEVTO-DURABLE-W1",
-      "notes": "This owed read has registry id autopub-devto-resume-first-run and owner OPS-DEVTO-DURABLE-W1 CH1 R5. deploy_at is 1796814441 = 2026-12-09T11:07:21Z, when /opt/algovault-editorial was reset to algovault-editorial 3371272 (the Forem re-pin to c55600f2, 24 segments, and the labeler 1.3 / article_check 1.2 G15 mirror). The pre-registered constants live HERE; the registry row's anchors must equal them or the read is INDETERMINATE. It reads the editorial run-verdict ledger /var/lib/algovault-editorial/run-verdicts.jsonl for slot 2026-12-11 and the estate's /var/lib/algovault-monitoring/canary-results.jsonl for that day's forem_rules_drift record (signal-1 is the editorial host). PASS = the earliest post-deploy slot record with a devto leg says PUBLISHED or G15_FAIL and the drift record at or before it is PASS at c55600f2 / 24. FAIL = devto G15_INDETERMINATE, REFUSED or HELD. Everything else is INDETERMINATE. The two paths may be overridden ONLY under --sandbox. Read-only. Stdlib only, Python >= 3.9."
+      "notes": "This owed read has registry id autopub-devto-resume-first-run and owner OPS-DEVTO-DURABLE-W1 CH1 R5. deploy_at is 1796814441 = 2026-12-09T11:07:21Z, when /opt/algovault-editorial was reset to algovault-editorial 3371272 (the Forem re-pin to c55600f2, 24 segments, and the labeler 1.3 / article_check 1.2 G15 mirror). The pre-registered constants live HERE; the registry row's anchors must equal them or the read is INDETERMINATE. It reads the editorial run-verdict ledger /var/lib/algovault-editorial/run-verdicts.jsonl for slot 2026-12-11 and the estate's /var/lib/algovault-monitoring/canary-results.jsonl for that day's forem_rules_drift record (signal-1 is the editorial host). PASS = the earliest post-deploy slot record with a devto leg says PUBLISHED or G15_FAIL and the drift record at or before it is PASS at c55600f2 / 24. FAIL = devto G15_INDETERMINATE, REFUSED or HELD. Everything else is INDETERMINATE. The two paths may be overridden ONLY under --sandbox. Read-only. Stdlib only, Python >= 3.9.",
+      "first_install": {
+        "at": "20261209T172029Z",
+        "by": "ops/scripts/install-monitoring-artifact.sh"
+      }
     },
     {
       "id": "owed-read-autopub-fulltext-home-first-run",
