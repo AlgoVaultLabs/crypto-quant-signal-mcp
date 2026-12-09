@@ -295,6 +295,17 @@ describe('the self-test is hermetic and two-way', () => {
     const t = spreadSelfTest({ verdictOf: () => ({ verdict: 'OK', code: 0, line: `${TOKEN}=OK — x`, cases: [] }) });
     expect(t.ok).toBe(false);
   });
+  it('the CLI: a failing self-test is FAIL, exit 1, naming the failed checks, and never reads the store', async () => {
+    const log: string[] = [];
+    let read = 0;
+    const code = await spreadRun(['--self-test'], {
+      nowMs: TO, log: (l) => log.push(l), writeFile: () => undefined, query: async () => { read++; return []; },
+      selfTest: () => ({ ok: false, lines: ['ok one', 'FAIL two'] }),
+    });
+    expect(code).toBe(1);
+    expect(read).toBe(0);
+    expect(log.slice(-2)).toEqual(['SPREAD_TABLE_SELFTEST=FAIL', `${TOKEN}=FAIL — self-test: 1 of 2 checks fail (FAIL two)`]);
+  });
   it('the CLI: --self-test prints SPREAD_TABLE_VERDICT=OK last, exit 0, with no store', { timeout: 120_000 }, () => {
     const tsx = join(ROOT, 'node_modules', '.bin', 'tsx'), cli = join(ROOT, 'src', 'scripts', 'expectancy', 'spread', 'spread-table-run.ts');
     const env = { ...process.env };

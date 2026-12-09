@@ -28,6 +28,8 @@ export interface RunDeps {
   query: ((sql: string, params: readonly unknown[]) => Promise<Array<Record<string, unknown>>>) | null;
   log: (line: string) => void;
   writeFile: (path: string, text: string) => void;
+  /** The self-test (spread-table.ts `spreadSelfTest`); a seam for the test of its FAIL exit only — main() never sets it. */
+  selfTest?: typeof spreadSelfTest;
 }
 
 const FLAGS = new Set(['--to', '--coins', '--out']);
@@ -48,7 +50,7 @@ export async function spreadRun(argv: readonly string[], d: RunDeps): Promise<nu
   const fail = (why: string): number => say(`${TOKEN}=FAIL — bad arguments: ${why}; nothing written`, 1);
   if (argv.includes('--self-test')) {
     if (argv.length !== 1) return fail('--self-test takes no other argument');
-    const t = spreadSelfTest();
+    const t = (d.selfTest ?? spreadSelfTest)();
     for (const l of t.lines) d.log(l);
     const n = t.lines.length, bad = t.lines.filter((l) => !l.startsWith('ok'));
     d.log(`SPREAD_TABLE_SELFTEST=${t.ok ? 'PASS' : 'FAIL'}`);
