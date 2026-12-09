@@ -21,8 +21,11 @@
  *   docker exec <ctr> node dist/scripts/oi-snapshot-sampler.js
  *   docker exec <ctr> node dist/scripts/oi-snapshot-sampler.js --check   # read-only, ZERO writes
  *
- * NB: the verdict engine gates get_trade_call to a venue's top-~50 by OI, so the default pool (60)
- * covers every coin the factor can serve; long-tail coins simply stay "warming" (never a wrong value).
+ * NB (AOE-SPREAD-COVERAGE-W1, measured 2026-12-09): the pool (60) does NOT cover every served coin —
+ * 171 of 229 BINANCE and 207 of 262 BYBIT keys served since 2026-12-05 sat outside it (vault
+ * audits/AOE-SPREAD-COVERAGE-W1-evidence.md AC1). OI stays pool-only (a long-tail coin's OI factor stays
+ * "warming", never a wrong value); SPREAD is recorded for every universe coin on `LIVE_VENUES`, the
+ * venues the expectancy gate scores, from the bid/ask the run already holds (zero extra calls).
  */
 
 import type { ExchangeId } from '../types.js';
@@ -48,6 +51,16 @@ import { getActivePromotedVenueIds } from '../lib/venue-store.js';
 // per run inside `runOiSnapshotSampler`, so a retired venue stops being OI-sampled with zero code
 // change here. See that function for the fail-safe (a DB error keeps the FULL list).
 const POOL = Number(process.env.RANK_OI_SAMPLE_POOL ?? 60);
+
+/**
+ * AOE-SPREAD-COVERAGE-W1: the venues that get one row per UNIVERSE coin per bucket — exactly the
+ * expectancy registry's `LIVE_VENUES` (src/scripts/expectancy/registry/registry-spec.ts), the venues the
+ * gate charges a spread on. Every other venue keeps its pool-only rows.
+ * Restated, not imported: importing registry-spec pulls the expectancy graph and tools/get-trade-call
+ * into this hourly cron (70 → 176 modules, 18 → 213 ms to load, measured on the compiled tree). The two
+ * sets are pinned equal by tests/unit/oi-snapshot-sampler-coverage.test.ts, so they cannot drift apart.
+ */
+export const SPREAD_UNIVERSE_VENUES: ReadonlySet<ExchangeId> = new Set<ExchangeId>(['BINANCE', 'BYBIT']);
 
 /** Per-venue field coverage, so the audit reports MEASURED counts instead of assumed ones. */
 export interface VenueCoverage {
@@ -85,13 +98,19 @@ function countCoverage(rows: OiSnapshotInput[]): VenueCoverage {
  * Build one venue's rows for `bucket`: OI from `fetchCurrentOiUsd` (unchanged), structural fields
  * from the universe payload, gaps patched by `fetchStructuralGaps`. Union of both key sets — a coin
  * with basis but no OI still gets a row (Aster/BingX), and vice versa.
+ *
+ * AOE-SPREAD-COVERAGE-W1: on a `SPREAD_UNIVERSE_VENUES` venue every universe coin past the pool adds a
+ * row carrying ONLY bid/ask — the store derives `spread_bps` and writes every other value column NULL
+ * (no OI, no mark/index, no basis is claimed for a coin the pool did not sample). The pool rows come
+ * first and are built exactly as before; the tail adds no upstream call.
  */
 async function buildVenueRows(venue: ExchangeId, bucket: number): Promise<OiSnapshotInput[]> {
   // ONE universe fetch per venue per run, threaded into the OI fetcher. Fetching it in both places
   // (the obvious shape) doubled the upstream call AND broke same-bucket determinism: two fetches of
   // a live-reordering ranking yield two different top-N slices, so a re-run inserted genuinely-new
   // rows for a bucket already written. `pool` is therefore the ONE authority on which coins this
-  // run covers — no union, no second opinion.
+  // run covers — no union, no second opinion. (A SPREAD_UNIVERSE_VENUES venue adds the rest of the
+  // SAME universe fetch past the pool, so its row set is still decided once per run.)
   const universe = await fetchVenueUniverse(venue);
   const pool = universe.slice(0, POOL);
   const [oiRows, gaps] = await Promise.all([
@@ -99,7 +118,7 @@ async function buildVenueRows(venue: ExchangeId, bucket: number): Promise<OiSnap
     fetchStructuralGaps(venue),
   ]);
   const oiByCoin = new Map(oiRows.map((r) => [r.coin, r]));
-  return pool.map((a) => {
+  const poolRows: OiSnapshotInput[] = pool.map((a) => {
     const oi = oiByCoin.get(a.coin);
     const g = gaps.get(a.coin) ?? {};
     return {
@@ -114,6 +133,17 @@ async function buildVenueRows(venue: ExchangeId, bucket: number): Promise<OiSnap
       ask: a.askPx ?? g.askPx,
     };
   });
+  if (!SPREAD_UNIVERSE_VENUES.has(venue)) return poolRows;
+  // A coin appears once per bucket: a key the pool already holds never gets a second, spread-only row.
+  const seen = new Set(pool.map((a) => a.coin));
+  const tailRows: OiSnapshotInput[] = [];
+  for (const a of universe.slice(POOL)) {
+    if (seen.has(a.coin)) continue;
+    seen.add(a.coin);
+    const g = gaps.get(a.coin) ?? {};
+    tailRows.push({ symbol: a.coin, ts: bucket, bid: a.bidPx ?? g.bidPx, ask: a.askPx ?? g.askPx });
+  }
+  return poolRows.concat(tailRows);
 }
 
 export async function runOiSnapshotSampler(
