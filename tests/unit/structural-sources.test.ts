@@ -54,7 +54,7 @@ describe('fetchStructuralGaps — inline venues cost ZERO extra calls', () => {
 });
 
 describe('fetchStructuralGaps — per-venue symbol mapping', () => {
-  it('BINANCE merges premiumIndex (mark+index) with bookTicker (bid+ask) and applies 1000× overrides', async () => {
+  it('BINANCE merges premiumIndex (mark+index) with bookTicker (bid+ask), keyed by the BINANCE universe key', async () => {
     routeByUrl({
       premiumIndex: [
         { symbol: 'BTCUSDT', markPrice: '66200.1', indexPrice: '66229.3' },
@@ -63,13 +63,42 @@ describe('fetchStructuralGaps — per-venue symbol mapping', () => {
       ],
       bookTicker: [
         { symbol: 'BTCUSDT', bidPrice: '66200.0', askPrice: '66200.2' },
+        { symbol: '1000PEPEUSDT', bidPrice: '0.01019', askPrice: '0.01021' },
       ],
     });
     const m = await fetchStructuralGaps('BINANCE');
     expect(m.get('BTC')).toEqual({ markPx: 66200.1, indexPx: 66229.3, bidPx: 66200.0, askPx: 66200.2 });
-    // 1000PEPE → PEPE, matching the coin the signal engine + universe use.
-    expect(m.get('PEPE')?.markPx).toBe(0.0102);
+    // AOE-SPREAD-COVERAGE-W1 (AC3): BINANCE's universe stores 1000PEPE un-overridden, so the gaps map
+    // keys it 1000PEPE too — the former PEPE key never joined the pool row (672/672 NULL hours measured).
+    expect(m.get('1000PEPE')).toEqual({ markPx: 0.0102, indexPx: 0.0101, bidPx: 0.01019, askPx: 0.01021 });
+    expect(m.has('PEPE')).toBe(false);
     expect(m.has('BTCUSDC')).toBe(false);
+  });
+
+  it('BINANCE keeps CATUSDT and 1000CATUSDT apart — two contracts, two keys, no merged book', async () => {
+    routeByUrl({
+      premiumIndex: [
+        { symbol: '1000CATUSDT', markPrice: '0.0042', indexPrice: '0.0041' },
+        { symbol: 'CATUSDT', markPrice: '0.11', indexPrice: '0.10' },
+      ],
+      bookTicker: [
+        { symbol: 'CATUSDT', bidPrice: '0.109', askPrice: '0.111' },
+        { symbol: '1000CATUSDT', bidPrice: '0.0041', askPrice: '0.0043' },
+      ],
+    });
+    const m = await fetchStructuralGaps('BINANCE');
+    expect(m.get('CAT')).toEqual({ markPx: 0.11, indexPx: 0.1, bidPx: 0.109, askPx: 0.111 });
+    expect(m.get('1000CAT')).toEqual({ markPx: 0.0042, indexPx: 0.0041, bidPx: 0.0041, askPx: 0.0043 });
+  });
+
+  it('ASTER keys through the 1000× overrides — its universe stores 1000PEPE as PEPE', async () => {
+    routeByUrl({
+      premiumIndex: [{ symbol: '1000PEPEUSDT', markPrice: '0.0102', indexPrice: '0.0101' }],
+      bookTicker: [{ symbol: '1000PEPEUSDT', bidPrice: '0.01019', askPrice: '0.01021' }],
+    });
+    const m = await fetchStructuralGaps('ASTER');
+    expect(m.get('PEPE')).toEqual({ markPx: 0.0102, indexPx: 0.0101, bidPx: 0.01019, askPx: 0.01021 });
+    expect(m.has('1000PEPE')).toBe(false);
   });
 
   it('OKX maps swap instIds for mark and SPOT instIds for index onto the same coin', async () => {

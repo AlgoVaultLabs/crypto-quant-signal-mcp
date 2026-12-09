@@ -82,14 +82,28 @@ const ASTER_HOSTS: BinanceLikeHosts = {
   book: 'https://fapi.asterdex.com/fapi/v1/ticker/bookTicker',
 };
 
+/**
+ * AOE-SPREAD-COVERAGE-W1 (AC3) — the gaps map is keyed by the SAME coin key the venue's universe stores,
+ * because the sampler joins the two by that key and writes it as `symbol`:
+ *   BINANCE  `exchange-universe.ts` fetchBinance keys `symbol − USDT` with NO override (1000PEPEUSDT → 1000PEPE);
+ *   ASTER    `exchange-universe.ts` fetchAster keys `normalizeBinanceCoin(symbol − USDT)` (1000PEPEUSDT → PEPE).
+ * Keying BINANCE through the override split every 1000× coin from its own mark/index/bid/ask (1000PEPE sat
+ * in the pool 672/672 hours with all four NULL, measured 2026-12-09) and folded CATUSDT and 1000CATUSDT onto
+ * one `CAT` entry, first writer per field. Parity with the universe: tests/unit/oi-snapshot-sampler-keys.test.ts.
+ */
+const BINANCE_LIKE_UNIVERSE_KEY: Readonly<Record<'BINANCE' | 'ASTER', (bareCoin: string) => string>> = Object.freeze({
+  BINANCE: (c: string) => c,
+  ASTER: normalizeBinanceCoin,
+});
+
 async function fetchBinanceLike(
   cfg: VenueFetchConfig,
   hosts: BinanceLikeHosts,
-  /** Aster is a Binance fork → the same 1000×-meme coin overrides apply (1000PEPE → PEPE). */
-  normalizeCoin: (c: string) => string,
+  /** The venue's universe key for a bare upper-cased coin — `BINANCE_LIKE_UNIVERSE_KEY`. */
+  coinKey: (c: string) => string,
 ): Promise<Map<string, StructuralPatch>> {
   const out = new Map<string, StructuralPatch>();
-  const coinOf = (symbol: string): string => normalizeCoin(symbol.replace(/USDT$/, '').toUpperCase());
+  const coinOf = (symbol: string): string => coinKey(symbol.replace(/USDT$/, '').toUpperCase());
   await soft('premiumIndex', async () => {
     const rows = await upstreamFetch<Array<{ symbol?: string; markPrice?: string; indexPrice?: string }>>(
       cfg, { url: hosts.premium, method: 'GET', cls: 'batch' });
@@ -210,9 +224,9 @@ export const STRUCTURAL_INLINE_VENUES: ReadonlySet<ExchangeId> =
 export async function fetchStructuralGaps(exchange: ExchangeId): Promise<Map<string, StructuralPatch>> {
   switch (exchange) {
     case 'BINANCE':
-      return fetchBinanceLike(VENUE_FETCH_CONFIGS.BINANCE, BINANCE_HOSTS, normalizeBinanceCoin);
+      return fetchBinanceLike(VENUE_FETCH_CONFIGS.BINANCE, BINANCE_HOSTS, BINANCE_LIKE_UNIVERSE_KEY.BINANCE);
     case 'ASTER':
-      return fetchBinanceLike(VENUE_FETCH_CONFIGS.ASTER, ASTER_HOSTS, normalizeBinanceCoin);
+      return fetchBinanceLike(VENUE_FETCH_CONFIGS.ASTER, ASTER_HOSTS, BINANCE_LIKE_UNIVERSE_KEY.ASTER);
     case 'OKX':
       return fetchOkxGaps();
     case 'KUCOIN':
