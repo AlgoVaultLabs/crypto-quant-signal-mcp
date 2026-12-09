@@ -468,6 +468,24 @@
       },
       "criteria": "FIRED — 15m snapshot demand met; Mr.1 decides 15m snapshots (G2). Bar: >= 5 distinct external callers of get_market_regime at 15m (request_log, census caller identity), or 15m refusals on scan_market_regimes/pre_trade_check from >= 5 caller_keys. PENDING retries hourly; at expiry NOT_FIRED only if the last record is PENDING, else INDETERMINATE and re-run.",
       "_expires_at_rule": "Spec REGIME-15M-SERVE-W1 CH3(b) + ruling Q4 = A (2026-11-27): anchors.since = this edit's UTC time (2026-11-27T12:55:58Z, the post-rebase registry edit); not_before = the next full UTC hour after the planned land (14:30Z) + 1 h; expires_at = not_before + 30 d. The read counts from since, so a later first tick loses no demand. timeout_s 300 > the read's own psql bound (120 s), under the runner's 1800."
+    },
+    {
+      "id": "autopub-devto-resume-first-run",
+      "wave": "OPS-DEVTO-DURABLE-W1",
+      "not_before": "2026-12-11T03:00:00Z",
+      "expires_at": "2026-12-14T03:00:00Z",
+      "script": "owed-read-autopub-devto-resume-first-run.py",
+      "timeout_s": 60,
+      "anchors": {
+        "slot_date": "2026-12-11",
+        "deploy_at": 1796814441,
+        "pin": "c55600f2c57eef6760014ddc914abddb0bea4723",
+        "segments": 24,
+        "verdicts_path": "/var/lib/algovault-editorial/run-verdicts.jsonl",
+        "canary_results_path": "/var/lib/algovault-monitoring/canary-results.jsonl"
+      },
+      "criteria": "Did the first run after the c55600f2 re-pin reach a G15 decision? Run record = earliest post-deploy 2026-12-11 record with a devto leg. PASS = devto PUBLISHED or G15_FAIL and that day's drift record before it PASS at c55600f2/24. FAIL = G15_INDETERMINATE, REFUSED or HELD. Else INDETERMINATE. Read-only.",
+      "_expires_at_rule": "Spec OPS-DEVTO-DURABLE-W1 CH1 R5: not_before = 03:00Z on the first run day after the CH1 deploy (host reset to algovault-editorial 3371272 at 2026-12-09T11:07:21Z = deploy_at; run days Mon,Wed,Fri; Wed 12-09's 02:00Z run preceded the deploy, so Fri 2026-12-11); expires_at = not_before + 72 h."
     }
   ]
 }
