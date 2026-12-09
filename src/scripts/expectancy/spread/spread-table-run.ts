@@ -2,7 +2,8 @@
 //
 // Runs INSIDE the app container (`docker exec <ctr> node dist/scripts/expectancy/spread/spread-table-run.js …`), where
 // DATABASE_URL reaches the store; T10's round passes the table it writes to the gate as `spreads`:
-//   --to T          the window's end, ISO-8601 or epoch ms, on the hour and not in the future (default: now, on the hour);
+//   --to T          the window's end, epoch ms or ISO-8601 with its zone (Z or ±hh:mm; a zoneless one is refused: it
+//                   would read as host-local time), on the hour and not in the future (default: now, on the hour);
 //                   the window is [T − 28 d, T) (spread-table.ts SPREAD_REGISTERED)
 //   --coins K,K,…   the `venue|coin` keys the caller needs a row for (registry-live.ts `coinKey`); quote the list
 //   --out FILE      where an OK table's JSON is written ({ spreads, floor, belowFloor, refused, counts, registered });
@@ -36,10 +37,13 @@ const FLAGS = new Set(['--to', '--coins', '--out']);
 const KEY_RE = /^[A-Z0-9]+\|[^|,\s]+$/;
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-/** `--to`: epoch ms digits or an ISO-8601 instant; null when it is neither. */
+/** An ISO-8601 instant that names its zone. Without `Z` or `±hh:mm`, Date.parse reads host-local time (review-1 R1). */
+const ISO_ZONED_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** `--to`: epoch ms digits or an ISO-8601 instant with its zone; null when it is neither. */
 function toOf(raw: string): number | null {
   if (/^\d+$/.test(raw)) { const n = Number(raw); return Number.isSafeInteger(n) ? n : null; }
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(raw)) return null;
+  if (!ISO_ZONED_RE.test(raw)) return null;
   const n = Date.parse(raw);
   return Number.isFinite(n) ? n : null;
 }
@@ -68,7 +72,7 @@ export async function spreadRun(argv: readonly string[], d: RunDeps): Promise<nu
   let toMs = hour;
   if (args.has('--to')) {
     const t = toOf(args.get('--to')!);
-    if (t === null) return fail(`--to ${args.get('--to')} is neither ISO-8601 nor epoch ms`);
+    if (t === null) return fail(`--to ${args.get('--to')} is neither epoch ms nor ISO-8601 with a zone (Z or ±hh:mm)`);
     if (t % R.hourMs !== 0) return fail(`--to ${iso(t)} is not on the hour`);
     if (t > hour) return fail(`--to ${iso(t)} is after the current hour ${iso(hour)}`);
     toMs = t;

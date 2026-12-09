@@ -278,6 +278,20 @@ describe('the CLI (spread-table-run.ts)', () => {
     await spreadRun(['--to', String(TO - HOUR)], x.d);
     expect(x.calls[0][1]).toEqual([TO - HOUR - 28 * DAY_MS, TO - HOUR]);
   });
+  it('an ISO --to with no zone designator is FAIL (it would read as host-local time); Z or ±hh:mm is that instant', async () => {
+    for (const raw of ['2026-12-09T21:00:00', '2026-12-09T21:00:00.000', '2026-12-09T21:00']) {
+      const x = deps(full);
+      expect(await spreadRun(['--to', raw], x.d), raw).toBe(1);
+      expect(x.calls).toHaveLength(0);
+      expect(x.log[x.log.length - 1]).toMatch(new RegExp(`^${TOKEN}=FAIL — bad arguments: --to ${raw} `));
+    }
+    const at = Date.UTC(2026, 11, 9, 21);
+    for (const [raw, ms] of [['2026-12-09T21:00:00Z', at], ['2026-12-10T05:00:00+08:00', at], ['2026-12-09T20:00:00-01:00', at]] as const) {
+      const x = deps(full);
+      await spreadRun(['--to', raw], x.d);
+      expect(x.calls[0]?.[1], raw).toEqual([ms - 28 * DAY_MS, ms]);
+    }
+  });
 });
 
 describe('the self-test is hermetic and two-way', () => {
