@@ -63,6 +63,12 @@ import { defineConfig, configDefaults } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['tests/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
+    // OPS-TEST-NETWORK-GUARD-W1 — every test file runs behind the outbound-network guard: a
+    // connect to any non-loopback host is refused at once, so no test can pass or fail on a live
+    // upstream's reachability. Unlike a reporter (see the note above), setupFiles is not replaced
+    // by a CLI flag: the pre-push gate and deploy.yml inherit it. Pinned by
+    // tests/unit/outbound-network-guard.test.ts.
+    setupFiles: ['tests/setup/outbound-network-guard.ts'],
     exclude: [
       ...configDefaults.exclude,
       // Backstop only — the anchored `include` above already makes these
