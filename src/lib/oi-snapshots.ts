@@ -92,9 +92,11 @@ const ALTER_COL_SQLS = [
   `ALTER TABLE oi_snapshots ADD COLUMN IF NOT EXISTS index_price DOUBLE PRECISION`,
   `ALTER TABLE oi_snapshots ADD COLUMN IF NOT EXISTS basis_bps   DOUBLE PRECISION`,
   `ALTER TABLE oi_snapshots ADD COLUMN IF NOT EXISTS spread_bps  DOUBLE PRECISION`,
-  // OPS-BASIS-RETRO-BACKFILL-W1: provenance. NULL ⇔ live/native sampler (the ~397k pre-source rows +
-  // every future :17 write); 'retro-basis' ⇔ reconstructed from historical mark/index klines. The
-  // live `recordOiSnapshots` insert stays 9-col (source omitted → NULL) — byte-unchanged.
+  // OPS-BASIS-RETRO-BACKFILL-W1: provenance. NULL ⇔ live pool row (the ~397k pre-source rows + every
+  // :17 pool write); 'retro-basis' ⇔ reconstructed from historical mark/index klines;
+  // 'spread-only' ⇔ AOE-SPREAD-COVERAGE-W1: a LIVE_VENUES universe coin outside the OI pool, carrying
+  // spread_bps only (`recordSpreadOnlySnapshots`). The live `recordOiSnapshots` insert stays 9-col
+  // (source omitted → NULL) — byte-unchanged.
   `ALTER TABLE oi_snapshots ADD COLUMN IF NOT EXISTS source      TEXT`,
   `ALTER TABLE oi_snapshots ALTER COLUMN oi DROP NOT NULL`,
 ];
@@ -235,6 +237,78 @@ export async function recordOiSnapshots(exchange: string, rows: OiSnapshotInput[
     });
     await dbQuery(
       `INSERT INTO oi_snapshots (exchange, symbol, ts, oi, contracts_oi, mark_price, index_price, basis_bps, spread_bps) ` +
+        `VALUES ${tuples.join(', ')} ON CONFLICT (exchange, symbol, ts) DO NOTHING`,
+      params,
+    );
+  }
+  return valid.length;
+}
+
+/**
+ * AOE-SPREAD-COVERAGE-W1 (ruling A1): the provenance of a row the sampler writes for a universe coin
+ * OUTSIDE the top-POOL OI pool on a LIVE_VENUES venue. Such a row carries `spread_bps` only. It is
+ * tagged so every reader that selects the live pool by `source IS NULL` — the funding-accrual
+ * predicate's `lb`/`oi` CTEs (signal-1, and aoe-1's vendored copy), the B-DIR readiness reads — sees
+ * exactly the rows it saw before; the spread table reads `spread_bps` with no source filter.
+ */
+export const SPREAD_ONLY_SOURCE = 'spread-only';
+
+/** AOE-SPREAD-COVERAGE-W1: one past-the-pool coin's book for one bucket. */
+export interface SpreadOnlyInput {
+  symbol: string;
+  /** Epoch ms, hour-floored by the caller. */
+  ts: number;
+  /** Best bid. */
+  bid?: number;
+  /** Best ask. */
+  ask?: number;
+}
+
+const SPREAD_ONLY_INSERT_COLS = 10;
+
+/**
+ * AOE-SPREAD-COVERAGE-W1 (ruling A1) — the SPREAD-ONLY writer. Distinct from `recordOiSnapshots`, whose
+ * 9-column insert stays byte-unchanged (pinned by test), so a pool row never carries a source. Writes
+ * `source = 'spread-only'` rows carrying `spread_bps` ONLY; `oi`, `contracts_oi`, `mark_price`,
+ * `index_price` and `basis_bps` are NULL by construction (the pool did not sample this coin, and
+ * nothing else is claimed for it).
+ *
+ * A row is written iff it has a symbol, a finite ts, AND a computable spread (`spreadBps` is the single
+ * derivation). ON CONFLICT (exchange, symbol, ts) DO NOTHING ⇒ the first write of a bucket wins: a
+ * same-bucket re-run never replaces a row, and a coin a re-run moves into the pool keeps its
+ * spread-only row for that bucket. Returns rows written (== attempted after filtering).
+ */
+export async function recordSpreadOnlySnapshots(
+  exchange: string,
+  rows: SpreadOnlyInput[],
+): Promise<number> {
+  const valid = rows.filter(
+    (r) => r.symbol && Number.isFinite(r.ts) && spreadBps(r.bid, r.ask) !== null,
+  );
+  if (valid.length === 0) return 0;
+  await ensureTable();
+  for (let i = 0; i < valid.length; i += INSERT_CHUNK) {
+    const chunk = valid.slice(i, i + INSERT_CHUNK);
+    const tuples: string[] = [];
+    const params: unknown[] = [];
+    chunk.forEach((r, j) => {
+      const b = j * SPREAD_ONLY_INSERT_COLS;
+      tuples.push(`(${Array.from({ length: SPREAD_ONLY_INSERT_COLS }, (_, k) => `$${b + k + 1}`).join(', ')})`);
+      params.push(
+        exchange,
+        r.symbol.toUpperCase(),
+        r.ts,
+        null, // oi — outside the OI pool
+        null, // contracts_oi
+        null, // mark_price — not claimed for a coin the pool did not sample
+        null, // index_price
+        null, // basis_bps
+        spreadBps(r.bid, r.ask),
+        SPREAD_ONLY_SOURCE,
+      );
+    });
+    await dbQuery(
+      `INSERT INTO oi_snapshots (exchange, symbol, ts, oi, contracts_oi, mark_price, index_price, basis_bps, spread_bps, source) ` +
         `VALUES ${tuples.join(', ')} ON CONFLICT (exchange, symbol, ts) DO NOTHING`,
       params,
     );

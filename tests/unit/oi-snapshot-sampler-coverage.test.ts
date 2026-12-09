@@ -9,8 +9,11 @@
  * The contract pinned here, per venue and per bucket:
  *   - a LIVE_VENUES venue builds one row per universe coin;
  *   - its first POOL rows are exactly today's rows (OI, mark, index, bid, ask);
- *   - every row past the pool carries bid/ask only, so the store writes spread_bps and NULL
- *     everywhere else (asserted on the INSERT params, through the real recordOiSnapshots);
+ *   - every row past the pool carries bid/ask only and goes through the spread-only writer, so the
+ *     store writes spread_bps, NULL everywhere else, and source = 'spread-only' (ruling A1: the
+ *     funding-accrual predicate counts only `source IS NULL` rows, so the tag keeps it at the pool);
+ *   - the pool rows go through the unchanged 9-column live insert, so none of them carries the tag
+ *     (both asserted on the INSERT params, through the real writers);
  *   - every other venue's rows are exactly today's;
  *   - the set of widened venues IS LIVE_VENUES;
  *   - upstream calls per run do not move (one universe, one OI fetch over the pool, one gaps call).
@@ -18,12 +21,16 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const { fetchVenueUniverse, fetchCurrentOiUsd, fetchStructuralGaps, recordOiSnapshots, getActivePromotedVenueIds, dbQuery } =
+const {
+  fetchVenueUniverse, fetchCurrentOiUsd, fetchStructuralGaps, recordOiSnapshots, recordSpreadOnlySnapshots,
+  getActivePromotedVenueIds, dbQuery,
+} =
   vi.hoisted(() => ({
     fetchVenueUniverse: vi.fn(),
     fetchCurrentOiUsd: vi.fn(),
     fetchStructuralGaps: vi.fn(),
     recordOiSnapshots: vi.fn(),
+    recordSpreadOnlySnapshots: vi.fn(),
     getActivePromotedVenueIds: vi.fn(),
     dbQuery: vi.fn(),
   }));
@@ -41,11 +48,12 @@ vi.mock('../../src/lib/structural-sources.js', async (orig) => {
   const actual = await orig<typeof import('../../src/lib/structural-sources.js')>();
   return { ...actual, fetchStructuralGaps };
 });
-// The REAL recordOiSnapshots runs (spied), so its INSERT params are observable through dbQuery.
+// The REAL writers run (spied), so their INSERT params are observable through dbQuery.
 vi.mock('../../src/lib/oi-snapshots.js', async (orig) => {
   const actual = await orig<typeof import('../../src/lib/oi-snapshots.js')>();
   recordOiSnapshots.mockImplementation(actual.recordOiSnapshots);
-  return { ...actual, recordOiSnapshots, pruneOiSnapshots: vi.fn() };
+  recordSpreadOnlySnapshots.mockImplementation(actual.recordSpreadOnlySnapshots);
+  return { ...actual, recordOiSnapshots, recordSpreadOnlySnapshots, pruneOiSnapshots: vi.fn() };
 });
 vi.mock('../../src/lib/venue-store.js', async (orig) => {
   const actual = await orig<typeof import('../../src/lib/venue-store.js')>();
@@ -56,7 +64,7 @@ import { runOiSnapshotSampler, SPREAD_UNIVERSE_VENUES } from '../../src/scripts/
 import { LIVE_VENUES } from '../../src/scripts/expectancy/registry/registry-spec.js';
 import { PROMOTED_VENUE_IDS } from '../../src/lib/capabilities.js';
 import type { StructuralPatch } from '../../src/lib/structural-sources.js';
-import type { OiSnapshotInput } from '../../src/lib/oi-snapshots.js';
+import { SPREAD_ONLY_SOURCE, type OiSnapshotInput } from '../../src/lib/oi-snapshots.js';
 
 const POOL = 60; // the sampler's default `RANK_OI_SAMPLE_POOL` (asserted unset below)
 const BUCKET = 1_784_628_000_000; // an exact hour
@@ -118,19 +126,36 @@ function arm(venues: readonly string[]): void {
   fetchStructuralGaps.mockImplementation(async (v: string) => gapsOf(universes.get(v) ?? []));
 }
 
-/** The rows the sampler handed the store for `venue`. */
-function rowsFor(venue: string): OiSnapshotInput[] {
-  const call = recordOiSnapshots.mock.calls.find((c) => c[0] === venue);
-  if (!call) throw new Error(`no rows recorded for ${venue}`);
-  return call[1] as OiSnapshotInput[];
+/** The pool rows the sampler handed the live writer for `venue`. */
+function poolRowsFor(venue: string): OiSnapshotInput[] {
+  const calls = recordOiSnapshots.mock.calls.filter((c) => c[0] === venue);
+  if (calls.length !== 1) throw new Error(`expected one live write for ${venue}, got ${calls.length}`);
+  return calls[0][1] as OiSnapshotInput[];
 }
 
-/** Every INSERT param tuple the store wrote, keyed `${exchange}|${symbol}`. */
-function insertedTuples(): Map<string, unknown[]> {
-  const out = new Map<string, unknown[]>();
+/** The rows the sampler handed the spread-only writer for `venue` (none: the writer was not called). */
+function spreadOnlyRowsFor(venue: string): OiSnapshotInput[] {
+  const calls = recordSpreadOnlySnapshots.mock.calls.filter((c) => c[0] === venue);
+  if (calls.length > 1) throw new Error(`expected at most one spread-only write for ${venue}, got ${calls.length}`);
+  return (calls[0]?.[1] ?? []) as OiSnapshotInput[];
+}
+
+/** Every row the sampler handed the store for `venue`: the pool, then the spread-only tail. */
+const rowsFor = (venue: string): OiSnapshotInput[] => poolRowsFor(venue).concat(spreadOnlyRowsFor(venue));
+
+/** Every row the store INSERTed, by column name (read from the statement's own column list), keyed `${exchange}|${symbol}`. */
+function insertedTuples(): Map<string, Record<string, unknown>> {
+  const out = new Map<string, Record<string, unknown>>();
   for (const [sql, params] of dbQuery.mock.calls as Array<[string, unknown[] | undefined]>) {
     if (!sql.startsWith('INSERT INTO oi_snapshots') || !params) continue;
-    for (let i = 0; i < params.length; i += 9) out.set(`${params[i]}|${params[i + 1]}`, params.slice(i, i + 9));
+    const cols = /^INSERT INTO oi_snapshots \(([^)]*)\)/.exec(sql)![1].split(', ');
+    if (params.length % cols.length !== 0) throw new Error(`params do not tile ${cols.length} columns`);
+    for (let i = 0; i < params.length; i += cols.length) {
+      const rec = Object.fromEntries(cols.map((c, k) => [c, params[i + k]]));
+      const key = `${rec.exchange}|${rec.symbol}`;
+      if (out.has(key)) throw new Error(`${key} inserted twice`);
+      out.set(key, rec);
+    }
   }
   return out;
 }
@@ -141,6 +166,7 @@ beforeEach(() => {
   fetchStructuralGaps.mockReset();
   getActivePromotedVenueIds.mockReset();
   recordOiSnapshots.mockClear();
+  recordSpreadOnlySnapshots.mockClear();
   dbQuery.mockReset();
   dbQuery.mockResolvedValue([]);
 });
@@ -169,7 +195,7 @@ describe('oi-snapshot-sampler — spread for every universe coin on LIVE_VENUES 
     expect(rowsFor(venue).slice(0, POOL)).toStrictEqual(legacyRows(u, oiOf(u), gapsOf(u)));
   });
 
-  it.each([...LIVE_VENUES])('%s rows past the pool carry bid/ask only — the store writes spread_bps and NULL elsewhere', async (venue) => {
+  it.each([...LIVE_VENUES])('%s rows past the pool carry bid/ask only — the store writes spread_bps, NULL elsewhere, and the tag', async (venue) => {
     arm([venue]);
     await runOiSnapshotSampler(BUCKET);
     const u = universes.get(venue)!;
@@ -180,17 +206,31 @@ describe('oi-snapshot-sampler — spread for every universe coin on LIVE_VENUES 
       const g = gapsOf(u).get(a.coin) ?? {};
       expect(r).toStrictEqual({ symbol: a.coin, ts: BUCKET, bid: a.bidPx ?? g.bidPx, ask: a.askPx ?? g.askPx });
     }
-    // At the DB boundary: oi, contracts_oi, mark_price, index_price, basis_bps NULL; spread_bps set.
+    // At the DB boundary: oi, contracts_oi, mark_price, index_price, basis_bps NULL; spread_bps set; tagged.
     const written = insertedTuples();
     for (const r of tail) {
       const t = written.get(`${venue}|${r.symbol}`);
       expect(t, r.symbol).toBeDefined();
-      expect(t!.slice(3, 8)).toEqual([null, null, null, null, null]);
-      expect(typeof t![8]).toBe('number');
+      expect([t!.oi, t!.contracts_oi, t!.mark_price, t!.index_price, t!.basis_bps]).toEqual([null, null, null, null, null]);
+      expect(typeof t!.spread_bps).toBe('number');
+      expect(t!.source).toBe(SPREAD_ONLY_SOURCE);
     }
     // and a pool row still writes its full tuple
     const head = written.get(`${venue}|${u[1].coin}`)!;
-    expect(head.slice(3, 9).every((x) => typeof x === 'number')).toBe(true);
+    expect([head.oi, head.contracts_oi, head.mark_price, head.index_price, head.basis_bps, head.spread_bps].every((x) => typeof x === 'number')).toBe(true);
+  });
+
+  it.each([...LIVE_VENUES])('%s: the tag is on every spread-only row and on no pool row', async (venue) => {
+    arm([venue]);
+    await runOiSnapshotSampler(BUCKET);
+    const u = universes.get(venue)!;
+    const recs = [...insertedTuples().values()].filter((r) => r.exchange === venue);
+    expect(recs).toHaveLength(N);
+    const tagged = recs.filter((r) => r.source === SPREAD_ONLY_SOURCE).map((r) => r.symbol);
+    const untagged = recs.filter((r) => !('source' in r)).map((r) => r.symbol); // column omitted ⇒ NULL
+    expect(tagged).toEqual(u.slice(POOL).map((a) => a.coin));
+    expect(untagged).toEqual(u.slice(0, POOL).map((a) => a.coin));
+    expect(tagged.length + untagged.length).toBe(N);
   });
 
   it('a past-the-pool coin takes the gaps map\'s bid/ask when the universe payload has none', async () => {
@@ -223,6 +263,9 @@ describe('oi-snapshot-sampler — spread for every universe coin on LIVE_VENUES 
       const u = universes.get(v)!;
       expect(rowsFor(v), v).toStrictEqual(legacyRows(u, oiOf(u), gapsOf(u)));
     }
+    // the spread-only writer is never even called for them, and nothing they write is tagged
+    expect(recordSpreadOnlySnapshots).not.toHaveBeenCalled();
+    expect([...insertedTuples().values()].some((r) => 'source' in r)).toBe(false);
   });
 
   it('the sampler\'s venue set equals LIVE_VENUES (restated in the sampler to keep the cron\'s import graph lean)', () => {
@@ -261,6 +304,7 @@ describe('oi-snapshot-sampler — spread for every universe coin on LIVE_VENUES 
     arm([venue]);
     const r = await runOiSnapshotSampler(BUCKET, { check: true });
     expect(recordOiSnapshots).not.toHaveBeenCalled();
+    expect(recordSpreadOnlySnapshots).not.toHaveBeenCalled();
     expect(dbQuery).not.toHaveBeenCalled();
     expect(r.coverage[venue]).toMatchObject({ rows: N, oi: POOL, mark: POOL, index: POOL, spread: N });
   });

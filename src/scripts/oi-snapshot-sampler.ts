@@ -26,6 +26,8 @@
  * audits/AOE-SPREAD-COVERAGE-W1-evidence.md AC1). OI stays pool-only (a long-tail coin's OI factor stays
  * "warming", never a wrong value); SPREAD is recorded for every universe coin on `LIVE_VENUES`, the
  * venues the expectancy gate scores, from the bid/ask the run already holds (zero extra calls).
+ * Those past-the-pool rows are written with source = 'spread-only' (ruling A1), so every reader that
+ * takes the live pool as `source IS NULL` — the funding-accrual predicate first — still sees 60 per bucket.
  */
 
 import type { ExchangeId } from '../types.js';
@@ -35,11 +37,13 @@ import { fetchStructuralGaps } from '../lib/structural-sources.js';
 import { fetchVenueUniverse } from '../lib/exchange-universe.js';
 import {
   recordOiSnapshots,
+  recordSpreadOnlySnapshots,
   bucketHour,
   pruneOiSnapshots,
   basisBps,
   spreadBps,
   type OiSnapshotInput,
+  type SpreadOnlyInput,
 } from '../lib/oi-snapshots.js';
 import { getActivePromotedVenueIds } from '../lib/venue-store.js';
 
@@ -100,11 +104,15 @@ function countCoverage(rows: OiSnapshotInput[]): VenueCoverage {
  * with basis but no OI still gets a row (Aster/BingX), and vice versa.
  *
  * AOE-SPREAD-COVERAGE-W1: on a `SPREAD_UNIVERSE_VENUES` venue every universe coin past the pool adds a
- * row carrying ONLY bid/ask — the store derives `spread_bps` and writes every other value column NULL
- * (no OI, no mark/index, no basis is claimed for a coin the pool did not sample). The pool rows come
- * first and are built exactly as before; the tail adds no upstream call.
+ * `spreadOnly` row carrying ONLY bid/ask — `recordSpreadOnlySnapshots` derives `spread_bps`, writes every
+ * other value column NULL (no OI, no mark/index, no basis is claimed for a coin the pool did not
+ * sample) and tags it source = 'spread-only'. The pool rows are built exactly as before and go through
+ * the unchanged live writer; the tail adds no upstream call.
  */
-async function buildVenueRows(venue: ExchangeId, bucket: number): Promise<OiSnapshotInput[]> {
+async function buildVenueRows(
+  venue: ExchangeId,
+  bucket: number,
+): Promise<{ pool: OiSnapshotInput[]; spreadOnly: SpreadOnlyInput[] }> {
   // ONE universe fetch per venue per run, threaded into the OI fetcher. Fetching it in both places
   // (the obvious shape) doubled the upstream call AND broke same-bucket determinism: two fetches of
   // a live-reordering ranking yield two different top-N slices, so a re-run inserted genuinely-new
@@ -133,17 +141,17 @@ async function buildVenueRows(venue: ExchangeId, bucket: number): Promise<OiSnap
       ask: a.askPx ?? g.askPx,
     };
   });
-  if (!SPREAD_UNIVERSE_VENUES.has(venue)) return poolRows;
+  if (!SPREAD_UNIVERSE_VENUES.has(venue)) return { pool: poolRows, spreadOnly: [] };
   // A coin appears once per bucket: a key the pool already holds never gets a second, spread-only row.
   const seen = new Set(pool.map((a) => a.coin));
-  const tailRows: OiSnapshotInput[] = [];
+  const tailRows: SpreadOnlyInput[] = [];
   for (const a of universe.slice(POOL)) {
     if (seen.has(a.coin)) continue;
     seen.add(a.coin);
     const g = gaps.get(a.coin) ?? {};
     tailRows.push({ symbol: a.coin, ts: bucket, bid: a.bidPx ?? g.bidPx, ask: a.askPx ?? g.askPx });
   }
-  return poolRows.concat(tailRows);
+  return { pool: poolRows, spreadOnly: tailRows };
 }
 
 export async function runOiSnapshotSampler(
@@ -159,17 +167,21 @@ export async function runOiSnapshotSampler(
   const venues = await getActivePromotedVenueIds(nowMs);
   for (const venue of venues) {
     try {
-      const rows = await buildVenueRows(venue, bucket);
-      coverage[venue] = countCoverage(rows);
-      // --check is READ-ONLY: it fetches + reports coverage and writes nothing.
-      const n = opts.check ? 0 : await recordOiSnapshots(venue, rows);
+      const { pool, spreadOnly } = await buildVenueRows(venue, bucket);
+      coverage[venue] = countCoverage([...pool, ...spreadOnly]);
+      // --check is READ-ONLY: it fetches + reports coverage and writes nothing. The pool is written
+      // first, through the unchanged live insert; a venue with no tail never calls the second writer.
+      const nPool = opts.check ? 0 : await recordOiSnapshots(venue, pool);
+      const nTail = opts.check || spreadOnly.length === 0 ? 0 : await recordSpreadOnlySnapshots(venue, spreadOnly);
+      const n = nPool + nTail;
       perVenue[venue] = n;
       total += n;
       const c = coverage[venue];
       console.log(
         `[oi-sampler] ${venue}: ${opts.check ? `${c.rows} rows (CHECK — 0 written)` : `${n} snapshots`} ` +
           `@ ${new Date(bucket).toISOString()} | oi=${c.oi} mark=${c.mark} index=${c.index} ` +
-          `basis=${c.basis} spread=${c.spread}`,
+          `basis=${c.basis} spread=${c.spread}` +
+          (spreadOnly.length ? ` | spread-only=${spreadOnly.length}` : ''),
       );
     } catch (err) {
       perVenue[venue] = 0;

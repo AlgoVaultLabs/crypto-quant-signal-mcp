@@ -16,6 +16,8 @@ import {
   oiDeltaFromSnapshots,
   recordOiSnapshots,
   recordRetroBasisSnapshots,
+  recordSpreadOnlySnapshots,
+  SPREAD_ONLY_SOURCE,
   computeOiDelta,
   computeOiDeltaForPool,
   pruneOiSnapshots,
@@ -259,6 +261,87 @@ describe('recordRetroBasisSnapshots (OPS-BASIS-RETRO-BACKFILL-W1 — the retro w
     const n = await recordRetroBasisSnapshots('MEXC', [{ symbol: 'X', ts: NOW, mark: 100 }]);
     expect(n).toBe(0);
     expect(dbQuery).not.toHaveBeenCalled();
+  });
+});
+
+/** The live pool insert, byte for byte as it stood at 76400984 (two rows). */
+const LIVE_INSERT_2 =
+  'INSERT INTO oi_snapshots (exchange, symbol, ts, oi, contracts_oi, mark_price, index_price, basis_bps, spread_bps) ' +
+  'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9), ($10, $11, $12, $13, $14, $15, $16, $17, $18) ' +
+  'ON CONFLICT (exchange, symbol, ts) DO NOTHING';
+
+describe('recordSpreadOnlySnapshots (AOE-SPREAD-COVERAGE-W1 A1 — the spread-only writer)', () => {
+  beforeEach(() => {
+    dbQuery.mockReset();
+    dbQuery.mockResolvedValue([]);
+    _resetOiSnapshotsEnsure();
+  });
+
+  it('the live pool insert is byte-unchanged: 9 columns, no source column, so every pool row stays source NULL', async () => {
+    await recordOiSnapshots('BINANCE', [
+      { symbol: 'BTC', oi: 1000, ts: NOW },
+      { symbol: 'ETH', oi: 2000, ts: NOW, bid: 99.5, ask: 100.5 },
+    ]);
+    const inserts = dbQuery.mock.calls.filter((c) => /^INSERT INTO oi_snapshots/.test(c[0] as string));
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0][0]).toBe(LIVE_INSERT_2);
+    expect(inserts[0][1] as unknown[]).not.toContain(SPREAD_ONLY_SOURCE);
+  });
+
+  it('the tag is the literal the predicate-excluding readers will see', () => {
+    expect(SPREAD_ONLY_SOURCE).toBe('spread-only');
+  });
+
+  it('inserts 10 cols: spread_bps set; oi/contracts/mark/index/basis NULL; source=spread-only on EVERY row; DO NOTHING', async () => {
+    const n = await recordSpreadOnlySnapshots('BYBIT', [
+      { symbol: 'eth', ts: NOW, bid: 99.5, ask: 100.5 },
+      { symbol: 'SOL', ts: NOW, bid: 9.95, ask: 10.05 },
+    ]);
+    expect(n).toBe(2);
+    const ddl = dbQuery.mock.calls.map((c) => c[0] as string);
+    expect(ddl[0]).toMatch(/CREATE TABLE IF NOT EXISTS oi_snapshots/); // fresh box: ensured first
+    const inserts = dbQuery.mock.calls.filter((c) => /^INSERT INTO oi_snapshots/.test(c[0] as string));
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0][0]).toBe(
+      'INSERT INTO oi_snapshots (exchange, symbol, ts, oi, contracts_oi, mark_price, index_price, basis_bps, spread_bps, source) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10), ($11, $12, $13, $14, $15, $16, $17, $18, $19, $20) ' +
+        'ON CONFLICT (exchange, symbol, ts) DO NOTHING',
+    );
+    const p = inserts[0][1] as unknown[];
+    expect(p).toHaveLength(20);
+    for (const [i, sym] of ['ETH', 'SOL'].entries()) {
+      const t = p.slice(i * 10, i * 10 + 10);
+      expect(t.slice(0, 8)).toEqual(['BYBIT', sym, NOW, null, null, null, null, null]);
+      expect(t[8]).toBeCloseTo(100, 6); // spread_bps over the mid: 1/100 * 1e4
+      expect(t[9]).toBe(SPREAD_ONLY_SOURCE);
+    }
+  });
+
+  it('writes a row only when its spread is computable; an empty or all-spreadless set issues zero queries', async () => {
+    const n = await recordSpreadOnlySnapshots('BINANCE', [
+      { symbol: 'A', ts: NOW, bid: 100 }, // no ask
+      { symbol: 'B', ts: NOW, ask: 100 }, // no bid
+      { symbol: 'C', ts: NOW, bid: 0, ask: 100 }, // non-positive side
+      { symbol: 'D', ts: NaN, bid: 99, ask: 101 }, // no bucket
+      { symbol: 'E', ts: NOW, bid: 99, ask: 101 }, // ok
+    ]);
+    expect(n).toBe(1);
+    const insert = dbQuery.mock.calls.find((c) => /^INSERT INTO oi_snapshots/.test(c[0] as string))!;
+    expect((insert[1] as unknown[]).filter((x) => typeof x === 'string' && x.length === 1)).toEqual(['E']);
+    dbQuery.mockClear();
+    _resetOiSnapshotsEnsure();
+    expect(await recordSpreadOnlySnapshots('BINANCE', [])).toBe(0);
+    expect(await recordSpreadOnlySnapshots('BINANCE', [{ symbol: 'X', ts: NOW, bid: 1 }])).toBe(0);
+    expect(dbQuery).not.toHaveBeenCalled(); // not even ensureTable
+  });
+
+  it('chunks at 200 rows, each statement numbering its placeholders from $1', async () => {
+    const rows = Array.from({ length: 201 }, (_, i) => ({ symbol: `S${i}`, ts: NOW, bid: 99, ask: 101 }));
+    expect(await recordSpreadOnlySnapshots('BYBIT', rows)).toBe(201);
+    const inserts = dbQuery.mock.calls.filter((c) => /^INSERT INTO oi_snapshots/.test(c[0] as string));
+    expect(inserts.map((c) => (c[1] as unknown[]).length)).toEqual([2000, 10]);
+    expect(inserts[1][0]).toMatch(/VALUES \(\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10\) ON CONFLICT/);
+    expect((inserts[1][1] as unknown[])[9]).toBe(SPREAD_ONLY_SOURCE);
   });
 });
 
