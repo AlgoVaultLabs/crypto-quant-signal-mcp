@@ -199,7 +199,9 @@ export const BINANCE_REBIND: Rebind = Object.freeze({
   path: 'audits/aoe-expectancy-bench-deviation-2026-12-10.md',
   supersedes: '95f9a755ac9bf7800fab701546e769bb7be1b26f4ad8fc4c019dd2b788a6f12c',
   skeletonSha: 'f69cc1b1038a9e953f84132f543dbd89932b29b39b617a1c8a3fe40d2be0a95c',
-  read: null,
+  // read-r3 (AOE-BINANCE-REBIND-W1 CH3): T4's read at 7cfe2e1c on the rebound skeleton, its two runs byte-equal; in the
+  // bench cache root, as CEILING_REGISTERED.t4Reads' files are.
+  read: Object.freeze({ file: 'read-r3-BINANCE-20261210.json', sha256: '5020817030bb3a94df0163f53b095aecb7d6c4be5581e800b644e083cd2e5daf' }),
 });
 /** The rebind a registration is under: BINANCE_REBIND for the one whose skeleton sha it supersedes (REGISTERED); none
  *  for any other (a fixture's keeps its own sha). */

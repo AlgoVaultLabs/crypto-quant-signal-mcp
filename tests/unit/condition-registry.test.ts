@@ -1054,7 +1054,7 @@ describe('the CH3 readout: every value T4 recorded is compared, and the parity c
 });
 
 // ══ AOE-BINANCE-REBIND-W1 A5 ═════════════════════════════════════════════════════════════════════════════════════════
-describe('A5 the readout takes T4\'s read pin through t4ReadPinOf: BINANCE pending its rebind refuses; BYBIT is byte-unchanged', () => {
+describe('A5 the readout takes T4\'s read pin through t4ReadPinOf: BINANCE reads its rebind\'s pin; BYBIT is byte-unchanged', () => {
   /** One venue's synthetic T4 read file and bench output (shape only, never a T4 result), as the CH3 readout tests. */
   const setupVenue = (venue: string) => {
     const cache = tmp('reg-render-a5-'), run = tmp('reg-render-a5-run-');
@@ -1069,10 +1069,10 @@ describe('A5 the readout takes T4\'s read pin through t4ReadPinOf: BINANCE pendi
     return { cache, run, CR, pin };
   };
   const md = (x: { md?: string }, cache: string, run: string): string => x.md!.split(cache).join('<cache>').split(run).join('<run>');
-  it('BINANCE refuses while BINANCE_REBIND.read is null — the read-r2 pin is never read; a registration the rebind does not name still reads it', () => {
-    const { cache, run, CR, pin } = setupVenue('BINANCE');
+  it('L2: BINANCE reads BINANCE_REBIND.read (read-r3) — the read-r2 pin is never read; a registration the rebind does not name still reads it', () => {
+    const { cache, run, CR } = setupVenue('BINANCE');
     const r = renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR });
-    expect(r.refuse).toBe(`T4 read: BINANCE is pending its rebind (${BINANCE_REBIND.path}: BINANCE_REBIND.read is null) — the superseded ${pin.file} is never read`);
+    expect(r.refuse).toBe(`${join(cache, BINANCE_REBIND.read!.file)}: no such file`);
     expect(r.md).toBeUndefined();
     expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: REGISTERED }).refuse).toBe(r.refuse);
     expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null }).refuse).toBeNull();

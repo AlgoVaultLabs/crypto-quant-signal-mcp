@@ -634,8 +634,10 @@ describe('AOE-BINANCE-REBIND-W1 — BINANCE_REBIND beside a byte-unchanged REGIS
     expect(registrationShaOf(REGISTERED!)).toBe('58877a4939fd220f0e4ce80d29d2790ae288671ad49c7c098eb3cda6cccb1157');
   });
   it('BINANCE_REBIND is pinned and frozen, and rebinds only the registration whose skeleton sha it supersedes', () => {
-    expect(BINANCE_REBIND).toEqual({ path: 'audits/aoe-expectancy-bench-deviation-2026-12-10.md', supersedes: SUPERSEDED, skeletonSha: REBOUND, read: null });
+    // L2: BINANCE's read on the rebound skeleton (CH3's read-r3; its two runs byte-equal), pinned by file and sha256
+    expect(BINANCE_REBIND).toEqual({ path: 'audits/aoe-expectancy-bench-deviation-2026-12-10.md', supersedes: SUPERSEDED, skeletonSha: REBOUND, read: { file: 'read-r3-BINANCE-20261210.json', sha256: '5020817030bb3a94df0163f53b095aecb7d6c4be5581e800b644e083cd2e5daf' } });
     expect(Object.isFrozen(BINANCE_REBIND)).toBe(true);
+    expect(Object.isFrozen(BINANCE_REBIND.read)).toBe(true);
     expect(rebindOf(REGISTERED)).toBe(BINANCE_REBIND);
     expect(rebindOf({ skeletonSha: REBOUND })).toBeNull();
     expect(rebindOf({ skeletonSha: 'a'.repeat(64) })).toBeNull();

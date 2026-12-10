@@ -708,15 +708,28 @@ describe('A1 T4\'s read output for BINANCE comes from BINANCE_REBIND.read — re
   /** A T4 read of BINANCE under REGISTERED: every registered UNDERPOWERED cell, one read cell, on skeleton `sk`. */
   const t4Read = (sk: string): string => JSON.stringify({ venue: 'BINANCE', stamp: { registrationSha: CEILING_REGISTERED.t4RegistrationSha }, skeletonSha: sk,
     rows: [...REGISTERED!.underpowered.map((cell) => ({ cell, status: 'UNDERPOWERED' })), { cell: '1h|long|S2@4h', status: 'FAIL' }] });
-  it('under REGISTERED, BINANCE is refused while the rebind\'s read is null — even with the superseded read-r2 on disk', () => {
+  it('under REGISTERED, BINANCE is refused while a rebind\'s read is null — even with the superseded read-r2 on disk', () => {
+    const cache = cacheOf();
+    try {
+      writeFileSync(join(cache, CEILING_REGISTERED.t4Reads.BINANCE.file), t4Read(BINANCE_REBIND.supersedes));
+      const d = { CR: CEILING_REGISTERED, R: REGISTERED, cacheRoot: cache }, pending = { ...BINANCE_REBIND, read: null };
+      const why = `T4 read: BINANCE is pending its rebind (${BINANCE_REBIND.path}: BINANCE_REBIND.read is null) — the superseded ${CEILING_REGISTERED.t4Reads.BINANCE.file} is never read`;
+      expect(t4ReadPinOf('BINANCE', d, pending)).toEqual({ refuse: why });
+      expect(t4CellsOf('BINANCE', d, pending)).toEqual({ refuse: why });
+    } finally { rmSync(cache, { recursive: true, force: true }); }
+  });
+  it('L2: under REGISTERED, BINANCE\'s pin is BINANCE_REBIND.read (read-r3), never the superseded read-r2 — even with only read-r2 on disk', () => {
     const cache = cacheOf();
     try {
       writeFileSync(join(cache, CEILING_REGISTERED.t4Reads.BINANCE.file), t4Read(BINANCE_REBIND.supersedes));
       const d = { CR: CEILING_REGISTERED, R: REGISTERED, cacheRoot: cache };
-      expect(BINANCE_REBIND.read).toBeNull();
-      const why = `T4 read: BINANCE is pending its rebind (${BINANCE_REBIND.path}: BINANCE_REBIND.read is null) — the superseded ${CEILING_REGISTERED.t4Reads.BINANCE.file} is never read`;
-      expect(t4ReadPinOf('BINANCE', d)).toEqual({ refuse: why });
-      expect(t4CellsOf('BINANCE', d)).toEqual({ refuse: why });
+      expect(BINANCE_REBIND.read).not.toBeNull();
+      expect(BINANCE_REBIND.read!.file).toMatch(/^read-r3-BINANCE-\d{8}\.json$/);
+      expect(t4ReadPinOf('BINANCE', d)).toEqual({ refuse: null, pin: BINANCE_REBIND.read });
+      expect(t4ReadPinOf('BINANCE', d).pin).toBe(BINANCE_REBIND.read);
+      expect(t4CellsOf('BINANCE', d)).toEqual({ refuse: `T4 read ${join(cache, BINANCE_REBIND.read!.file)}: no such file` });
+      // a registration the rebind does not name keeps CEILING_REGISTERED's pin
+      expect(t4ReadPinOf('BINANCE', { CR: CEILING_REGISTERED, R: null })).toEqual({ refuse: null, pin: CEILING_REGISTERED.t4Reads.BINANCE });
     } finally { rmSync(cache, { recursive: true, force: true }); }
   });
   it('a pinned rebind read is the one read, by its sha256, and only if it names the rebound skeleton', () => {

@@ -14,22 +14,23 @@ This is a deviation, recorded with its reason and never absorbed (§8). It is no
 
 REBIND_SKELETON: `f69cc1b1038a9e953f84132f543dbd89932b29b39b617a1c8a3fe40d2be0a95c` supersedes `95f9a755ac9bf7800fab701546e769bb7be1b26f4ad8fc4c019dd2b788a6f12c`
 
-REBIND_READ: pending — BINANCE's read on the rebound skeleton is pinned here and in `BINANCE_REBIND.read` at the wave's second land
+REBIND_READ: `read-r3-BINANCE-20261210.json` `5020817030bb3a94df0163f53b095aecb7d6c4be5581e800b644e083cd2e5daf`
 
 ## 2. The rebind, in code
 
 - `REGISTERED` stays byte-unchanged. Its registrationSha binds T5's ceiling, T7's gate and BYBIT's read, and none of them moves.
-- `BINANCE_REBIND` (bench-spec.ts) is one frozen constant beside it: this file's path, the superseded skeleton sha, the rebound one, and BINANCE's read on it (null until pinned). It applies to the registration whose skeleton sha it supersedes.
+- `BINANCE_REBIND` (bench-spec.ts) is one frozen constant beside it: this file's path, the superseded skeleton sha, the rebound one, and BINANCE's read on it (`REBIND_READ` above, pinned at the wave's second land; null before). It applies to the registration whose skeleton sha it supersedes.
 - The skeleton check for BINANCE (bench-pass.ts `skeletonShaRefusal`) takes the rebound sha, and refuses the superseded one by name.
 - T4's read output for BINANCE (ceiling-pass.ts `t4ReadPinOf`, through which `t4CellsOf` reads it) is `BINANCE_REBIND.read`. While that is null, BINANCE is refused INDETERMINATE, naming this rebind; it is never read from the superseded read (`read-r2`). A pinned read must name the rebound skeleton. BYBIT keeps `CEILING_REGISTERED.t4Reads`.
 - The condition-registry readout (registry-render.ts `renderResults`) takes the same pin through `t4ReadPinOf`, so no consumer reads `read-r2` for BINANCE.
-- Operational only, no setting moves: the read's eval reads each cell's shard files, in shard order, into one array and sorts it in place (bench-read.ts `sortRecordsInPlace`, the order `sortRecords` applies), and `--sweep-records` (off by default) removes each hold's record files once that hold is evaluated. `--lean-eval` (off by default; it needs node --expose-gc) holds each cell's random arm out of the heap: its records go to a scratch file in the hold dir, which `versusBaseline` reads by iteration only, in chunks (bench-pass.ts `withLeanArms`, the design of registry-lean.ts). The rows are byte-identical to the eval's before any of them.
+- Operational only, no setting moves: the read's eval reads each cell's shard files, in shard order, into one array and sorts it in place (bench-read.ts `sortRecordsInPlace`, the order `sortRecords` applies), and `--sweep-records` (off by default) removes each hold's record files once that hold is evaluated. `--lean-eval` (off by default; it needs node --expose-gc) holds each cell's random arm out of the heap: its records go to a scratch file in the hold dir, which `versusBaseline` reads by iteration only, in chunks (bench-pass.ts `withLeanArms`, the design of registry-lean.ts). Under `--lean-eval`, a hold dir's leftover scratch files (a killed read skips its cleanup) are removed before the hold's first cell. The rows are byte-identical to the eval's before any of them.
 
 ## 3. The new reference — registered before any new BINANCE figure is computed
 
 - BINANCE's reference read becomes `read-r3`: T4's read code at origin/main, on the rebound skeleton built from the 2026-12-08 snapshot. It replaces `read-r2` for every later BINANCE rerun, whatever the diff in §6 shows. No coin is dropped.
 - The snapshot is the archive as fetched on 2026-12-08, pinned by the six lists' sha256s (§4). A later republish changes nothing: reruns read the kept snapshot, never the live archive.
 - The diff of `read-r3` against `read-r2` is disclosure, not a test of the new read. Its one test is attribution (§6).
+- `read-r3` was produced by the committed CLI at the first land (`bench-run.ts read --jobs 1 --sweep-records --lean-eval`) twice, from two skeleton passes in two run dirs; the two outputs are byte-equal, and that output is `REBIND_READ`.
 
 ## 4. The snapshot — six lists
 
