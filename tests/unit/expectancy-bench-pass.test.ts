@@ -12,14 +12,14 @@ import { join } from 'node:path';
 import {
   beginPass, beginShard, BINDING, canonicalJson, cellsFileOf, INPUT_FILE, MANIFEST, notReadOf, openPass, OPERATIONAL_ARGS, PASS_DIR, PASS_INPUTS,
   readPass, readPreflight, readShardCoins, registrationShaOf, rhoArgRefusal, settingsOf, SETTING_ARGS, sha256Hex, SHARD_ARGS, skeletonFilesSha,
-  skeletonShaRefusal, STAMP_FIELDS, stampOf, type Begun, type Exec, type InputName, type PassCtx, type PassManifest, type PassName, type ReadDeps,
+  LEAN_CHUNK, leanEvalRefusal, skeletonShaRefusal, STAMP_FIELDS, stampOf, withLeanArms, type Begun, type Exec, type InputName, type PassCtx, type PassManifest, type PassName, type ReadDeps,
   type ShardCtx, type Stamp,
 } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { cellSkeletonOf, cellsPowerOf, mOf, powerOf } from '../../src/scripts/expectancy/bench/bench-power.js';
-import { bracketsOfHold, REC, skeletonDir, skeletonLines, skeletonSha, sortRecords, sortRecordsInPlace, SIDES, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
+import { bracketsOfHold, REC, skeletonDir, skeletonLines, skeletonSha, sortRecords, sortRecordsInPlace, SIDES, tradesOf, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
 import { BINANCE_REBIND, CORPUS_FROM_MS, REGISTERED, RHO_WINDOW, T_DIAG_END_MS, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
-import { SWEEP_RECORDS, sweepRecordsOf } from '../../src/scripts/expectancy/bench/bench-run.js';
-import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
+import { LEAN_EVAL, leanEvalOf, SWEEP_RECORDS, sweepRecordsOf } from '../../src/scripts/expectancy/bench/bench-run.js';
+import { BRACKET_MENU, bracketById } from '../../src/scripts/expectancy/brackets.js';
 import { HOLDS_H } from '../../src/scripts/regime-diag/diag-spec.js';
 
 const MIN = 60_000;
@@ -54,7 +54,7 @@ const must = (b: Begun): Begun => { if (b.refuse !== null) throw new Error(`fixt
  * never stamped), the skeleton pass (its dir opened by beginPass, then its per-coin files), and on a check venue the
  * cells pass (its output carries the stamp beginPass returned). Every 1h cell but CELL is not read.
  */
-function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: number; skeletons?: number; m?: number } = {}): Fx {
+function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: number; skeletons?: number; m?: number; read?: readonly string[] } = {}): Fx {
   const venue = o.venue ?? 'BINANCE', head = o.head ?? 'h1', jobs = o.jobs ?? 3;
   const run = tmp('bench-fx-');
   const panel = join(run, 'panel.txt'), pairs = join(run, 'pairs.txt'), rho = join(run, 'rho.json');
@@ -66,7 +66,7 @@ function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: numb
     path: 'audits/x.md', m: o.m ?? 2, seed: 'T', B: 50, minNEff: 1, minDays: 20, rhoK: 4,
     windows: { corpusFromMs: CORPUS_FROM_MS, tDiagEndMs: T_DIAG_END_MS, rhoFromMs: RHO_WINDOW.fromMs, rhoEndMs: RHO_WINDOW.endMs },
     slippagePct: { BINANCE: 0.05, BYBIT: 0.05 }, skeletonSha: venue === 'BINANCE' ? skeletonSha(skeletonLines(sks)) : 'r'.repeat(64), deltaR: 0.1,
-    underpowered: EVERY_1H.filter((k) => k !== CELL), rhoSha256: sha(rho), inputs: { [venue]: { panel: sha(panel), pairs: sha(pairs) } },
+    underpowered: EVERY_1H.filter((k) => !(o.read ?? [CELL]).includes(k)), rhoSha256: sha(rho), inputs: { [venue]: { panel: sha(panel), pairs: sha(pairs) } },
   };
   const ctx = (pass: PassName, extra: Partial<PassCtx> = {}): PassCtx => ({
     pass, venue, run, jobs, repo: '/repo', exec: gitAt(head), argv: [], panelFile: panel, pairsFile: pairs, rhoFile: rho, R,
@@ -100,9 +100,9 @@ function writeHold(fx: Fx, hold: number, jobs = fx.jobs): void {
     writeFileSync(join(dir, `${CELL_FILE}.${i}.bin`), Buffer.from(Float64Array.from(recs).buffer));
   }
 }
-const go = async (fx: Fx, o: { jobs?: number; exec?: Exec; argv?: string[]; sweepRecords?: boolean; runShards?: ReadDeps['runShards'] } = {}): Promise<{ code: number; last: string }> => {
+const go = async (fx: Fx, o: { jobs?: number; exec?: Exec; argv?: string[]; sweepRecords?: boolean; leanEval?: boolean; leanChunkRecs?: number; runShards?: ReadDeps['runShards'] } = {}): Promise<{ code: number; last: string }> => {
   const lines: string[] = [];
-  const code = await readPass({ R: fx.R, repo: '/repo', run: fx.run, jobs: o.jobs ?? fx.jobs, venue: fx.venue, panelFile: fx.panel, argv: o.argv ?? [], shardArgs: [], out: join(fx.run, 'out.json'), ...(o.sweepRecords === undefined ? {} : { sweepRecords: o.sweepRecords }) },
+  const code = await readPass({ R: fx.R, repo: '/repo', run: fx.run, jobs: o.jobs ?? fx.jobs, venue: fx.venue, panelFile: fx.panel, argv: o.argv ?? [], shardArgs: [], out: join(fx.run, 'out.json'), ...(o.sweepRecords === undefined ? {} : { sweepRecords: o.sweepRecords }), ...(o.leanEval === undefined ? {} : { leanEval: o.leanEval }), ...(o.leanChunkRecs === undefined ? {} : { leanChunkRecs: o.leanChunkRecs }) },
     { exec: o.exec ?? gitAt(fx.head), runShards: o.runShards ?? (async () => { throw new Error('no shard may run here'); }), log: (l) => lines.push(l) });
   return { code, last: lines[lines.length - 1] ?? '' };
 };
@@ -638,8 +638,8 @@ describe('R2 review-1 — a shard re-derives its pass\'s stamp from its own cont
 
 describe('the CLI passes: once registered, operational arguments only, every input through beginPass', () => {
   const ROOT = join(__dirname, '..', '..');
-  const cli = (args: string[], cache: string): string =>
-    spawnSync(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(ROOT, 'src/scripts/expectancy/bench/bench-run.ts'), ...args], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, EXPECTANCY_BENCH_CACHE: cache } }).stdout.trim().split('\n').pop() ?? '';
+  const cli = (args: string[], cache: string, env: Record<string, string> = {}): string =>
+    spawnSync(join(ROOT, 'node_modules', '.bin', 'tsx'), [join(ROOT, 'src/scripts/expectancy/bench/bench-run.ts'), ...args], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, EXPECTANCY_BENCH_CACHE: cache, ...env } }).stdout.trim().split('\n').pop() ?? '';
   it('a study setting as an argument is refused naming it; an unregistered panel is refused by each pass before its pass dir is opened', { timeout: 120_000 }, () => {
     const cache = tmp('bench-cli-'), run = join(cache, 'run');
     writeFileSync(join(cache, 'panel.txt'), 'AAA\n');
@@ -661,6 +661,17 @@ describe('the CLI passes: once registered, operational arguments only, every inp
     expect(past).not.toMatch(/sweep-records|not an operational argument|a bare value|no value/);
     expect(cli(['read', ...common, `${SWEEP_RECORDS}=1`, '--out', out], cache)).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — --sweep-records: not an operational argument of read/);
     expect(cli(['read', ...common, SWEEP_RECORDS, 'true', '--out', out], cache)).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — true: not an operational argument of read \(a bare value/);
+    expect(existsSync(run)).toBe(false);
+  });
+  it('A7 read takes --lean-eval: without node --expose-gc it refuses first; with gc it passes the argument check', { timeout: 120_000 }, () => {
+    const cache = tmp('bench-cli-'), run = join(cache, 'run'), out = join(cache, 'o.json');
+    writeFileSync(join(cache, 'panel.txt'), 'AAA\n');
+    const common = ['--run', run, '--jobs', '2'];
+    expect(cli(['read', ...common, LEAN_EVAL, '--slippage', '0.05', '--out', out], cache)).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — --lean-eval needs node --expose-gc /);
+    const withGc = cli(['read', ...common, LEAN_EVAL, SWEEP_RECORDS, '--out', out], cache, { NODE_OPTIONS: '--expose-gc' });
+    expect(withGc).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — /);
+    expect(withGc).not.toMatch(/expose-gc|lean-eval|sweep-records|not an operational argument|a bare value|no value/);
+    expect(cli(['read', ...common, `${LEAN_EVAL}=1`, '--out', out], cache, { NODE_OPTIONS: '--expose-gc' })).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — --lean-eval: not an operational argument of read/);
     expect(existsSync(run)).toBe(false);
   });
 });
@@ -745,6 +756,22 @@ describe('A2 the read sweeps each hold\'s shard outputs once that hold is evalua
   });
 });
 
+/** Hold 4's CELL records, written in reverse: varied kinds and marks on the cell arm (the bracket's stop); on the
+ *  random arm m = 3 entries per call at one instant with the same kind and stop, NaN marks and different funding —
+ *  the tie the comparator answers 1 both ways. The row values are order-invariant by construction (expectancy.ts
+ *  `distributionMean`), so these bytes pin what the eval reads; the order itself is pinned by the applier tests. */
+const writeRich = (fx: Fx): void => {
+  const dir = join(fx.run, 'read', '4');
+  for (let i = 0; i < fx.jobs; i++) {
+    const recs: number[][] = [];
+    callsOf(i).slice(1).forEach(([m], j) => {
+      const fc = 0.0123456789 * (j + 1) + 0.0017 * i;
+      recs.push([0, j % 3, 1, j % 3 === 2 ? 0.123456789 * (j + 1) : Number.NaN, fc, T0 + m * MIN, i]);
+      for (const f of [0.0071234567, 0.0031415926, 0.0011235813].map((x) => x * (j + 1) + 0.0001 * i)) recs.push([1, j % 2, 1, Number.NaN, f, T0 + (m + 1) * MIN, i]);
+    });
+    writeFileSync(join(dir, `${CELL_FILE}.${i}.bin`), Buffer.from(Float64Array.from(recs.reverse().flat()).buffer));
+  }
+};
 describe('A4 one derivation of the record order: the copy applier and the in-place one, and the one-copy eval', () => {
   /** sortRecords as shipped before A4, verbatim: the reference the copy applier stays byte-equal to. */
   function sortRecordsBefore(recs: Float64Array): Float64Array {
@@ -783,22 +810,6 @@ describe('A4 one derivation of the record order: the copy applier and the in-pla
       expect(bytes(y).equals(bytes(want))).toBe(true);
     }
   });
-  /** Hold 4's CELL records, written in reverse: varied kinds and marks on the cell arm (the bracket's stop); on the
-   *  random arm m = 3 entries per call at one instant with the same kind and stop, NaN marks and different funding —
-   *  the tie the comparator answers 1 both ways. The row values are order-invariant by construction (expectancy.ts
-   *  `distributionMean`), so these bytes pin what the eval reads; the order itself is pinned by the applier tests. */
-  const writeRich = (fx: Fx): void => {
-    const dir = join(fx.run, 'read', '4');
-    for (let i = 0; i < fx.jobs; i++) {
-      const recs: number[][] = [];
-      callsOf(i).slice(1).forEach(([m], j) => {
-        const fc = 0.0123456789 * (j + 1) + 0.0017 * i;
-        recs.push([0, j % 3, 1, j % 3 === 2 ? 0.123456789 * (j + 1) : Number.NaN, fc, T0 + m * MIN, i]);
-        for (const f of [0.0071234567, 0.0031415926, 0.0011235813].map((x) => x * (j + 1) + 0.0001 * i)) recs.push([1, j % 2, 1, Number.NaN, f, T0 + (m + 1) * MIN, i]);
-      });
-      writeFileSync(join(dir, `${CELL_FILE}.${i}.bin`), Buffer.from(Float64Array.from(recs.reverse().flat()).buffer));
-    }
-  };
   it('the read\'s output is byte-identical to the pre-A4 eval\'s (sha256 pinned from it), with the sweep off and on', async () => {
     for (const sweepRecords of [false, true]) {
       const fx = fixture({ m: 3 }); readDone(fx); writeRich(fx);
@@ -809,3 +820,131 @@ describe('A4 one derivation of the record order: the copy applier and the in-pla
 });
 /** sha256 of the rich fixture's read output under the eval as shipped before A4 (bench-pass.ts at 3f30b320), measured there. */
 const PRE_A4_OUT_SHA = '6ed398c401fd298dd63458de6b1ed986dfe7372fcc0aa88589f52386ad66b855';
+
+describe('A7 the lean eval (--lean-eval): the random arm iterate-only from a scratch file, the output byte-unchanged', () => {
+  const CELL2 = '1h|long|X1@4h', CELL2_FILE = '1h_long_X1_4h', READ2 = [CELL, CELL2] as const;
+  /** A second read cell at hold 4, as writeRich writes CELL (its own fundings), and its drops beside CELL's. */
+  const writeRich2 = (fx: Fx): void => {
+    const dir = join(fx.run, 'read', '4');
+    for (let i = 0; i < fx.jobs; i++) {
+      const recs: number[][] = [];
+      callsOf(i).slice(1).forEach(([m], j) => {
+        recs.push([0, (j + 1) % 3, 1, (j + 1) % 3 === 2 ? 0.0987654321 * (j + 1) : Number.NaN, 0.0234567891 * (j + 1) + 0.0013 * i, T0 + m * MIN, i]);
+        for (const f of [0.0052, 0.0041, 0.0033].map((x) => x * (j + 1) + 0.0002 * i)) recs.push([1, (j + 1) % 2, 1, Number.NaN, f, T0 + (m + 1) * MIN, i]);
+      });
+      writeFileSync(join(dir, `${CELL2_FILE}.${i}.bin`), Buffer.from(Float64Array.from(recs.flat()).buffer));
+      editJson(join(dir, `drops.${i}.json`), (d) => { if (d[CELL] !== undefined) d[CELL2] = { ...d[CELL] }; });
+    }
+  };
+  const armOneOf = (fx: Fx, file: string): number => {
+    let n = 0;
+    for (let i = 0; i < fx.jobs; i++) { const f = join(fx.run, 'read', '4', `${file}.${i}.bin`); if (!existsSync(f)) continue; const r = f64Of(f); for (let x = 0; x < r.length; x += REC) if (r[x] === 1) n++; }
+    return n;
+  };
+  const f64Of = (f: string): Float64Array => { const bb = readFileSync(f); return new Float64Array(bb.buffer.slice(bb.byteOffset, bb.byteOffset + bb.byteLength)); };
+  const scratchIn = (run: string): string[] => HOLDS_H.flatMap((h) => { const d = join(run, 'read', String(h)); return existsSync(d) ? readdirSync(d).filter((f) => f.endsWith('.random-scratch')).map((f) => `${h}/${f}`) : []; });
+  type Gc = { gc?: (o?: unknown) => void };
+  /** `globalThis.gc` as a spy for the length of `fn` (each call: its options and the scratch files present then). */
+  async function withGc<T>(run: string | null, fn: (calls: Array<{ o: unknown; scratch: string[] }>) => Promise<T>): Promise<T> {
+    const g = globalThis as Gc, had = Object.prototype.hasOwnProperty.call(g, 'gc'), was = g.gc;
+    const calls: Array<{ o: unknown; scratch: string[] }> = [];
+    g.gc = (o?: unknown) => { calls.push({ o, scratch: run === null ? [] : scratchIn(run) }); };
+    try { return await fn(calls); } finally { if (had) g.gc = was; else delete g.gc; }
+  }
+  async function withoutGc<T>(fn: () => Promise<T>): Promise<T> {
+    const g = globalThis as Gc, had = Object.prototype.hasOwnProperty.call(g, 'gc'), was = g.gc;
+    delete g.gc;
+    try { return await fn(); } finally { if (had) g.gc = was; }
+  }
+  const LAST_RESORT = { type: 'major', execution: 'sync', flavor: 'last-resort' };
+
+  it('lean on and off give byte-identical output — two read cells, a chunk boundary inside each, any chunk size, sweep on or off', async () => {
+    for (const sweepRecords of [false, true]) {
+      const base = fixture({ m: 3, read: READ2 }); readDone(base); writeRich(base); writeRich2(base);
+      expect([armOneOf(base, CELL_FILE), armOneOf(base, CELL2_FILE)]).toEqual([27, 27]);
+      const off = await withGc(null, async (calls) => { const r = await go(base, { sweepRecords }); expect(calls).toHaveLength(0); return r; });
+      expect(off.code).toBe(0);
+      const want = sha(join(base.run, 'out.json'));
+      for (const leanChunkRecs of [1, 2, 5, 27, LEAN_CHUNK]) {
+        const fx = fixture({ m: 3, read: READ2 }); readDone(fx); writeRich(fx); writeRich2(fx);
+        await withGc(fx.run, async (calls) => {
+          expect((await go(fx, { sweepRecords, leanEval: true, leanChunkRecs })).code).toBe(0);
+          expect(calls.map((c) => c.o)).toEqual([LAST_RESORT, LAST_RESORT, LAST_RESORT, LAST_RESORT]);
+        });
+        expect(sha(join(fx.run, 'out.json')), `chunk ${leanChunkRecs} sweep ${sweepRecords}`).toBe(want);
+      }
+    }
+    // and on the A4 fixture, the bytes the eval gave before A4
+    const one = fixture({ m: 3 }); readDone(one); writeRich(one);
+    await withGc(one.run, async () => { expect((await go(one, { leanEval: true, leanChunkRecs: 2 })).code).toBe(0); });
+    expect(sha(join(one.run, 'out.json'))).toBe(PRE_A4_OUT_SHA);
+  });
+
+  it('one scratch file per cell, in the hold dir: there while versusBaseline reads it, gone when the cell ends', async () => {
+    const fx = fixture({ m: 3, read: READ2 }); readDone(fx); writeRich(fx); writeRich2(fx);
+    await withGc(fx.run, async (calls) => {
+      expect((await go(fx, { leanEval: true, leanChunkRecs: 4 })).code).toBe(0);
+      // per cell: before its records are read (none left from the cell before), then before versusBaseline (its own)
+      expect(calls.map((c) => c.scratch)).toEqual([[], [`4/${CELL_FILE}.random-scratch`], [], [`4/${CELL2_FILE}.random-scratch`]]);
+    });
+    expect(scratchIn(fx.run)).toEqual([]);
+    // a cell refused on coverage (a record file missing) leaves none either
+    const miss = fixture({ m: 3, read: READ2 }); readDone(miss); writeRich(miss); writeRich2(miss);
+    rmSync(join(miss.run, 'read', '4', `${CELL2_FILE}.1.bin`));
+    await withGc(miss.run, async () => {
+      const r = await go(miss, { leanEval: true, leanChunkRecs: 4 });
+      expect([r.code, r.last]).toEqual([3, expect.stringMatching(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — coverage: 1h\|long\|X1@4h accounts for 6 call records \+ 3 drops of 12/)]);
+    });
+    expect(scratchIn(miss.run)).toEqual([]);
+  });
+
+  it('withLeanArms: the cell arm as tradesOf builds it, the random arm by iteration only and chunk-exact; the scratch file removed on a return and on a throw', async () => {
+    const fx = fixture({ m: 3 }); readDone(fx); writeRich(fx);
+    const dir = join(fx.run, 'read', '4'), files = [0, 1, 2].map((i) => join(dir, `${CELL_FILE}.${i}.bin`)), scratch = join(dir, 'x.random-scratch');
+    const br = bracketById('S2@4h')!, coins = ['AAA', 'BBB', 'CCC'], a = { br, coins, side: 'long' as const, slippagePct: 0.05, venue: 'BINANCE' };
+    const recs = sortRecords(Float64Array.from(files.flatMap((f) => [...f64Of(f)])));
+    const wantCell = JSON.stringify(tradesOf(recs, 0, br, coins, 'long', 0.05)), wantRandom = JSON.stringify(tradesOf(recs, 1, br, coins, 'long', 0.05));
+    await withGc(null, async (calls) => {
+      for (const chunk of [1, 2, 4, 26, 27, 28, LEAN_CHUNK]) {
+        const got = withLeanArms(files, scratch, a, chunk, (cell, random) => {
+          expect(existsSync(scratch)).toBe(true);
+          expect(() => random.length).toThrow(/read by iteration only/);
+          expect(() => random[0]).toThrow(/read by iteration only/);
+          return [JSON.stringify(cell), JSON.stringify([...random]), JSON.stringify([...random])];
+        });
+        expect(got, `chunk ${chunk}`).toEqual([wantCell, wantRandom, wantRandom]);
+        expect(existsSync(scratch)).toBe(false);
+      }
+      expect(() => withLeanArms(files, scratch, a, 2, () => { throw new Error('boom'); })).toThrow('boom');
+      expect(existsSync(scratch)).toBe(false);
+      writeFileSync(join(dir, 'odd.bin'), Buffer.alloc(12));
+      expect(() => withLeanArms([...files, join(dir, 'odd.bin')], scratch, a, 2, () => 0)).toThrow(/12 B is not whole Float64 values/);
+      expect(existsSync(scratch)).toBe(false);
+      expect(() => withLeanArms(files, scratch, a, 0, () => 0)).toThrow(/chunkRecs 0 is not a positive integer/);
+      expect(calls.length).toBeGreaterThan(0);
+    });
+  });
+
+  it('without node --expose-gc it refuses at start, before any input is checked or any shard runs; the default path needs no gc', async () => {
+    const msg = /^--lean-eval needs node --expose-gc \(NODE_OPTIONS or the node command line\): the lean eval's memory fit counts on its collections$/;
+    await withoutGc(async () => {
+      expect(leanEvalRefusal(true)).toMatch(msg);
+      expect(leanEvalRefusal(false)).toBeNull();
+      expect(leanEvalRefusal(undefined)).toBeNull();
+      const fx = fixture({ m: 3 }); // no read pass opened, no shard outputs: a run past the check would need shards
+      let ran = 0;
+      const r = await go(fx, { leanEval: true, runShards: async () => { ran++; } });
+      expect([r.code, r.last, ran, existsSync(join(fx.run, 'read')), existsSync(join(fx.run, 'out.json'))]).toEqual([3, expect.stringMatching(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — --lean-eval needs node --expose-gc /), 0, false, false]);
+      const ok = fixture({ m: 3 }); readDone(ok); writeRich(ok);
+      expect((await go(ok)).code).toBe(0);
+    });
+    await withGc(null, async () => { expect(leanEvalRefusal(true)).toBeNull(); });
+  });
+
+  it('leanEvalOf: the switch comes out of the read\'s arguments before anything sees them', () => {
+    expect(LEAN_EVAL).toBe('--lean-eval');
+    expect(leanEvalOf(['--jobs', '10', '--lean-eval', '--out', 'o.json', '--lean-eval'])).toEqual({ leanEval: true, argv: ['--jobs', '10', '--out', 'o.json'] });
+    expect(leanEvalOf(['--jobs', '10'])).toEqual({ leanEval: false, argv: ['--jobs', '10'] });
+    expect(leanEvalOf(['--lean-eval=1'])).toEqual({ leanEval: false, argv: ['--lean-eval=1'] });
+  });
+});

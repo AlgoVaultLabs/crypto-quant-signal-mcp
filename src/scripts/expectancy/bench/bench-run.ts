@@ -9,6 +9,7 @@
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts cells --jobs N [--run DIR]   (CH2: power per cell → <run>/cells.json)
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts read --jobs N [--run DIR] --out FILE          (CH3, the read)
 //                                  [--sweep-records]   (each hold's record files removed once evaluated; default off)
+//                                  [--lean-eval]       (each cell's random arm held out of the heap; needs node --expose-gc)
 //   A check venue adds `--venue BYBIT` (its REST cache: `fetch-bybit --jobs N`; its panel and pairs files are
 //   `panel-BYBIT.txt`, `pairs-BYBIT.txt`) and runs skeleton, cells and read in ONE run dir: the read takes that run's
 //   own cells pass. OKX and BITGET have no source that reaches the corpus window (R0).
@@ -39,7 +40,7 @@ import { cellsPowerOf, entriesOf, iccOf } from './bench-power.js';
 import type { TradeSide } from '../expectancy.js';
 import { HOLDS_H } from '../../regime-diag/diag-spec.js';
 import { netE } from '../expectancy.js';
-import { beginPass, beginShard, cellsFileOf, execGit, PASS_DIR, readPass, readPreflight, readShardCoins, runShardsChecked, settingsOf, shardsDone, type PassName, type Shard } from './bench-pass.js';
+import { beginPass, beginShard, cellsFileOf, execGit, leanEvalRefusal, PASS_DIR, readPass, readPreflight, readShardCoins, runShardsChecked, settingsOf, shardsDone, type PassName, type Shard } from './bench-pass.js';
 import { inputsAt, sigma1hAt, tfBars, type TfBars } from './bench-window.js';
 import { BRACKET_MENU } from '../brackets.js';
 import { aggregate } from '../../regime-diag/archive.js';
@@ -62,6 +63,12 @@ export const SWEEP_RECORDS = '--sweep-records';
  *  are the same with it or without. A value form (`--sweep-records=1`, or a word after it) stays in: `settingsOf` refuses it. */
 export const sweepRecordsOf = (argv: readonly string[]): { sweepRecords: boolean; argv: string[] } =>
   ({ sweepRecords: argv.includes(SWEEP_RECORDS), argv: argv.filter((a) => a !== SWEEP_RECORDS) });
+/** AOE-BINANCE-REBIND-W1 A7: read mode's lean eval, valueless and off by default (bench-pass.ts `ReadOpts.leanEval`):
+ *  each cell's random arm is held out of the heap. Needs node --expose-gc; the read refuses at start without it. */
+export const LEAN_EVAL = '--lean-eval';
+/** The lean switch taken out of the read's arguments the same way (`sweepRecordsOf`). */
+export const leanEvalOf = (argv: readonly string[]): { leanEval: boolean; argv: string[] } =>
+  ({ leanEval: argv.includes(LEAN_EVAL), argv: argv.filter((a) => a !== LEAN_EVAL) });
 const venueFile = (base: string): string => path.join(cacheRoot(), venueOf() === VENUE ? `${base}.txt` : `${base}-${venueOf()}.txt`);
 const runOf = (): string => runDir(arg('--run') ?? (venueOf() === VENUE ? undefined : path.join(cacheRoot(), `run-${venueOf()}`)));
 /** One coin's corpus series on the pass's venue: the Binance archive, or a check venue's REST cache (R0). */
@@ -422,8 +429,12 @@ function readShard(): number {
   return 0;
 }
 async function read(): Promise<number> {
-  const R = REGISTERED, out = arg('--out'), { sweepRecords, argv } = sweepRecordsOf(argvOf());
+  const sw = sweepRecordsOf(argvOf()), { leanEval, argv } = leanEvalOf(sw.argv), sweepRecords = sw.sweepRecords;
+  const R = REGISTERED, out = arg('--out');
   const ind = (why: string): number => { console.log(`EXPECTANCY_BENCH_VERDICT=INDETERMINATE — ${why}`); return 3; };
+  // A7: the lean eval without its collections refuses first, before the skeleton pass it would otherwise wait behind.
+  const lean = leanEvalRefusal(leanEval);
+  if (lean !== null) return ind(lean);
   // Arguments first: a study setting given as one is refused by name before anything is checked or opened.
   const st = settingsOf('read', venueOf(), argv, R);
   if (st.refuse !== null) return ind(st.refuse);
@@ -433,7 +444,7 @@ async function read(): Promise<number> {
   // The skeleton pass of this run (its own stamp); the read then recomputes its sha from the per-coin files.
   if ((await skeleton(without(argv, '--out'))) !== 0) return ind('the skeleton pass refused (its line above)');
   return readPass(
-    { R: R!, repo: REPO, run: runOf(), jobs: Number(arg('--jobs') ?? '10'), venue: venueOf(), panelFile: panelFileOf(), argv, shardArgs: venueArgs(), out, sweepRecords },
+    { R: R!, repo: REPO, run: runOf(), jobs: Number(arg('--jobs') ?? '10'), venue: venueOf(), panelFile: panelFileOf(), argv, shardArgs: venueArgs(), out, sweepRecords, leanEval },
     { exec: execGit, runShards, log: (l) => console.log(l) },
   );
 }

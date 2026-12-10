@@ -25,10 +25,11 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { netE, versusBaseline, type TradeSide } from '../expectancy.js';
+import { netE, versusBaseline, type Trade, type TradeSide } from '../expectancy.js';
+import { iterateOnly, releaseHeap } from '../lean-heap.js';
 import { ALPHA, HOLDS_H } from '../../regime-diag/diag-spec.js';
-import { bracketsOfHold, readSkeleton, skeletonDir, skeletonLines, skeletonSha, sortRecordsInPlace, tradesOf, writeJson, SIDES, type CoinSkeleton } from './bench-read.js';
-import { BRACKET_MENU } from '../brackets.js';
+import { bracketsOfHold, readSkeleton, skeletonDir, skeletonLines, skeletonSha, sortRecordsInPlace, tradesOf, writeJson, REC, SIDES, type CoinSkeleton } from './bench-read.js';
+import { BRACKET_MENU, type Bracket } from '../brackets.js';
 import { identifiable, rebindOf, RHO_WINDOW, VENUE, type Registered } from './bench-spec.js';
 
 /** Runs a command and returns its stdout; throws on a non-zero exit. Injected in tests. */
@@ -465,6 +466,12 @@ export interface ReadOpts {
    *  evaluation completes: its completion files first (the hold then reads as not done, so a rerun recomputes it), then
    *  the record files the evaluation read. The output is byte-identical either way. */
   sweepRecords?: boolean;
+  /** AOE-BINANCE-REBIND-W1 A7 — off by default (`--lean-eval`). When true, each cell's random arm never sits in the heap
+   *  as Trades: `withLeanArms`. Needs node --expose-gc (`leanEvalRefusal`). The output is byte-identical either way. */
+  leanEval?: boolean;
+  /** Records per chunk of the lean eval's random arm (default LEAN_CHUNK; any value gives the same Trades in the same
+   *  order — tests shrink it). */
+  leanChunkRecs?: number;
 }
 export interface ReadDeps { exec: Exec; runShards: (mode: string, args: readonly string[], jobs: number) => Promise<void>; log: (line: string) => void }
 /** AOE-BINANCE-REBIND-W1 A4: a cell's shard files, in the order given (shard order), read straight into ONE array —
@@ -487,9 +494,86 @@ export function readRecords(files: readonly string[]): Float64Array {
   });
   return recs;
 }
+
+// ── A7: the lean eval — T14's iterate-only random arm (registry/registry-lean.ts), on T4's records ───────────────────
+/** Records per chunk when the lean eval's random arm is written to and rebuilt from its scratch file. */
+export const LEAN_CHUNK = 1 << 16;
+/** The lean eval's start check, for the CLI and readPass alike: its memory fit counts on its collections (`releaseHeap`),
+ *  which are a silent no-op without node --expose-gc — so it refuses rather than run unfitted. */
+export const leanEvalRefusal = (leanEval: boolean | undefined): string | null =>
+  leanEval === true && typeof (globalThis as { gc?: unknown }).gc !== 'function'
+    ? '--lean-eval needs node --expose-gc (NODE_OPTIONS or the node command line): the lean eval\'s memory fit counts on its collections'
+    : null;
+/** `length` bytes of `fd` from `position` into `into` at `at`; a short file throws. */
+function readAt(fd: number, into: Uint8Array, at: number, length: number, position: number, file: string): void {
+  for (let got = 0; got < length;) {
+    const r = fs.readSync(fd, into, at + got, length - got, position + got);
+    if (r === 0) throw new Error(`${file}: ended at ${position + got} of ${position + length} B`);
+    got += r;
+  }
+}
+/** What `tradesOf` needs besides the records: one cell's bracket, the panel's coins, the side, slippage and venue. */
+export interface ArmArgs { br: Bracket; coins: readonly string[]; side: TradeSide; slippagePct: number; venue: string }
+/** The cell arm as `tradesOf` builds it, and the arm-1 records — in the canonical order `sortRecordsInPlace` leaves
+ *  them, which is the order `tradesOf(recs, 1, …)` reads them in — written to `scratch` chunk by chunk. The record
+ *  array is local: unreachable once this returns. */
+function splitToScratch(files: readonly string[], scratch: string, a: ArmArgs, chunkRecs: number): { cell: Trade[]; nRandom: number } {
+  const recs = sortRecordsInPlace(readRecords(files));
+  const cell = tradesOf(recs, 0, a.br, a.coins, a.side, a.slippagePct, a.venue);
+  const fd = fs.openSync(scratch, 'w');
+  let nRandom = 0;
+  try {
+    const out = new Float64Array(chunkRecs * REC), u8 = new Uint8Array(out.buffer);
+    let k = 0;
+    const flush = (): void => {
+      for (let put = 0; put < k * REC * 8;) put += fs.writeSync(fd, u8, put, k * REC * 8 - put);
+      k = 0;
+    };
+    for (let i = 0; i < recs.length; i += REC) {
+      if (recs[i] !== 1) continue;
+      out.set(recs.subarray(i, i + REC), k * REC);
+      k++; nRandom++;
+      if (k === chunkRecs) flush();
+    }
+    flush();
+  } finally { fs.closeSync(fd); }
+  return { cell, nRandom };
+}
+/** The random arm's Trades from `scratch`, `chunkRecs` records at a time, through `tradesOf` (which reads record by
+ *  record, so any chunking gives the same Trades in the same order). */
+function* scratchTrades(scratch: string, n: number, a: ArmArgs, chunkRecs: number): Generator<Trade> {
+  const fd = fs.openSync(scratch, 'r');
+  try {
+    const chunk = new Float64Array(chunkRecs * REC), u8 = new Uint8Array(chunk.buffer);
+    for (let at = 0; at < n; at += chunkRecs) {
+      const k = Math.min(chunkRecs, n - at);
+      readAt(fd, u8, 0, k * REC * 8, at * REC * 8, scratch);
+      yield* tradesOf(k === chunkRecs ? chunk : chunk.subarray(0, k * REC), 1, a.br, a.coins, a.side, a.slippagePct, a.venue);
+    }
+  } finally { fs.closeSync(fd); }
+}
+/**
+ * One cell's two arms for `body`, the random one held out of the heap (A7, T14's design): the cell arm as an array;
+ * the random arm as lean-heap.ts `iterateOnly` — each `for … of` rebuilds it from the scratch file, any other read
+ * throws (expectancy.ts `versusBaseline` reads it by iteration only, `score` and `strataMultiple`). A collection before
+ * the records are read (between cells) and one once the record array is dropped keep the off-heap and heap peaks
+ * apart (`releaseHeap`). The scratch file is removed when the cell ends: on a return, a refusal or a throw.
+ */
+export function withLeanArms<T>(files: readonly string[], scratch: string, a: ArmArgs, chunkRecs: number, body: (cell: Trade[], random: readonly Trade[]) => T): T {
+  if (!(Number.isInteger(chunkRecs) && chunkRecs > 0)) throw new Error(`lean eval: chunkRecs ${chunkRecs} is not a positive integer`);
+  try {
+    releaseHeap();
+    const { cell, nRandom } = splitToScratch(files, scratch, a, chunkRecs);
+    releaseHeap();
+    return body(cell, iterateOnly(() => scratchTrades(scratch, nRandom, a, chunkRecs)));
+  } finally { fs.rmSync(scratch, { force: true }); }
+}
+
 export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
   const { R, run, jobs, venue } = o;
   const ind = (why: string): number => { d.log(`EXPECTANCY_BENCH_VERDICT=INDETERMINATE — ${why}`); return 3; };
+  const lean = leanEvalRefusal(o.leanEval);
+  if (lean !== null) return ind(lean);
   const st = settingsOf('read', venue, o.argv, R);
   if (st.refuse !== null) return ind(st.refuse);
   const pre = readPreflight(o.repo, d.exec);
@@ -520,18 +604,29 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
       if (under.has(k)) { rows.push({ cell: k, status: 'UNDERPOWERED' }); continue; }
       const files = Array.from({ length: jobs }, (_, i) => path.join(dir, `${k.replace(/[|@]/g, '_')}.${i}.bin`)).filter((f) => fs.existsSync(f));
       read.push(...files);
-      const recs = sortRecordsInPlace(readRecords(files));
-      const cell = tradesOf(recs, 0, br, coins, side, s.slippagePct, venue), random = tradesOf(recs, 1, br, coins, side, s.slippagePct, venue);
-      const dd: Record<string, number> = {}; for (const x of drops) for (const [y, v] of Object.entries(x[k] ?? {})) dd[y] = (dd[y] ?? 0) + v;
-      const dropped = Object.values(dd).reduce((n, v) => n + v, 0), want = calls.get(`${tf}|${side}`) ?? 0;
-      if (cell.length + dropped !== want) return ind(`coverage: ${k} accounts for ${cell.length} call records + ${dropped} drops of ${want} skeleton calls`);
-      const ne = netE(cell);
-      if (!identifiable(tf)) {
-        rows.push({ cell: k, status: 'INDETERMINATE', reason: `NOT_IDENTIFIABLE — ${tf} decides once per UTC day, so every random entry is the cell's own entry and ΔE ≡ 0 by construction`, n: ne.n, e: ne.e, p: ne.p, k: ne.k, pStar: ne.pStar, cMean: ne.cMean, counts: ne.counts, drops: dd });
-        continue;
-      }
-      const v = versusBaseline(cell, random, { minNEff: s.minNEff, minDays: s.minDays, B: s.B, seed: seedU32 });
-      rows.push({ cell: k, status: v.verdict, reason: v.reason, n: v.n, nEff: v.nEff, days: v.days, e: v.e, eRandom: v.eRandom, deltaE: v.deltaE, lbE: v.lbE, lbDeltaE: v.lbDeltaE, p: ne.p, k: ne.k, pStar: ne.pStar, cMean: ne.cMean, counts: ne.counts, drops: dd });
+      // One body for both paths (A7): the default keeps both arms as arrays from the one sorted record array; the lean
+      // eval holds the random arm out of the heap (`withLeanArms`). Same Trades, same order, the same row.
+      const evalCell = (cell: Trade[], random: readonly Trade[]): string | null => {
+        const dd: Record<string, number> = {}; for (const x of drops) for (const [y, v] of Object.entries(x[k] ?? {})) dd[y] = (dd[y] ?? 0) + v;
+        const dropped = Object.values(dd).reduce((n, v) => n + v, 0), want = calls.get(`${tf}|${side}`) ?? 0;
+        if (cell.length + dropped !== want) return `coverage: ${k} accounts for ${cell.length} call records + ${dropped} drops of ${want} skeleton calls`;
+        const ne = netE(cell);
+        if (!identifiable(tf)) {
+          rows.push({ cell: k, status: 'INDETERMINATE', reason: `NOT_IDENTIFIABLE — ${tf} decides once per UTC day, so every random entry is the cell's own entry and ΔE ≡ 0 by construction`, n: ne.n, e: ne.e, p: ne.p, k: ne.k, pStar: ne.pStar, cMean: ne.cMean, counts: ne.counts, drops: dd });
+          return null;
+        }
+        const v = versusBaseline(cell, random, { minNEff: s.minNEff, minDays: s.minDays, B: s.B, seed: seedU32 });
+        rows.push({ cell: k, status: v.verdict, reason: v.reason, n: v.n, nEff: v.nEff, days: v.days, e: v.e, eRandom: v.eRandom, deltaE: v.deltaE, lbE: v.lbE, lbDeltaE: v.lbDeltaE, p: ne.p, k: ne.k, pStar: ne.pStar, cMean: ne.cMean, counts: ne.counts, drops: dd });
+        return null;
+      };
+      const eager = (): string | null => {
+        const recs = sortRecordsInPlace(readRecords(files));
+        return evalCell(tradesOf(recs, 0, br, coins, side, s.slippagePct, venue), tradesOf(recs, 1, br, coins, side, s.slippagePct, venue));
+      };
+      const refusal = o.leanEval === true
+        ? withLeanArms(files, path.join(dir, `${k.replace(/[|@]/g, '_')}.random-scratch`), { br, coins, side, slippagePct: s.slippagePct, venue }, o.leanChunkRecs ?? LEAN_CHUNK, evalCell)
+        : eager();
+      if (refusal !== null) return ind(refusal);
     }
     // A2: every cell of this hold is evaluated (a refusal above returned first and left the hold as it is). Its
     // completion files go first, so a hold swept part-way still reads as not done; then the records just read.

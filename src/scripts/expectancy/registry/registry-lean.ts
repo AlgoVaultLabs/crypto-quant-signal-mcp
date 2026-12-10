@@ -22,6 +22,10 @@ import type { Trade, VersusOpts } from '../expectancy.js';
 import type { Condition } from './registry-spec.js';
 import { XREC, tradesOfRecs } from './registry-trades.js';
 import { scoreOf, type Score } from './registry-score.js';
+// `iterateOnly` and `releaseHeap` live in ../lean-heap.ts, a leaf (AOE-BINANCE-REBIND-W1 A7: T4's read imports them, and
+// this module reaches bench-pass.ts); re-exported here unchanged.
+import { iterateOnly, releaseHeap } from '../lean-heap.js';
+export { iterateOnly, releaseHeap };
 
 /** Bytes per record on disk (XREC Float64 values). */
 export const REC_BYTES = XREC * 8;
@@ -108,18 +112,6 @@ function gather(recs: Float64Array, order: Uint32Array, at: number, n: number, o
   return out;
 }
 
-/** An arm scoreOf may only iterate: each `for … of` calls `make` for a fresh pass; any other read throws by name. */
-export function iterateOnly(make: () => Iterator<Trade>): readonly Trade[] {
-  const refuse = (what: string): never => { throw new Error(`registry-lean: the random arm is read by iteration only — ${what}`); };
-  return new Proxy([] as Trade[], {
-    get: (_t, p) => (p === Symbol.iterator ? () => make() : refuse(`read .${String(p)}`)),
-    has: (_t, p) => refuse(`asked for .${String(p)}`),
-    ownKeys: () => refuse('asked for its keys'),
-    getOwnPropertyDescriptor: (_t, p) => refuse(`asked for .${String(p)}'s descriptor`),
-    set: (_t, p) => refuse(`set .${String(p)}`),
-  });
-}
-
 /** The arm-1 Trades of a scratch file of `n` sorted records, chunk by chunk, through `tradesOfRecs`. */
 function* fileTrades(file: string, n: number, cond: Condition, coins: readonly string[], slippagePct: number, chunkRecs: number): Generator<Trade> {
   const fd = fs.openSync(file, 'r');
@@ -151,17 +143,6 @@ function splitArms(files: readonly string[], cond: Condition, coins: readonly st
   } finally { fs.closeSync(fd); }
   return { trades: cell.trades, exits: cell.exits, nRandom: o1.length };
 }
-
-/**
- * A full collection, when node runs with --expose-gc (registry-run.ts requires it for --batch-mb); a no-op otherwise.
- * It keeps the eval's two memory phases apart (AOE-LEAN-BENCH-W1 R1): the record buffer (off-heap, 64 B a record) is
- * allocated only once the previous condition's heap is collected, and scoreOf's heap (the score arrays of the random
- * arm) grows only once the record buffer is released. registry-bench.ts's lean parent calls it once it has dropped the
- * parsed skeleton, before its shards. Collections free memory; they change no value.
- * It asks for V8's LAST-RESORT collection: a plain gc() leaves the freed pages in V8's page pool, resident (measured on
- * aoe-1, node 24: the parent's heap 181 MiB after it, its RSS still 1,800 MiB; after the last-resort one, 215 MiB).
- */
-export const releaseHeap = (): void => { (globalThis as { gc?: (o: object) => void }).gc?.({ type: 'major', execution: 'sync', flavor: 'last-resort' }); };
 
 /** One condition's eval row — `{ records, ...scoreOf(...) }`, as registry-bench.ts `evalShard` writes it — from its
  *  shard files in shard order. `scratch` is a file path outside the bench's output tree; it is removed on return.
