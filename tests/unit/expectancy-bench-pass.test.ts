@@ -6,17 +6,18 @@
 //   every pass · (4) the read shard's skip, tested · (5) the class test over every (pass × consumed artifact × field).
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   beginPass, beginShard, BINDING, canonicalJson, cellsFileOf, INPUT_FILE, MANIFEST, notReadOf, openPass, OPERATIONAL_ARGS, PASS_DIR, PASS_INPUTS,
   readPass, readPreflight, readShardCoins, registrationShaOf, rhoArgRefusal, settingsOf, SETTING_ARGS, sha256Hex, SHARD_ARGS, skeletonFilesSha,
-  STAMP_FIELDS, stampOf, type Begun, type Exec, type InputName, type PassCtx, type PassManifest, type PassName, type ShardCtx, type Stamp,
+  skeletonShaRefusal, STAMP_FIELDS, stampOf, type Begun, type Exec, type InputName, type PassCtx, type PassManifest, type PassName, type ReadDeps,
+  type ShardCtx, type Stamp,
 } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { cellSkeletonOf, cellsPowerOf, mOf, powerOf } from '../../src/scripts/expectancy/bench/bench-power.js';
 import { bracketsOfHold, skeletonDir, skeletonLines, skeletonSha, SIDES, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
-import { CORPUS_FROM_MS, REGISTERED, RHO_WINDOW, T_DIAG_END_MS, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { BINANCE_REBIND, CORPUS_FROM_MS, REGISTERED, RHO_WINDOW, T_DIAG_END_MS, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
 import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
 import { HOLDS_H } from '../../src/scripts/regime-diag/diag-spec.js';
 
@@ -83,23 +84,25 @@ function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: numb
  *  (each coin's first call dropped, three simulated, each with one random entry) and the drops. */
 function readDone(fx: Fx, jobs = fx.jobs): void {
   must(beginPass(fx.ctx('read', { jobs, dir: join(fx.run, 'read') })));
-  for (const hold of HOLDS_H) {
-    const dir = join(fx.run, 'read', String(hold));
-    mkdirSync(dir, { recursive: true });
-    for (let i = 0; i < jobs; i++) {
-      const mine = COINS.map((_, ci) => ci).filter((ci) => ci % jobs === i);
-      writeFileSync(join(dir, `drops.${i}.json`), JSON.stringify(hold === 4 && mine.length > 0 ? { [CELL]: { no_entry_price: mine.length } } : {}));
-      if (hold !== 4 || mine.length === 0) continue;
-      const recs: number[] = [];
-      for (const ci of mine) for (const [m] of callsOf(ci).slice(1)) for (const arm of [0, 1]) recs.push(arm, 0, 1, Number.NaN, 0, T0 + (m + arm) * MIN, ci);
-      writeFileSync(join(dir, `${CELL_FILE}.${i}.bin`), Buffer.from(Float64Array.from(recs).buffer));
-    }
+  for (const hold of HOLDS_H) writeHold(fx, hold, jobs);
+}
+/** One hold's read shard outputs, as the shards write them: CELL's call records at hold 4, and every shard's drops. */
+function writeHold(fx: Fx, hold: number, jobs = fx.jobs): void {
+  const dir = join(fx.run, 'read', String(hold));
+  mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < jobs; i++) {
+    const mine = COINS.map((_, ci) => ci).filter((ci) => ci % jobs === i);
+    writeFileSync(join(dir, `drops.${i}.json`), JSON.stringify(hold === 4 && mine.length > 0 ? { [CELL]: { no_entry_price: mine.length } } : {}));
+    if (hold !== 4 || mine.length === 0) continue;
+    const recs: number[] = [];
+    for (const ci of mine) for (const [m] of callsOf(ci).slice(1)) for (const arm of [0, 1]) recs.push(arm, 0, 1, Number.NaN, 0, T0 + (m + arm) * MIN, ci);
+    writeFileSync(join(dir, `${CELL_FILE}.${i}.bin`), Buffer.from(Float64Array.from(recs).buffer));
   }
 }
-const go = async (fx: Fx, o: { jobs?: number; exec?: Exec; argv?: string[] } = {}): Promise<{ code: number; last: string }> => {
+const go = async (fx: Fx, o: { jobs?: number; exec?: Exec; argv?: string[]; sweepRecords?: boolean; runShards?: ReadDeps['runShards'] } = {}): Promise<{ code: number; last: string }> => {
   const lines: string[] = [];
-  const code = await readPass({ R: fx.R, repo: '/repo', run: fx.run, jobs: o.jobs ?? fx.jobs, venue: fx.venue, panelFile: fx.panel, argv: o.argv ?? [], shardArgs: [], out: join(fx.run, 'out.json') },
-    { exec: o.exec ?? gitAt(fx.head), runShards: async () => { throw new Error('no shard may run here'); }, log: (l) => lines.push(l) });
+  const code = await readPass({ R: fx.R, repo: '/repo', run: fx.run, jobs: o.jobs ?? fx.jobs, venue: fx.venue, panelFile: fx.panel, argv: o.argv ?? [], shardArgs: [], out: join(fx.run, 'out.json'), ...(o.sweepRecords === undefined ? {} : { sweepRecords: o.sweepRecords }) },
+    { exec: o.exec ?? gitAt(fx.head), runShards: o.runShards ?? (async () => { throw new Error('no shard may run here'); }), log: (l) => lines.push(l) });
   return { code, last: lines[lines.length - 1] ?? '' };
 };
 const editJson = (f: string, edit: (j: Record<string, any>) => void): void => { const j = JSON.parse(readFileSync(f, 'utf8')); edit(j); writeFileSync(f, JSON.stringify(j)); };
@@ -647,5 +650,75 @@ describe('the CLI passes: once registered, operational arguments only, every inp
     expect(cli(['rho', ...common, '--out', join(cache, 'r.json')], cache)).toMatch(/^EXPECTANCY_BENCH_RHO_VERDICT=INDETERMINATE — panel .*≠ registered/);
     expect(cli(['cells', ...common], cache)).toMatch(/^EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — panel .*≠ registered/);
     expect(existsSync(run)).toBe(false);
+  });
+});
+
+// ══ AOE-BINANCE-REBIND-W1 (deviation 2026-12-10) ═══════════════════════════════════════════════════════════════════
+describe('A1 BINANCE\'s skeleton check takes BINANCE_REBIND: the rebound sha, never the superseded one', () => {
+  const SUPERSEDED = BINANCE_REBIND.supersedes, REBOUND = BINANCE_REBIND.skeletonSha;
+  it('under REGISTERED, BINANCE accepts the rebound sha and refuses the superseded one by name; a check venue is not checked', () => {
+    expect(skeletonShaRefusal('BINANCE', REBOUND, 256, REGISTERED!)).toBeNull();
+    expect(skeletonShaRefusal('BINANCE', SUPERSEDED, 256, REGISTERED!)).toMatch(new RegExp(`^skeleton sha256 ${SUPERSEDED} \\(recomputed from 256 per-coin files\\) is the registered skeleton ${BINANCE_REBIND.path} supersedes: refused`));
+    expect(skeletonShaRefusal('BINANCE', 'a'.repeat(64), 256, REGISTERED!)).toMatch(new RegExp(`≠ rebound ${REBOUND} \\(${BINANCE_REBIND.path}`));
+    expect(skeletonShaRefusal('BYBIT', SUPERSEDED, 256, REGISTERED!)).toBeNull();
+  });
+  it('a registration the rebind does not name keeps its own sha (a fixture\'s), both ways', () => {
+    const fx = fixture();
+    expect(skeletonShaRefusal('BINANCE', fx.R.skeletonSha, 3, fx.R)).toBeNull();
+    expect(skeletonShaRefusal('BINANCE', REBOUND, 3, fx.R)).toMatch(/≠ registered /);
+  });
+  it('beginPass routes BINANCE\'s skeleton through it: a registration naming the superseded sha refuses a skeleton that is not the rebound one', () => {
+    const fx = fixture();
+    const R = { ...fx.R, skeletonSha: SUPERSEDED };
+    expect(beginPass(fx.ctx('read', { R })).refuse).toMatch(new RegExp(`^skeleton sha256 ${fx.R.skeletonSha} \\(recomputed from 3 per-coin files\\) ≠ rebound ${REBOUND}`));
+    expect(existsSync(join(fx.run, 'read-pass'))).toBe(false);
+  });
+});
+
+describe('A2 the read sweeps each hold\'s shard outputs once that hold is evaluated — opt-in, the output unchanged', () => {
+  const holdFiles = (fx: Fx, hold: number): string[] => { const d = join(fx.run, 'read', String(hold)); return existsSync(d) ? readdirSync(d).filter((f) => f.endsWith('.bin') || /^drops\.\d+\.json$/.test(f)).sort() : []; };
+  it('off by default: the output is byte-identical with the flag on and off, and only the flag deletes', async () => {
+    const fx = fixture(); readDone(fx);
+    const out = join(fx.run, 'out.json');
+    expect((await go(fx)).code).toBe(0);
+    const off = readFileSync(out);
+    expect(holdFiles(fx, 4)).toEqual([`${CELL_FILE}.0.bin`, `${CELL_FILE}.1.bin`, `${CELL_FILE}.2.bin`, 'drops.0.json', 'drops.1.json', 'drops.2.json']);
+    expect((await go(fx, { sweepRecords: false })).code).toBe(0);
+    expect(holdFiles(fx, 4)).toHaveLength(6);
+    rmSync(out);
+    expect((await go(fx, { sweepRecords: true })).code).toBe(0);
+    expect(readFileSync(out).equals(off)).toBe(true);
+    for (const hold of HOLDS_H) expect(holdFiles(fx, hold)).toEqual([]);
+    expect(existsSync(join(fx.run, 'read', MANIFEST))).toBe(true);
+  });
+  it('hold h\'s files are gone before hold h+1\'s shards run; a rerun recomputes every hold, byte-identical', async () => {
+    const fx = fixture(), out = join(fx.run, 'out.json');
+    const seen: Array<{ hold: number; earlier: string[] }> = [];
+    const runShards: ReadDeps['runShards'] = async (mode, args) => {
+      expect(mode).toBe('read-shard');
+      const hold = Number(args[args.indexOf('--hold') + 1]);
+      seen.push({ hold, earlier: HOLDS_H.slice(0, HOLDS_H.indexOf(hold)).flatMap((h) => holdFiles(fx, h)) });
+      writeHold(fx, hold);
+    };
+    expect((await go(fx, { sweepRecords: true, runShards })).code).toBe(0);
+    const first = readFileSync(out);
+    expect(seen.map((x) => x.hold)).toEqual([...HOLDS_H]);
+    for (const x of seen) expect(x.earlier).toEqual([]);
+    for (const hold of HOLDS_H) expect(holdFiles(fx, hold)).toEqual([]);
+    seen.length = 0;
+    expect((await go(fx, { sweepRecords: true, runShards })).code).toBe(0);
+    expect(seen.map((x) => x.hold)).toEqual([...HOLDS_H]);
+    expect(readFileSync(out).equals(first)).toBe(true);
+  });
+  it('a missing record file fails closed on the coverage check, with the flag on or off — and the hold is left as it is', async () => {
+    for (const sweepRecords of [false, true]) {
+      const fx = fixture(); readDone(fx);
+      rmSync(join(fx.run, 'read', '4', `${CELL_FILE}.1.bin`));
+      const r = await go(fx, { sweepRecords });
+      expect(r.code).toBe(3);
+      expect(r.last).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — coverage: 1h\|long\|S2@4h accounts for 6 call records \+ 3 drops of 12 skeleton calls/);
+      expect(existsSync(join(fx.run, 'out.json'))).toBe(false);
+      expect(holdFiles(fx, 4)).toEqual([`${CELL_FILE}.0.bin`, `${CELL_FILE}.2.bin`, 'drops.0.json', 'drops.1.json', 'drops.2.json']);
+    }
   });
 });

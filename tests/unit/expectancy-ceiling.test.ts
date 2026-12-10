@@ -20,12 +20,12 @@ import {
 import { callVector, ceilingKeep, componentMask, decisionOf, oiChangeAt, servedAt, servedPassOf, slotsOf } from '../../src/scripts/expectancy/ceiling/ceiling-inputs.js';
 import {
   bindRefusal, blockOf, checkRunOf, checkStage, fitStage, heldoutStage, noLagShiftMinOf, outFileOf, pairsFileOf, panelFileOf, runShardMode, stageDir, t4CellsOf,
-  type CeilingDeps,
+  t4ReadPinOf, type CeilingDeps,
 } from '../../src/scripts/expectancy/ceiling/ceiling-pass.js';
 import { renderResults, SPREAD_CAVEAT } from '../../src/scripts/expectancy/ceiling/ceiling-render.js';
 import { beginPass, cellsFileOf, PASS_DIR, registrationShaOf, sha256Hex, settingsOf, type Begun, type Exec } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { readOfCoin, skeletonDir, skeletonLines, skeletonOfCoin, skeletonSha, SIDES, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
-import { CORPUS_FROM_MS, REGISTERED, RHO_WINDOW, SERVED_FLAGS, applyServedFlags, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { BINANCE_REBIND, CORPUS_FROM_MS, REGISTERED, RHO_WINDOW, SERVED_FLAGS, applyServedFlags, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
 import { inputsAt, tfBars } from '../../src/scripts/expectancy/bench/bench-window.js';
 import { scoreDecision } from '../../src/scripts/expectancy/bench/bench-score.js';
 import type { CoinData } from '../../src/scripts/expectancy/bench/bench-archive.js';
@@ -699,5 +699,46 @@ describe('the registration names what the code runs', () => {
     expect(line(t, 'BASELINE')).toBe(line(t4, 'BASELINE'));
     expect(line(t, 'BASELINE')).toContain(`seed: ${REGISTERED!.seed} · m: ${REGISTERED!.m}`);
     expect(line(t, 'FEE_TIER')).toBe(`FEE_TIER: taker · ${CEILING_REGISTERED.fitVenue}, ${CEILING_REGISTERED.checkVenue}`);
+  });
+});
+
+// ══ AOE-BINANCE-REBIND-W1 (deviation 2026-12-10) A1: BINANCE's T4 read is BINANCE_REBIND's ══════════════════════════
+describe('A1 T4\'s read output for BINANCE comes from BINANCE_REBIND.read — refused while null; BYBIT unchanged', () => {
+  const cacheOf = (): string => mkdtempSync(join(tmpdir(), 't4pin-'));
+  /** A T4 read of BINANCE under REGISTERED: every registered UNDERPOWERED cell, one read cell, on skeleton `sk`. */
+  const t4Read = (sk: string): string => JSON.stringify({ venue: 'BINANCE', stamp: { registrationSha: CEILING_REGISTERED.t4RegistrationSha }, skeletonSha: sk,
+    rows: [...REGISTERED!.underpowered.map((cell) => ({ cell, status: 'UNDERPOWERED' })), { cell: '1h|long|S2@4h', status: 'FAIL' }] });
+  it('under REGISTERED, BINANCE is refused while the rebind\'s read is null — even with the superseded read-r2 on disk', () => {
+    const cache = cacheOf();
+    try {
+      writeFileSync(join(cache, CEILING_REGISTERED.t4Reads.BINANCE.file), t4Read(BINANCE_REBIND.supersedes));
+      const d = { CR: CEILING_REGISTERED, R: REGISTERED, cacheRoot: cache };
+      expect(BINANCE_REBIND.read).toBeNull();
+      const why = `T4 read: BINANCE is pending its rebind (${BINANCE_REBIND.path}: BINANCE_REBIND.read is null) — the superseded ${CEILING_REGISTERED.t4Reads.BINANCE.file} is never read`;
+      expect(t4ReadPinOf('BINANCE', d)).toEqual({ refuse: why });
+      expect(t4CellsOf('BINANCE', d)).toEqual({ refuse: why });
+    } finally { rmSync(cache, { recursive: true, force: true }); }
+  });
+  it('a pinned rebind read is the one read, by its sha256, and only if it names the rebound skeleton', () => {
+    const cache = cacheOf();
+    try {
+      const d = { CR: CEILING_REGISTERED, R: REGISTERED, cacheRoot: cache };
+      const put = (file: string, body: string): { file: string; sha256: string } => { writeFileSync(join(cache, file), body); return { file, sha256: sha256Hex(Buffer.from(body)) }; };
+      const ok = put('read-r3-BINANCE-x.json', t4Read(BINANCE_REBIND.skeletonSha));
+      const got = t4CellsOf('BINANCE', d, { ...BINANCE_REBIND, read: ok });
+      expect(got.refuse).toBeNull();
+      expect(got.cells!.file).toBe(join(cache, ok.file));
+      expect(got.cells!.read).toEqual(['1h|long|S2@4h']);
+      const old = put('read-r2-BINANCE-x.json', t4Read(BINANCE_REBIND.supersedes));
+      expect(t4CellsOf('BINANCE', d, { ...BINANCE_REBIND, read: old }).refuse).toBe(`T4 read ${join(cache, old.file)}: skeleton ${BINANCE_REBIND.supersedes} ≠ rebound ${BINANCE_REBIND.skeletonSha} (${BINANCE_REBIND.path})`);
+      expect(t4CellsOf('BINANCE', d, { ...BINANCE_REBIND, read: { ...ok, sha256: 'e'.repeat(64) } }).refuse).toMatch(/sha256 .* ≠ pinned e{64}$/);
+    } finally { rmSync(cache, { recursive: true, force: true }); }
+  });
+  it('BYBIT keeps CEILING_REGISTERED.t4Reads (the same pin, the same path); a venue with no pin is refused as before', () => {
+    const d = { CR: CEILING_REGISTERED, R: REGISTERED, cacheRoot: '/nonexistent' };
+    expect(t4ReadPinOf('BYBIT', d)).toEqual({ refuse: null, pin: CEILING_REGISTERED.t4Reads.BYBIT });
+    expect(t4ReadPinOf('BYBIT', d).pin).toBe(CEILING_REGISTERED.t4Reads.BYBIT);
+    expect(t4CellsOf('BYBIT', d).refuse).toBe(`T4 read /nonexistent/${CEILING_REGISTERED.t4Reads.BYBIT.file}: no such file`);
+    expect(t4ReadPinOf('OKX', d).refuse).toBe('T4 read: no pinned read output for OKX');
   });
 });

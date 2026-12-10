@@ -25,7 +25,7 @@ import {
   MANIFEST, PASS_DIR, type Exec, type Settings, type Stamp,
 } from '../bench/bench-pass.js';
 import { REC, SIDES, bracketsOfHold, coinCtx, readOfCoin, readSkeleton, writeJson, type CoinSkeleton } from '../bench/bench-read.js';
-import { MIN_MS, VENUE, type Registered } from '../bench/bench-spec.js';
+import { MIN_MS, VENUE, rebindOf, type Rebind, type Registered } from '../bench/bench-spec.js';
 import { tfBars } from '../bench/bench-window.js';
 import type { CoinData } from '../bench/bench-archive.js';
 import type { Drop } from '../bench/bench-sim.js';
@@ -73,18 +73,32 @@ export const versusOptsOf = (s: Settings): VersusOpts => ({ minNEff: s.minNEff, 
 
 // ── T4's read output: which cells T4 read (design item 1) ─────────────────────────────────────────────────────────
 export interface T4Cells { venue: string; file: string; sha: string; read: string[]; underpowered: string[]; indeterminate: Array<{ cell: string; reason: string }> }
-/** T4's read output for `venue`, by its pinned sha256: the cells read (PASS or FAIL), UNDERPOWERED, INDETERMINATE (with
- *  T4's cause). On the fit venue its UNDERPOWERED list must be REGISTERED's, both ways. */
-export function t4CellsOf(venue: string, d: Pick<CeilingDeps, 'CR' | 'R' | 'cacheRoot'>): { refuse: string | null; cells?: T4Cells } {
+/** T4's read output pin for `venue`: CEILING_REGISTERED.t4Reads — except the fit venue under BINANCE_REBIND
+ *  (AOE-BINANCE-REBIND-W1), whose pin is the rebind's read: refused while that is null, never the superseded pin. */
+export function t4ReadPinOf(venue: string, d: Pick<CeilingDeps, 'CR' | 'R'>, rebind: Rebind | null = rebindOf(d.R)): { refuse: string | null; pin?: { file: string; sha256: string } } {
+  const rb = venue === VENUE ? rebind : null;
+  if (rb !== null) {
+    if (rb.read === null) return { refuse: `T4 read: ${venue} is pending its rebind (${rb.path}: BINANCE_REBIND.read is null) — the superseded ${d.CR.t4Reads[venue]?.file ?? 'read'} is never read` };
+    return { refuse: null, pin: rb.read };
+  }
   const pin = d.CR.t4Reads[venue];
-  if (!pin) return { refuse: `T4 read: no pinned read output for ${venue}` };
+  return pin ? { refuse: null, pin } : { refuse: `T4 read: no pinned read output for ${venue}` };
+}
+/** T4's read output for `venue`, by its pinned sha256 (`t4ReadPinOf`): the cells read (PASS or FAIL), UNDERPOWERED,
+ *  INDETERMINATE (with T4's cause). On the fit venue its UNDERPOWERED list must be REGISTERED's, both ways; under the
+ *  rebind, the read must name the rebound skeleton. */
+export function t4CellsOf(venue: string, d: Pick<CeilingDeps, 'CR' | 'R' | 'cacheRoot'>, rebind: Rebind | null = rebindOf(d.R)): { refuse: string | null; cells?: T4Cells } {
+  const p = t4ReadPinOf(venue, d, rebind);
+  if (p.refuse !== null) return { refuse: p.refuse };
+  const pin = p.pin!, rb = venue === VENUE ? rebind : null;
   const file = path.join(d.cacheRoot, pin.file);
   if (!fs.existsSync(file)) return { refuse: `T4 read ${file}: no such file` };
   const buf = fs.readFileSync(file), sha = sha256Hex(buf);
   if (sha !== pin.sha256) return { refuse: `T4 read ${file}: sha256 ${sha} ≠ pinned ${pin.sha256}` };
-  const j = JSON.parse(buf.toString('utf8')) as { venue?: string; stamp?: { registrationSha?: string }; rows?: Array<{ cell: string; status: string; reason?: string }> };
+  const j = JSON.parse(buf.toString('utf8')) as { venue?: string; stamp?: { registrationSha?: string }; skeletonSha?: string; rows?: Array<{ cell: string; status: string; reason?: string }> };
   if (j.venue !== venue) return { refuse: `T4 read ${file}: venue ${j.venue} ≠ ${venue}` };
   if (j.stamp?.registrationSha !== d.CR.t4RegistrationSha) return { refuse: `T4 read ${file}: registrationSha ${j.stamp?.registrationSha} ≠ ${d.CR.t4RegistrationSha}` };
+  if (rb !== null && j.skeletonSha !== rb.skeletonSha) return { refuse: `T4 read ${file}: skeleton ${j.skeletonSha} ≠ rebound ${rb.skeletonSha} (${rb.path})` };
   const rows = j.rows ?? [];
   const read = rows.filter((r) => r.status === 'PASS' || r.status === 'FAIL').map((r) => r.cell).sort();
   const underpowered = rows.filter((r) => r.status === 'UNDERPOWERED').map((r) => r.cell).sort();

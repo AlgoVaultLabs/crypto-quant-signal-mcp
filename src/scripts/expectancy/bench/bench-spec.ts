@@ -180,3 +180,28 @@ export const REGISTERED: Registered | null = Object.freeze({
   minDays: CLUSTER_EDGE_CONTRACT.minClusters,
   windows: Object.freeze({ corpusFromMs: CORPUS_FROM_MS, tDiagEndMs: T_DIAG_END_MS, rhoFromMs: RHO_WINDOW.fromMs, rhoEndMs: RHO_WINDOW.endMs }),
 });
+
+/**
+ * AOE-BINANCE-REBIND-W1 — a deviation from the registration, recorded in `path` (PREREGISTRATION-PROCEDURE §7–§8),
+ * never absorbed into it. Binance republished its daily metrics archive (2026-12-04, 2026-12-07), so REGISTERED's
+ * BINANCE skeleton (`supersedes`) can no longer be rebuilt. REGISTERED stays byte-unchanged: its registrationSha binds
+ * T5's ceiling, T7's gate and BYBIT. What is rebound is BINANCE alone — its skeleton (`skeletonSha`, built from the
+ * 2026-12-08 snapshot: bench-pass.ts `skeletonShaRefusal`) and T4's read of it (`read`: ceiling-pass.ts `t4ReadPinOf`,
+ * null until pinned, and BINANCE is refused while it is).
+ */
+export interface Rebind {
+  readonly path: string;
+  readonly supersedes: string;
+  readonly skeletonSha: string;
+  readonly read: Readonly<{ file: string; sha256: string }> | null;
+}
+export const BINANCE_REBIND: Rebind = Object.freeze({
+  path: 'audits/aoe-expectancy-bench-deviation-2026-12-10.md',
+  supersedes: '95f9a755ac9bf7800fab701546e769bb7be1b26f4ad8fc4c019dd2b788a6f12c',
+  skeletonSha: 'f69cc1b1038a9e953f84132f543dbd89932b29b39b617a1c8a3fe40d2be0a95c',
+  read: null,
+});
+/** The rebind a registration is under: BINANCE_REBIND for the one whose skeleton sha it supersedes (REGISTERED); none
+ *  for any other (a fixture's keeps its own sha). */
+export const rebindOf = (R: Pick<Registered, 'skeletonSha'> | null): Rebind | null =>
+  R !== null && R.skeletonSha === BINANCE_REBIND.supersedes ? BINANCE_REBIND : null;

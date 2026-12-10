@@ -29,7 +29,7 @@ import { netE, versusBaseline, type TradeSide } from '../expectancy.js';
 import { ALPHA, HOLDS_H } from '../../regime-diag/diag-spec.js';
 import { bracketsOfHold, readSkeleton, skeletonDir, skeletonLines, skeletonSha, sortRecords, tradesOf, writeJson, SIDES, type CoinSkeleton } from './bench-read.js';
 import { BRACKET_MENU } from '../brackets.js';
-import { identifiable, RHO_WINDOW, VENUE, type Registered } from './bench-spec.js';
+import { identifiable, rebindOf, RHO_WINDOW, VENUE, type Registered } from './bench-spec.js';
 
 /** Runs a command and returns its stdout; throws on a non-zero exit. Injected in tests. */
 export type Exec = (cmd: string, args: readonly string[]) => string;
@@ -260,6 +260,18 @@ function stampRefusal(input: InputName, file: string, j: { stamp?: unknown } | n
   return d.length === 0 ? null : `${input} ${file}: stamp differs on ${d.join(', ')}`;
 }
 const jsonOf = (f: string): { stamp?: unknown } | null => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) as { stamp?: unknown } : null);
+/**
+ * The fit venue's skeleton sha, recomputed from `n` per-coin files, against the one its registration binds: REGISTERED's
+ * own, or under BINANCE_REBIND (AOE-BINANCE-REBIND-W1) the rebound one — and the superseded sha refused by name. A check
+ * venue's skeleton is bound by its stamp alone.
+ */
+export function skeletonShaRefusal(venue: string, sha: string, n: number, R: Registered): string | null {
+  if (venue !== VENUE) return null;
+  const at = `skeleton sha256 ${sha} (recomputed from ${n} per-coin files)`, rb = rebindOf(R);
+  if (rb === null) return sha === R.skeletonSha ? null : `${at} ≠ registered ${R.skeletonSha}`;
+  if (sha === rb.supersedes) return `${at} is the registered skeleton ${rb.path} supersedes: refused — ${venue} reads the rebound ${rb.skeletonSha}`;
+  return sha === rb.skeletonSha ? null : `${at} ≠ rebound ${rb.skeletonSha} (${rb.path}; the registered ${R.skeletonSha} is superseded)`;
+}
 
 /**
  * Settings, then HEAD, then every input `PASS_INPUTS[c.pass]` names (a stamped input against the stamp this pass
@@ -300,7 +312,8 @@ export function beginPass(c: PassCtx): Begun {
     if (other) return no(`skeleton: ${other.coin}'s per-coin file is venue ${other.venue}, not ${c.venue}`);
     if (sks.every((x) => Object.values(x.tfs).every((t) => t.calls.length === 0))) return no('skeleton: empty — no call in any per-coin file');
     const sha = skeletonSha(skeletonLines(sks));
-    if (c.venue === VENUE && sha !== R.skeletonSha) return no(`skeleton sha256 ${sha} (recomputed from ${sks.length} per-coin files) ≠ registered ${R.skeletonSha}`);
+    const skr = skeletonShaRefusal(c.venue, sha, sks.length, R);
+    if (skr !== null) return no(skr);
     const f = INPUT_FILE.skeleton(c);
     const r = stampRefusal('skeleton', f, jsonOf(f), expected('skeleton'));
     if (r !== null) return no(r);
@@ -448,6 +461,10 @@ export interface ReadOpts {
   /** Extra arguments every read shard gets (the venue). */
   shardArgs: readonly string[];
   out: string;
+  /** AOE-BINANCE-REBIND-W1 A2 — off by default. When true, each hold's shard outputs are deleted as soon as that hold's
+   *  evaluation completes: its completion files first (the hold then reads as not done, so a rerun recomputes it), then
+   *  the record files the evaluation read. The output is byte-identical either way. */
+  sweepRecords?: boolean;
 }
 export interface ReadDeps { exec: Exec; runShards: (mode: string, args: readonly string[], jobs: number) => Promise<void>; log: (line: string) => void }
 export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
@@ -477,11 +494,12 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
     }
     if (!shardsDone(dir, jobs, (i) => `drops.${i}.json`)) return ind(`${dir}: a read shard wrote no completion file`);
     const drops = Array.from({ length: jobs }, (_, i) => JSON.parse(fs.readFileSync(path.join(dir, `drops.${i}.json`), 'utf8')) as Record<string, Record<string, number>>);
+    const read: string[] = [];
     for (const tf of tfs) for (const br of bracketsOfHold(hold)) for (const side of SIDES) {
       const k = `${tf}|${side}|${br.id}`;
       if (under.has(k)) { rows.push({ cell: k, status: 'UNDERPOWERED' }); continue; }
       const parts: Float64Array[] = [];
-      for (let i = 0; i < jobs; i++) { const f = path.join(dir, `${k.replace(/[|@]/g, '_')}.${i}.bin`); if (fs.existsSync(f)) { const bb = fs.readFileSync(f); parts.push(new Float64Array(bb.buffer.slice(bb.byteOffset, bb.byteOffset + bb.byteLength))); } }
+      for (let i = 0; i < jobs; i++) { const f = path.join(dir, `${k.replace(/[|@]/g, '_')}.${i}.bin`); if (fs.existsSync(f)) { const bb = fs.readFileSync(f); parts.push(new Float64Array(bb.buffer.slice(bb.byteOffset, bb.byteOffset + bb.byteLength))); read.push(f); } }
       const all = new Float64Array(parts.reduce((n, p) => n + p.length, 0));
       let at = 0; for (const p of parts) { all.set(p, at); at += p.length; }
       const recs = sortRecords(all);
@@ -496,6 +514,12 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
       }
       const v = versusBaseline(cell, random, { minNEff: s.minNEff, minDays: s.minDays, B: s.B, seed: seedU32 });
       rows.push({ cell: k, status: v.verdict, reason: v.reason, n: v.n, nEff: v.nEff, days: v.days, e: v.e, eRandom: v.eRandom, deltaE: v.deltaE, lbE: v.lbE, lbDeltaE: v.lbDeltaE, p: ne.p, k: ne.k, pStar: ne.pStar, cMean: ne.cMean, counts: ne.counts, drops: dd });
+    }
+    // A2: every cell of this hold is evaluated (a refusal above returned first and left the hold as it is). Its
+    // completion files go first, so a hold swept part-way still reads as not done; then the records just read.
+    if (o.sweepRecords === true) {
+      for (let i = 0; i < jobs; i++) fs.rmSync(path.join(dir, `drops.${i}.json`), { force: true });
+      for (const f of read) fs.rmSync(f);
     }
   }
   const readCells = rows.filter((r) => r.status === 'PASS' || r.status === 'FAIL').length;

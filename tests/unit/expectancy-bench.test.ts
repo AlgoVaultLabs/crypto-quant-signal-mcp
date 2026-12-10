@@ -620,3 +620,40 @@ describe('CH2 the both bound is a bound: every simulated both, long or short, is
     expect(counted).toBeLessThan(n);
   });
 });
+
+// ══ AOE-BINANCE-REBIND-W1 (deviation 2026-12-10): BINANCE rebound to the 2026-12-08 snapshot ═══════════════════════
+import { BINANCE_REBIND, rebindOf } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { registrationShaOf } from '../../src/scripts/expectancy/bench/bench-pass.js';
+
+describe('AOE-BINANCE-REBIND-W1 — BINANCE_REBIND beside a byte-unchanged REGISTERED', () => {
+  const SUPERSEDED = '95f9a755ac9bf7800fab701546e769bb7be1b26f4ad8fc4c019dd2b788a6f12c';
+  const REBOUND = 'f69cc1b1038a9e953f84132f543dbd89932b29b39b617a1c8a3fe40d2be0a95c';
+  const md = readFileSync(join(HERE, '..', '..', BINANCE_REBIND.path), 'utf8');
+  it('REGISTERED is unchanged: its skeleton sha is the superseded one, and its registrationSha the one T5 and T7 bind', () => {
+    expect(REGISTERED!.skeletonSha).toBe(SUPERSEDED);
+    expect(registrationShaOf(REGISTERED!)).toBe('58877a4939fd220f0e4ce80d29d2790ae288671ad49c7c098eb3cda6cccb1157');
+  });
+  it('BINANCE_REBIND is pinned and frozen, and rebinds only the registration whose skeleton sha it supersedes', () => {
+    expect(BINANCE_REBIND).toEqual({ path: 'audits/aoe-expectancy-bench-deviation-2026-12-10.md', supersedes: SUPERSEDED, skeletonSha: REBOUND, read: null });
+    expect(Object.isFrozen(BINANCE_REBIND)).toBe(true);
+    expect(rebindOf(REGISTERED)).toBe(BINANCE_REBIND);
+    expect(rebindOf({ skeletonSha: REBOUND })).toBeNull();
+    expect(rebindOf({ skeletonSha: 'a'.repeat(64) })).toBeNull();
+    expect(rebindOf(null)).toBeNull();
+  });
+  it('the deviation record states the rebound skeleton, and the read (pending, or its file and sha256), exactly as the code pins them', () => {
+    expect(md).toMatch(new RegExp(`^REBIND_SKELETON: \`${BINANCE_REBIND.skeletonSha}\` supersedes \`${BINANCE_REBIND.supersedes}\`$`, 'm'));
+    const read = /^REBIND_READ: (.*)$/m.exec(md)?.[1] ?? '';
+    if (BINANCE_REBIND.read === null) expect(read).toMatch(/^pending\b/);
+    else expect(read).toBe(`\`${BINANCE_REBIND.read.file}\` \`${BINANCE_REBIND.read.sha256}\``);
+  });
+  it('the record discloses read-r3 as seen, never a test input, and carries a one-row support table', () => {
+    expect(md).toMatch(/^\| `read-r3`: .* \| seen — not a test input \|$/m);
+    const at = md.search(/^## Support stress-test$/m);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const rows = md.slice(at).split('\n').filter((l) => l.startsWith('|')).slice(2).map((l) => l.split('|').slice(1, -1));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveLength(4);
+    expect(rows[0][3]).toMatch(/0 → UNDEFINED, not passed/);
+  });
+});
