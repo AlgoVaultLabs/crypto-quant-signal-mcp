@@ -498,6 +498,8 @@ export function readRecords(files: readonly string[]): Float64Array {
 // ── A7: the lean eval — T14's iterate-only random arm (registry/registry-lean.ts), on T4's records ───────────────────
 /** Records per chunk when the lean eval's random arm is written to and rebuilt from its scratch file. */
 export const LEAN_CHUNK = 1 << 16;
+/** The suffix of a cell's random-arm scratch file in its hold dir (`<cell>.random-scratch`). */
+export const LEAN_SCRATCH = '.random-scratch';
 /** The lean eval's start check, for the CLI and readPass alike: its memory fit counts on its collections (`releaseHeap`),
  *  which are a silent no-op without node --expose-gc — so it refuses rather than run unfitted. */
 export const leanEvalRefusal = (leanEval: boolean | undefined): string | null =>
@@ -592,6 +594,9 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
   const seedU32 = parseInt(crypto.createHash('sha256').update(`${s.seed}|boot`).digest('hex').slice(0, 8), 16);
   for (const hold of HOLDS_H) {
     const dir = path.join(PASS_DIR.read(run, s), String(hold));
+    // R1: a killed read (SIGKILL: no `finally`) can leave a cell's scratch file behind. A scratch is never an input —
+    // each cell writes its own — so under --lean-eval the hold dir is cleared of them before its shards and first cell.
+    if (o.leanEval === true && fs.existsSync(dir)) for (const f of fs.readdirSync(dir)) if (f.endsWith(LEAN_SCRATCH)) fs.rmSync(path.join(dir, f), { force: true });
     if (!shardsDone(dir, jobs, (i) => `drops.${i}.json`)) {
       const r = await runShardsChecked(d.runShards, 'read-shard', ['--run', run, '--hold', String(hold), ...o.shardArgs], jobs);
       if (r !== null) return ind(r);
@@ -624,7 +629,7 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
         return evalCell(tradesOf(recs, 0, br, coins, side, s.slippagePct, venue), tradesOf(recs, 1, br, coins, side, s.slippagePct, venue));
       };
       const refusal = o.leanEval === true
-        ? withLeanArms(files, path.join(dir, `${k.replace(/[|@]/g, '_')}.random-scratch`), { br, coins, side, slippagePct: s.slippagePct, venue }, o.leanChunkRecs ?? LEAN_CHUNK, evalCell)
+        ? withLeanArms(files, path.join(dir, `${k.replace(/[|@]/g, '_')}${LEAN_SCRATCH}`), { br, coins, side, slippagePct: s.slippagePct, venue }, o.leanChunkRecs ?? LEAN_CHUNK, evalCell)
         : eager();
       if (refusal !== null) return ind(refusal);
     }

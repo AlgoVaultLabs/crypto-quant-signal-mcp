@@ -898,6 +898,29 @@ describe('A7 the lean eval (--lean-eval): the random arm iterate-only from a scr
     expect(scratchIn(miss.run)).toEqual([]);
   });
 
+  it('R1: a scratch file left by a killed read (no `finally`) is removed before the hold\'s first cell; the default path leaves it', async () => {
+    const STALE = ['0.5/1h_long_S1_0.5h.random-scratch', `4/${CELL_FILE}.random-scratch`, '4/1h_short_S9_4h.random-scratch', '72/x.random-scratch'];
+    const seed = (run: string): void => { for (const f of STALE) writeFileSync(join(run, 'read', f), 'stale scratch from a SIGKILL'); };
+    const fx = fixture({ m: 3, read: READ2 }); readDone(fx); writeRich(fx); writeRich2(fx); seed(fx.run);
+    expect(scratchIn(fx.run)).toEqual(STALE);
+    await withGc(fx.run, async (calls) => {
+      expect((await go(fx, { leanEval: true, leanChunkRecs: 4 })).code).toBe(0);
+      // hold 4's first cell already finds its hold dir clear (0.5 cleared before it); 72's is cleared before its own cells
+      expect(calls.map((c) => c.scratch)).toEqual([['72/x.random-scratch'], [`4/${CELL_FILE}.random-scratch`, '72/x.random-scratch'], ['72/x.random-scratch'], [`4/${CELL2_FILE}.random-scratch`, '72/x.random-scratch']]);
+    });
+    expect(scratchIn(fx.run)).toEqual([]);
+    const want = sha(join(fx.run, 'out.json'));
+    // the output is the clean run's
+    const clean = fixture({ m: 3, read: READ2 }); readDone(clean); writeRich(clean); writeRich2(clean);
+    await withGc(clean.run, async () => { expect((await go(clean, { leanEval: true, leanChunkRecs: 4 })).code).toBe(0); });
+    expect(sha(join(clean.run, 'out.json'))).toBe(want);
+    // the default path (no --lean-eval) writes no scratch and removes none: unchanged
+    const off = fixture({ m: 3, read: READ2 }); readDone(off); writeRich(off); writeRich2(off); seed(off.run);
+    expect((await go(off)).code).toBe(0);
+    expect(scratchIn(off.run)).toEqual(STALE);
+    expect(sha(join(off.run, 'out.json'))).toBe(want);
+  });
+
   it('withLeanArms: the cell arm as tradesOf builds it, the random arm by iteration only and chunk-exact; the scratch file removed on a return and on a throw', async () => {
     const fx = fixture({ m: 3 }); readDone(fx); writeRich(fx);
     const dir = join(fx.run, 'read', '4'), files = [0, 1, 2].map((i) => join(dir, `${CELL_FILE}.${i}.bin`)), scratch = join(dir, 'x.random-scratch');
