@@ -22,6 +22,8 @@ REBIND_READ: pending — BINANCE's read on the rebound skeleton is pinned here a
 - `BINANCE_REBIND` (bench-spec.ts) is one frozen constant beside it: this file's path, the superseded skeleton sha, the rebound one, and BINANCE's read on it (null until pinned). It applies to the registration whose skeleton sha it supersedes.
 - The skeleton check for BINANCE (bench-pass.ts `skeletonShaRefusal`) takes the rebound sha, and refuses the superseded one by name.
 - T4's read output for BINANCE (ceiling-pass.ts `t4ReadPinOf`, through which `t4CellsOf` reads it) is `BINANCE_REBIND.read`. While that is null, BINANCE is refused INDETERMINATE, naming this rebind; it is never read from the superseded read (`read-r2`). A pinned read must name the rebound skeleton. BYBIT keeps `CEILING_REGISTERED.t4Reads`.
+- The condition-registry readout (registry-render.ts `renderResults`) takes the same pin through `t4ReadPinOf`, so no consumer reads `read-r2` for BINANCE.
+- Operational only, no setting moves: the read's eval reads each cell's shard files, in shard order, into one array and sorts it in place (bench-read.ts `sortRecordsInPlace`, the order `sortRecords` applies), and `--sweep-records` (off by default) removes each hold's record files once that hold is evaluated. The rows are byte-identical to the eval's before either.
 
 ## 3. The new reference — registered before any new BINANCE figure is computed
 

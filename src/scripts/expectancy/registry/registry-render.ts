@@ -2,13 +2,16 @@
 // file, and its parity with T4's own read.
 //
 // Formatting and comparison only. For each venue it reads the bench output of a run and T4's read output for that
-// venue (by the sha256 CEILING_REGISTERED.t4Reads pins, which the bench's stamp also names), and compares, cell by
+// venue (by the sha256 ceiling-pass.ts `t4ReadPinOf` gives — CEILING_REGISTERED.t4Reads, or BINANCE_REBIND.read for
+// the fit venue under the rebind, AOE-BINANCE-REBIND-W1 A5 — which the bench's stamp also names), and compares, cell by
 // cell, every value T4 recorded for the incumbent — the verdict, n, n_eff, days, E and its LB, E_random, ΔE and its
 // LB, p, k, p*, c̄, the outcome counts and the drops — exactly. The caller names a vault path for the document; the
 // repository never carries a figure.
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalJson, sha256Hex } from '../bench/bench-pass.js';
+import { REGISTERED, type Registered } from '../bench/bench-spec.js';
+import { t4ReadPinOf } from '../ceiling/ceiling-pass.js';
 import type { CeilingRegistered } from '../ceiling/ceiling-spec.js';
 import { benchOutOf } from './registry-bench.js';
 import { WAVE, costBasisOf } from './registry-spec.js';
@@ -19,14 +22,17 @@ export const PARITY_FIELDS = Object.freeze(['n', 'nEff', 'days', 'e', 'eRandom',
 type Row = Record<string, unknown>;
 const f4 = (x: unknown): string => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(4) : '—');
 
-export function renderResults(runs: ReadonlyArray<{ venue: string; run: string }>, d: { cacheRoot: string; CR: CeilingRegistered }): { refuse: string | null; md?: string; mismatches?: string[]; cells?: number } {
+/** `d.R` is the bench registration the rebind is keyed on (bench-spec.ts `rebindOf`); omitted, REGISTERED. */
+export function renderResults(runs: ReadonlyArray<{ venue: string; run: string }>, d: { cacheRoot: string; CR: CeilingRegistered; R?: Registered | null }): { refuse: string | null; md?: string; mismatches?: string[]; cells?: number } {
+  const R = d.R === undefined ? REGISTERED : d.R;
   const L: string[] = [], mismatches: string[] = [];
   let cells = 0;
   L.push(`# ${WAVE} — results (CH3 bench replay)`, '');
   L.push('Private vault only. Every figure here stays in the vault: none goes to the repository or a public surface. Outcome figures are internal.', '');
   for (const { venue, run } of runs) {
-    const pin = d.CR.t4Reads[venue];
-    if (!pin) return { refuse: `${venue}: no pinned T4 read output (CEILING_REGISTERED.t4Reads)` };
+    const p = t4ReadPinOf(venue, { CR: d.CR, R });
+    if (p.refuse !== null) return { refuse: p.refuse };
+    const pin = p.pin!;
     const t4File = path.join(d.cacheRoot, pin.file), outFile = benchOutOf(run, venue);
     for (const f of [t4File, outFile]) if (!fs.existsSync(f)) return { refuse: `${f}: no such file` };
     const t4Buf = fs.readFileSync(t4File);

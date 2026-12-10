@@ -8,6 +8,7 @@
 //                                                    (CH2: ρ̂ on random entries, Binance spot 1 m of 2019; no call scored)
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts cells --jobs N [--run DIR]   (CH2: power per cell → <run>/cells.json)
 //   npx tsx src/scripts/expectancy/bench/bench-run.ts read --jobs N [--run DIR] --out FILE          (CH3, the read)
+//                                  [--sweep-records]   (each hold's record files removed once evaluated; default off)
 //   A check venue adds `--venue BYBIT` (its REST cache: `fetch-bybit --jobs N`; its panel and pairs files are
 //   `panel-BYBIT.txt`, `pairs-BYBIT.txt`) and runs skeleton, cells and read in ONE run dir: the read takes that run's
 //   own cells pass. OKX and BITGET have no source that reaches the corpus window (R0).
@@ -54,6 +55,13 @@ const venueArgs = (): string[] => (arg('--venue') ? ['--venue', arg('--venue')!]
 /** A pass's own arguments, after the mode: operational only (bench-pass.ts `settingsOf`). */
 const argvOf = (): string[] => process.argv.slice(3);
 const without = (argv: readonly string[], k: string): string[] => { const i = argv.indexOf(k); return i < 0 ? [...argv] : [...argv.slice(0, i), ...argv.slice(i + 2)]; };
+/** AOE-BINANCE-REBIND-W1 A4: read mode's one switch, valueless and off by default — each hold's record files are
+ *  removed once that hold is evaluated (bench-pass.ts `ReadOpts.sweepRecords`). */
+export const SWEEP_RECORDS = '--sweep-records';
+/** The switch taken out of the read's arguments before anything sees them, so the read's settings, stamp and shards
+ *  are the same with it or without. A value form (`--sweep-records=1`, or a word after it) stays in: `settingsOf` refuses it. */
+export const sweepRecordsOf = (argv: readonly string[]): { sweepRecords: boolean; argv: string[] } =>
+  ({ sweepRecords: argv.includes(SWEEP_RECORDS), argv: argv.filter((a) => a !== SWEEP_RECORDS) });
 const venueFile = (base: string): string => path.join(cacheRoot(), venueOf() === VENUE ? `${base}.txt` : `${base}-${venueOf()}.txt`);
 const runOf = (): string => runDir(arg('--run') ?? (venueOf() === VENUE ? undefined : path.join(cacheRoot(), `run-${venueOf()}`)));
 /** One coin's corpus series on the pass's venue: the Binance archive, or a check venue's REST cache (R0). */
@@ -414,7 +422,7 @@ function readShard(): number {
   return 0;
 }
 async function read(): Promise<number> {
-  const R = REGISTERED, out = arg('--out'), argv = argvOf();
+  const R = REGISTERED, out = arg('--out'), { sweepRecords, argv } = sweepRecordsOf(argvOf());
   const ind = (why: string): number => { console.log(`EXPECTANCY_BENCH_VERDICT=INDETERMINATE — ${why}`); return 3; };
   // Arguments first: a study setting given as one is refused by name before anything is checked or opened.
   const st = settingsOf('read', venueOf(), argv, R);
@@ -425,7 +433,7 @@ async function read(): Promise<number> {
   // The skeleton pass of this run (its own stamp); the read then recomputes its sha from the per-coin files.
   if ((await skeleton(without(argv, '--out'))) !== 0) return ind('the skeleton pass refused (its line above)');
   return readPass(
-    { R: R!, repo: REPO, run: runOf(), jobs: Number(arg('--jobs') ?? '10'), venue: venueOf(), panelFile: panelFileOf(), argv, shardArgs: venueArgs(), out },
+    { R: R!, repo: REPO, run: runOf(), jobs: Number(arg('--jobs') ?? '10'), venue: venueOf(), panelFile: panelFileOf(), argv, shardArgs: venueArgs(), out, sweepRecords },
     { exec: execGit, runShards, log: (l) => console.log(l) },
   );
 }

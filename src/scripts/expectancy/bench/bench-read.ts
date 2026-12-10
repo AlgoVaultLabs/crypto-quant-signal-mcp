@@ -195,16 +195,40 @@ export function readOfCoin(c: CoinCtx, coinIdx: number, tf: string, br: Bracket,
   return { recs, drops };
 }
 
-/** Records in one canonical order (entry instant, coin, arm, then the rest), so a rerun on any shard count is byte-equal. */
-export function sortRecords(recs: Float64Array): Float64Array {
+/** The records' canonical order (entry instant, coin, arm, then the rest), as the index of the record at each place. The
+ *  ONE derivation of that order: both appliers below take it from here, so on the same input they agree by construction
+ *  (where two records tie with NaN marks the comparator answers 1 both ways, and the input order decides). */
+export function recordOrder(recs: Float64Array): number[] {
   const n = recs.length / REC;
-  const idx = Array.from({ length: n }, (_, i) => i).sort((a, b) => {
+  return Array.from({ length: n }, (_, i) => i).sort((a, b) => {
     for (const k of [5, 6, 0, 1, 2, 3, 4]) { const x = recs[a * REC + k], y = recs[b * REC + k]; if (x !== y) return Number.isNaN(x) ? 1 : Number.isNaN(y) ? -1 : x - y; }
     return 0;
   });
+}
+/** Records in one canonical order (`recordOrder`), as a new array, so a rerun on any shard count is byte-equal. */
+export function sortRecords(recs: Float64Array): Float64Array {
+  const idx = recordOrder(recs);
   const out = new Float64Array(recs.length);
   idx.forEach((i, j) => out.set(recs.subarray(i * REC, i * REC + REC), j * REC));
   return out;
+}
+/** AOE-BINANCE-REBIND-W1 A4: the same order applied in place — no second array of the records. Each cycle of the
+ *  permutation is walked once, one record held aside. Returns `recs`. */
+export function sortRecordsInPlace(recs: Float64Array): Float64Array {
+  const idx = recordOrder(recs), done = new Uint8Array(idx.length), held = new Float64Array(REC);
+  for (let start = 0; start < idx.length; start++) {
+    if (done[start] === 1) continue;
+    held.set(recs.subarray(start * REC, start * REC + REC));
+    let j = start;
+    for (;;) {
+      done[j] = 1;
+      const i = idx[j];
+      if (i === start) { recs.set(held, j * REC); break; }
+      recs.copyWithin(j * REC, i * REC, i * REC + REC);
+      j = i;
+    }
+  }
+  return recs;
 }
 
 /** The T1 trades of one arm from shard records, each built by bench-sim.ts `toTrade` (the one constructor). */

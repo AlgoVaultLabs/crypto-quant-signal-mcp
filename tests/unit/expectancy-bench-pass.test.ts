@@ -16,8 +16,9 @@ import {
   type ShardCtx, type Stamp,
 } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { cellSkeletonOf, cellsPowerOf, mOf, powerOf } from '../../src/scripts/expectancy/bench/bench-power.js';
-import { bracketsOfHold, skeletonDir, skeletonLines, skeletonSha, SIDES, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
+import { bracketsOfHold, REC, skeletonDir, skeletonLines, skeletonSha, sortRecords, sortRecordsInPlace, SIDES, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
 import { BINANCE_REBIND, CORPUS_FROM_MS, REGISTERED, RHO_WINDOW, T_DIAG_END_MS, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { SWEEP_RECORDS, sweepRecordsOf } from '../../src/scripts/expectancy/bench/bench-run.js';
 import { BRACKET_MENU } from '../../src/scripts/expectancy/brackets.js';
 import { HOLDS_H } from '../../src/scripts/regime-diag/diag-spec.js';
 
@@ -53,7 +54,7 @@ const must = (b: Begun): Begun => { if (b.refuse !== null) throw new Error(`fixt
  * never stamped), the skeleton pass (its dir opened by beginPass, then its per-coin files), and on a check venue the
  * cells pass (its output carries the stamp beginPass returned). Every 1h cell but CELL is not read.
  */
-function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: number; skeletons?: number } = {}): Fx {
+function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: number; skeletons?: number; m?: number } = {}): Fx {
   const venue = o.venue ?? 'BINANCE', head = o.head ?? 'h1', jobs = o.jobs ?? 3;
   const run = tmp('bench-fx-');
   const panel = join(run, 'panel.txt'), pairs = join(run, 'pairs.txt'), rho = join(run, 'rho.json');
@@ -62,7 +63,7 @@ function fixture(o: { venue?: string; head?: string; jobs?: number; calls?: numb
   writeFileSync(rho, JSON.stringify({ window: SPOT, K: 4, rho: {} }));
   const sks: CoinSkeleton[] = COINS.map((coin, ci) => ({ venue, coin, t0Ms: T0, tfs: { '1h': { decisions: 100, refused: [], calls: callsOf(ci).slice(0, o.calls ?? 4) } } }));
   const R: Registered = {
-    path: 'audits/x.md', m: 2, seed: 'T', B: 50, minNEff: 1, minDays: 20, rhoK: 4,
+    path: 'audits/x.md', m: o.m ?? 2, seed: 'T', B: 50, minNEff: 1, minDays: 20, rhoK: 4,
     windows: { corpusFromMs: CORPUS_FROM_MS, tDiagEndMs: T_DIAG_END_MS, rhoFromMs: RHO_WINDOW.fromMs, rhoEndMs: RHO_WINDOW.endMs },
     slippagePct: { BINANCE: 0.05, BYBIT: 0.05 }, skeletonSha: venue === 'BINANCE' ? skeletonSha(skeletonLines(sks)) : 'r'.repeat(64), deltaR: 0.1,
     underpowered: EVERY_1H.filter((k) => k !== CELL), rhoSha256: sha(rho), inputs: { [venue]: { panel: sha(panel), pairs: sha(pairs) } },
@@ -651,6 +652,27 @@ describe('the CLI passes: once registered, operational arguments only, every inp
     expect(cli(['cells', ...common], cache)).toMatch(/^EXPECTANCY_BENCH_CELLS_VERDICT=INDETERMINATE — panel .*≠ registered/);
     expect(existsSync(run)).toBe(false);
   });
+  it('A4 read takes --sweep-records, valueless and off by default: it passes the argument check; a value on it is refused by name', { timeout: 120_000 }, () => {
+    const cache = tmp('bench-cli-'), run = join(cache, 'run'), out = join(cache, 'o.json');
+    writeFileSync(join(cache, 'panel.txt'), 'AAA\n');
+    const common = ['--run', run, '--jobs', '2'];
+    const past = cli(['read', ...common, SWEEP_RECORDS, '--out', out], cache);
+    expect(past).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — /);
+    expect(past).not.toMatch(/sweep-records|not an operational argument|a bare value|no value/);
+    expect(cli(['read', ...common, `${SWEEP_RECORDS}=1`, '--out', out], cache)).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — --sweep-records: not an operational argument of read/);
+    expect(cli(['read', ...common, SWEEP_RECORDS, 'true', '--out', out], cache)).toMatch(/^EXPECTANCY_BENCH_VERDICT=INDETERMINATE — true: not an operational argument of read \(a bare value/);
+    expect(existsSync(run)).toBe(false);
+  });
+});
+
+describe('A4 sweepRecordsOf: the switch comes out of the read\'s arguments before anything sees them', () => {
+  it('present → on, and every copy of it removed; absent → off and the arguments as they were; a value form stays in', () => {
+    expect(SWEEP_RECORDS).toBe('--sweep-records');
+    expect(sweepRecordsOf(['--jobs', '10', '--sweep-records', '--out', 'o.json'])).toEqual({ sweepRecords: true, argv: ['--jobs', '10', '--out', 'o.json'] });
+    expect(sweepRecordsOf(['--sweep-records', '--jobs', '10', '--sweep-records'])).toEqual({ sweepRecords: true, argv: ['--jobs', '10'] });
+    expect(sweepRecordsOf(['--jobs', '10', '--out', 'o.json'])).toEqual({ sweepRecords: false, argv: ['--jobs', '10', '--out', 'o.json'] });
+    expect(sweepRecordsOf(['--sweep-records=1'])).toEqual({ sweepRecords: false, argv: ['--sweep-records=1'] });
+  });
 });
 
 // ══ AOE-BINANCE-REBIND-W1 (deviation 2026-12-10) ═══════════════════════════════════════════════════════════════════
@@ -722,3 +744,68 @@ describe('A2 the read sweeps each hold\'s shard outputs once that hold is evalua
     }
   });
 });
+
+describe('A4 one derivation of the record order: the copy applier and the in-place one, and the one-copy eval', () => {
+  /** sortRecords as shipped before A4, verbatim: the reference the copy applier stays byte-equal to. */
+  function sortRecordsBefore(recs: Float64Array): Float64Array {
+    const n = recs.length / REC;
+    const idx = Array.from({ length: n }, (_, i) => i).sort((a, b) => {
+      for (const k of [5, 6, 0, 1, 2, 3, 4]) { const x = recs[a * REC + k], y = recs[b * REC + k]; if (x !== y) return Number.isNaN(x) ? 1 : Number.isNaN(y) ? -1 : x - y; }
+      return 0;
+    });
+    const out = new Float64Array(recs.length);
+    idx.forEach((i, j) => out.set(recs.subarray(i * REC, i * REC + REC), j * REC));
+    return out;
+  }
+  /** Records on few key values — equal leading keys and NaN marks are common — from a fixed LCG. */
+  const recsOf = (n: number, seed: number): Float64Array => {
+    let st = seed >>> 0;
+    const u = (): number => { st = (Math.imul(st, 1664525) + 1013904223) >>> 0; return st / 2 ** 32; };
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) out.push(u() < 0.5 ? 0 : 1, Math.floor(u() * 4), u() < 0.5 ? 1 : 2, u() < 0.6 ? Number.NaN : 0.5, Math.round(u() * 1000) / 1000, T0 + Math.floor(u() * 3) * MIN, Math.floor(u() * 2));
+    return Float64Array.from(out);
+  };
+  const bytes = (x: Float64Array): Buffer => Buffer.from(x.buffer, x.byteOffset, x.byteLength);
+  const CASES: Array<[number, number]> = [[0, 1], [1, 2], [7, 3], [400, 4], [2000, 5]];
+  /** Same instant, coin, arm, kind and stop; both marks NaN; fundings differ: the comparator answers 1 both ways. */
+  const TIE = Float64Array.from([1, 0, 1, Number.NaN, 0.3, T0, 0, 1, 0, 1, Number.NaN, 0.1, T0, 0, 1, 0, 1, Number.NaN, 0.2, T0, 0, 0, 0, 1, Number.NaN, 0.4, T0, 0]);
+  it('the copy applier is byte-equal to the shipped sortRecords, and leaves its input as it was', () => {
+    for (const x of [...CASES.map(([n, seed]) => recsOf(n, seed)), TIE]) {
+      const before = Float64Array.from(x);
+      expect(bytes(sortRecords(x)).equals(bytes(sortRecordsBefore(x)))).toBe(true);
+      expect(bytes(x).equals(bytes(before))).toBe(true);
+    }
+  });
+  it('the in-place applier gives the copy\'s bytes in the same array — equal leading keys and NaN marks included', () => {
+    for (const x of [...CASES.map(([n, seed]) => recsOf(n, seed)), TIE]) {
+      const want = sortRecords(x), y = Float64Array.from(x);
+      expect(sortRecordsInPlace(y)).toBe(y);
+      expect(bytes(y).equals(bytes(want))).toBe(true);
+    }
+  });
+  /** Hold 4's CELL records, written in reverse: varied kinds and marks on the cell arm (the bracket's stop); on the
+   *  random arm m = 3 entries per call at one instant with the same kind and stop, NaN marks and different funding —
+   *  the tie the comparator answers 1 both ways. The row values are order-invariant by construction (expectancy.ts
+   *  `distributionMean`), so these bytes pin what the eval reads; the order itself is pinned by the applier tests. */
+  const writeRich = (fx: Fx): void => {
+    const dir = join(fx.run, 'read', '4');
+    for (let i = 0; i < fx.jobs; i++) {
+      const recs: number[][] = [];
+      callsOf(i).slice(1).forEach(([m], j) => {
+        const fc = 0.0123456789 * (j + 1) + 0.0017 * i;
+        recs.push([0, j % 3, 1, j % 3 === 2 ? 0.123456789 * (j + 1) : Number.NaN, fc, T0 + m * MIN, i]);
+        for (const f of [0.0071234567, 0.0031415926, 0.0011235813].map((x) => x * (j + 1) + 0.0001 * i)) recs.push([1, j % 2, 1, Number.NaN, f, T0 + (m + 1) * MIN, i]);
+      });
+      writeFileSync(join(dir, `${CELL_FILE}.${i}.bin`), Buffer.from(Float64Array.from(recs.reverse().flat()).buffer));
+    }
+  };
+  it('the read\'s output is byte-identical to the pre-A4 eval\'s (sha256 pinned from it), with the sweep off and on', async () => {
+    for (const sweepRecords of [false, true]) {
+      const fx = fixture({ m: 3 }); readDone(fx); writeRich(fx);
+      expect((await go(fx, { sweepRecords })).code).toBe(0);
+      expect(sha(join(fx.run, 'out.json'))).toBe(PRE_A4_OUT_SHA);
+    }
+  });
+});
+/** sha256 of the rich fixture's read output under the eval as shipped before A4 (bench-pass.ts at 3f30b320), measured there. */
+const PRE_A4_OUT_SHA = '6ed398c401fd298dd63458de6b1ed986dfe7372fcc0aa88589f52386ad66b855';

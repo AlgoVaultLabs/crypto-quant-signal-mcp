@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { netE, versusBaseline, type TradeSide } from '../expectancy.js';
 import { ALPHA, HOLDS_H } from '../../regime-diag/diag-spec.js';
-import { bracketsOfHold, readSkeleton, skeletonDir, skeletonLines, skeletonSha, sortRecords, tradesOf, writeJson, SIDES, type CoinSkeleton } from './bench-read.js';
+import { bracketsOfHold, readSkeleton, skeletonDir, skeletonLines, skeletonSha, sortRecordsInPlace, tradesOf, writeJson, SIDES, type CoinSkeleton } from './bench-read.js';
 import { BRACKET_MENU } from '../brackets.js';
 import { identifiable, rebindOf, RHO_WINDOW, VENUE, type Registered } from './bench-spec.js';
 
@@ -467,6 +467,26 @@ export interface ReadOpts {
   sweepRecords?: boolean;
 }
 export interface ReadDeps { exec: Exec; runShards: (mode: string, args: readonly string[], jobs: number) => Promise<void>; log: (line: string) => void }
+/** AOE-BINANCE-REBIND-W1 A4: a cell's shard files, in the order given (shard order), read straight into ONE array —
+ *  no per-file buffer kept, no concatenated copy. The bytes, and so the input order the sort sees, are the old path's. */
+export function readRecords(files: readonly string[]): Float64Array {
+  const sizes = files.map((f) => fs.statSync(f).size);
+  sizes.forEach((b, j) => { if (b % 8 !== 0) throw new RangeError(`${files[j]}: ${b} B is not whole Float64 values`); });
+  const recs = new Float64Array(sizes.reduce((n, b) => n + b, 0) / 8), u8 = new Uint8Array(recs.buffer);
+  let at = 0;
+  files.forEach((f, j) => {
+    const fd = fs.openSync(f, 'r');
+    try {
+      for (let got = 0; got < sizes[j];) {
+        const r = fs.readSync(fd, u8, at + got, sizes[j] - got, got);
+        if (r === 0) throw new Error(`${f}: ended at ${got} of ${sizes[j]} B`);
+        got += r;
+      }
+    } finally { fs.closeSync(fd); }
+    at += sizes[j];
+  });
+  return recs;
+}
 export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
   const { R, run, jobs, venue } = o;
   const ind = (why: string): number => { d.log(`EXPECTANCY_BENCH_VERDICT=INDETERMINATE — ${why}`); return 3; };
@@ -498,11 +518,9 @@ export async function readPass(o: ReadOpts, d: ReadDeps): Promise<number> {
     for (const tf of tfs) for (const br of bracketsOfHold(hold)) for (const side of SIDES) {
       const k = `${tf}|${side}|${br.id}`;
       if (under.has(k)) { rows.push({ cell: k, status: 'UNDERPOWERED' }); continue; }
-      const parts: Float64Array[] = [];
-      for (let i = 0; i < jobs; i++) { const f = path.join(dir, `${k.replace(/[|@]/g, '_')}.${i}.bin`); if (fs.existsSync(f)) { const bb = fs.readFileSync(f); parts.push(new Float64Array(bb.buffer.slice(bb.byteOffset, bb.byteOffset + bb.byteLength))); read.push(f); } }
-      const all = new Float64Array(parts.reduce((n, p) => n + p.length, 0));
-      let at = 0; for (const p of parts) { all.set(p, at); at += p.length; }
-      const recs = sortRecords(all);
+      const files = Array.from({ length: jobs }, (_, i) => path.join(dir, `${k.replace(/[|@]/g, '_')}.${i}.bin`)).filter((f) => fs.existsSync(f));
+      read.push(...files);
+      const recs = sortRecordsInPlace(readRecords(files));
       const cell = tradesOf(recs, 0, br, coins, side, s.slippagePct, venue), random = tradesOf(recs, 1, br, coins, side, s.slippagePct, venue);
       const dd: Record<string, number> = {}; for (const x of drops) for (const [y, v] of Object.entries(x[k] ?? {})) dd[y] = (dd[y] ?? 0) + v;
       const dropped = Object.values(dd).reduce((n, v) => n + v, 0), want = calls.get(`${tf}|${side}`) ?? 0;

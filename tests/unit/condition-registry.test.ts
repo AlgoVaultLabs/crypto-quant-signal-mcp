@@ -20,7 +20,7 @@ import { MIN_TRACKABLE_CONFIDENCE } from '../../src/lib/published-population.js'
 import type { CoinData } from '../../src/scripts/expectancy/bench/bench-archive.js';
 import { beginPass, registrationShaOf, sha256Hex, type Begun, type Exec } from '../../src/scripts/expectancy/bench/bench-pass.js';
 import { KINDS, REC, SIDES, coinCtx, dayPool, readOfCoin, skeletonDir, skeletonLines, skeletonOfCoin, skeletonSha, sortRecords, tradesOf, type CoinSkeleton } from '../../src/scripts/expectancy/bench/bench-read.js';
-import { CORPUS_FROM_MS, RHO_WINDOW, SERVED_FLAGS, T_DIAG_END_MS, applyServedFlags, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
+import { BINANCE_REBIND, CORPUS_FROM_MS, REGISTERED, RHO_WINDOW, SERVED_FLAGS, T_DIAG_END_MS, applyServedFlags, type Registered } from '../../src/scripts/expectancy/bench/bench-spec.js';
 import { CEILING_REGISTERED, REGIME_LABELS, type CeilingRegistered } from '../../src/scripts/expectancy/ceiling/ceiling-spec.js';
 import { bootSeedOf, panelFileOf, pairsFileOf } from '../../src/scripts/expectancy/ceiling/ceiling-pass.js';
 import {
@@ -1010,6 +1010,7 @@ describe('the CH3 readout: every value T4 recorded is compared, and the parity c
     writeFileSync(join(cache, 't4-read.json'), t4Buf);
     const pin = { file: 't4-read.json', sha256: sha256Hex(t4Buf) };
     const CR = { t4Reads: { BINANCE: pin } } as unknown as CeilingRegistered;
+    // R: null — a registration the BINANCE rebind does not name, so the readout reads this fixture's own pin (A5).
     const { cell, status, ...vals } = t4row;
     const row: Record<string, unknown> = { cell, verdict: status, ...vals, ubE: 1, ubDeltaE: 1, maxLosingStreak: 2, maxDrawdownR: 1.5, costBasis: 'synthetic' };
     const write = (r: Record<string, unknown>, sha = pin.sha256): void => {
@@ -1022,7 +1023,7 @@ describe('the CH3 readout: every value T4 recorded is compared, and the parity c
   it('equal on every field: 0 mismatches; any one field or the verdict off by any amount: named', () => {
     const { cache, run, CR, row, write } = setup();
     write(row);
-    const ok = renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR });
+    const ok = renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null });
     expect(ok.refuse).toBeNull();
     expect(ok.mismatches).toEqual([]);
     expect(ok.cells).toBe(1);
@@ -1032,25 +1033,60 @@ describe('the CH3 readout: every value T4 recorded is compared, and the parity c
       const v = row[k];
       const off = typeof v === 'number' ? v + 1e-12 : typeof v === 'string' ? 'FAIL' : { ...(v as object), extra: 1 };
       write({ ...row, [k]: off });
-      const r = renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR });
+      const r = renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null });
       expect(r.mismatches, k).toHaveLength(1);
       expect(r.mismatches![0]).toContain(`BINANCE ${T4_CELL}: ${k}`);
     }
     write({ ...row, cell: '1h|long|S5@8h' });
-    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR }).mismatches).toEqual(['BINANCE 1h|long|S5@8h: no T4 row']);
+    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null }).mismatches).toEqual(['BINANCE 1h|long|S5@8h: no T4 row']);
   });
 
   it('refuses a T4 file off its pinned sha256, an output read against another T4 file, and a missing output', () => {
     const { cache, run, CR, row, write } = setup();
-    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR }).refuse).toMatch(/no such file/);
+    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null }).refuse).toMatch(/no such file/);
     write(row, '0'.repeat(64));
-    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR }).refuse).toMatch(/not the pinned/);
+    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null }).refuse).toMatch(/not the pinned/);
     write(row);
     writeFileSync(join(cache, 't4-read.json'), '{"rows":[]}');
-    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR }).refuse).toMatch(/sha256 ≠ pinned/);
-    expect(renderResults([{ venue: 'BYBIT', run }], { cacheRoot: cache, CR }).refuse).toMatch(/no pinned T4 read output/);
+    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null }).refuse).toMatch(/sha256 ≠ pinned/);
+    expect(renderResults([{ venue: 'BYBIT', run }], { cacheRoot: cache, CR, R: null }).refuse).toMatch(/no pinned read output for BYBIT/);
   });
 });
+
+// ══ AOE-BINANCE-REBIND-W1 A5 ═════════════════════════════════════════════════════════════════════════════════════════
+describe('A5 the readout takes T4\'s read pin through t4ReadPinOf: BINANCE pending its rebind refuses; BYBIT is byte-unchanged', () => {
+  /** One venue's synthetic T4 read file and bench output (shape only, never a T4 result), as the CH3 readout tests. */
+  const setupVenue = (venue: string) => {
+    const cache = tmp('reg-render-a5-'), run = tmp('reg-render-a5-run-');
+    const t4row = { cell: '1h|long|S2@4h', status: 'FAIL', n: 11, nEff: 9.5, days: 6, e: -0.5, eRandom: 0.25, deltaE: -0.75, lbE: -1.125, lbDeltaE: -1.0625, p: 0.25, k: 2, pStar: 0.375, cMean: 0.03125, counts: { target: 2, stop: 6, timeout: 3 }, drops: { no_sigma: 2 } };
+    const t4Buf = Buffer.from(JSON.stringify({ rows: [t4row] }));
+    writeFileSync(join(cache, `t4-read-${venue}.json`), t4Buf);
+    const pin = { file: `t4-read-${venue}.json`, sha256: sha256Hex(t4Buf) };
+    const CR = { t4Reads: { [venue]: pin } } as unknown as CeilingRegistered;
+    const { cell, status, ...vals } = t4row;
+    mkdirSync(dirname(benchOutOf(run, venue)), { recursive: true });
+    writeFileSync(benchOutOf(run, venue), JSON.stringify({ t4read: { sha256: pin.sha256 }, rows: [{ cell, verdict: status, ...vals, ubE: 1, ubDeltaE: 1, maxLosingStreak: 4, maxDrawdownR: 3.5, costBasis: 'synthetic' }], notRead: { UNDERPOWERED: [], INDETERMINATE: [{ cell: '4h|short|S5@8h', reason: 'synthetic' }] }, stamp: { head: 'e'.repeat(40) } }));
+    return { cache, run, CR, pin };
+  };
+  const md = (x: { md?: string }, cache: string, run: string): string => x.md!.split(cache).join('<cache>').split(run).join('<run>');
+  it('BINANCE refuses while BINANCE_REBIND.read is null — the read-r2 pin is never read; a registration the rebind does not name still reads it', () => {
+    const { cache, run, CR, pin } = setupVenue('BINANCE');
+    const r = renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR });
+    expect(r.refuse).toBe(`T4 read: BINANCE is pending its rebind (${BINANCE_REBIND.path}: BINANCE_REBIND.read is null) — the superseded ${pin.file} is never read`);
+    expect(r.md).toBeUndefined();
+    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: REGISTERED }).refuse).toBe(r.refuse);
+    expect(renderResults([{ venue: 'BINANCE', run }], { cacheRoot: cache, CR, R: null }).refuse).toBeNull();
+  });
+  it('BYBIT renders the bytes it rendered before A5 (sha256 pinned from the pre-A5 code), under REGISTERED and under no registration', () => {
+    const { cache, run, CR } = setupVenue('BYBIT');
+    const before = renderResults([{ venue: 'BYBIT', run }], { cacheRoot: cache, CR });
+    expect(before.refuse).toBeNull();
+    expect(sha256Hex(Buffer.from(md(before, cache, run)))).toBe(PRE_A5_BYBIT_MD_SHA);
+    for (const R of [REGISTERED, null]) expect(md(renderResults([{ venue: 'BYBIT', run }], { cacheRoot: cache, CR, R }), cache, run)).toBe(md(before, cache, run));
+  });
+});
+/** sha256 of the BYBIT readout above (temp paths replaced), rendered by registry-render.ts before A5 — measured there. */
+const PRE_A5_BYBIT_MD_SHA = 'd7d534274c886199859e8efcc3d6478c5e10d8670a9c0e9692afc87d89c6f6e6';
 
 describe('the live read\'s archives: coverage ends where the venue stops publishing; only a finished month is cached', () => {
   const noBybit: ArchiveIo['fetchBybitMonth'] = async () => { throw new Error('no Bybit fetch in a Binance test'); };
