@@ -10,8 +10,8 @@ floor; the canary is what keeps it true.
 
 | Surface | Node | Notes |
 |---|---|---|
-| `Dockerfile` (main image, both stages) | `node:24.22.1-alpine3.24@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53` | full-patch pin + digest — never a floating `:24` or a minor-only `24.18`; at or above `scripts/data/node-security-floor.json` |
-| `Dockerfile.facilitator` (both stages) | `node:24.22.1-alpine3.24@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53` | same pin; runs as `USER node` (uid 1000) — it custodies the x402 gas-wallet key |
+| `Dockerfile` (main image, both stages) | `node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0` | full-patch pin + digest — never a floating `:24` or a minor-only `24.18`; at or above `scripts/data/node-security-floor.json` |
+| `Dockerfile.facilitator` (both stages) | `node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0` | same pin; runs as `USER node` (uid 1000) — it custodies the x402 gas-wallet key |
 | CI (`deploy`, `publish-npm`, `release-knowledge`) | `24` | CLAUDE.md: CI tracks the runtime |
 | `package.json` `engines.node` | `>=22` | the real floor — see below |
 
