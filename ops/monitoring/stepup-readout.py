@@ -140,8 +140,9 @@ egress, its callers fall outside it and quietly keep their ip bucket (fail-safe)
 SNAPSHOT_MIN_MATCH_PCT (90 %). A streak of consecutive runs below the floor, keyed on the judged UTC
 day, lives beside the envelope (STEPUP_SNAPSHOT_STATE_PATH): FAIL extends it, a measured match at or
 above the floor (PASS, or `below_floor`) resets it, nothing measured (`empty_population`, e.g.
-METER_PRINCIPAL=ip) holds it, and a same-day re-run is idempotent. The page fires on the
-SNAPSHOT_SUSTAIN_RUNS-th (2nd) consecutive FAIL, through a DETECTOR_ENVELOPE the contract must FORWARD;
+METER_PRINCIPAL=ip) holds it, and a same-day re-run is idempotent. A new snapshot (its creationTime)
+is the change point: the streak restarts, so a day that straddles a refresh is never the 2nd of two.
+The page fires on the SNAPSHOT_SUSTAIN_RUNS-th (2nd) consecutive FAIL, through a DETECTOR_ENVELOPE the contract must FORWARD;
 its body names the refresh. Token `CHATGPT_SNAPSHOT_VERDICT=PASS|FAIL|INDETERMINATE` every run (the
 measurement, not the page). It pages in every STEPUP_MODE: it judges the meter's input, not the step-up.
 
@@ -1166,13 +1167,15 @@ def write_snapshot_state(doc: dict, path=None):
         return False, "write failed: %s" % str(e)[:120]
 
 
-def snapshot_streak(state, day: str, verdict: str, reason: str):
+def snapshot_streak(state, day: str, verdict: str, reason: str, snapshot: str = "unknown"):
     """PURE. (new_state, None) or (None, error). The number of CONSECUTIVE runs whose measured match
     was below the floor, keyed on the judged UTC day:
       FAIL                                    → streak + 1
       PASS, or `below_floor` (a measured match at or above the floor on a thin day) → 0
       anything else (nothing was measured)   → held
     A same-day re-run starts from the streak BEFORE that day (`prior_streak`), so it is idempotent.
+    A NEW snapshot is this alert's change point: the streak counted against the old one restarts at 0,
+    so a day that straddles a refresh can never be the second of two — the next whole day decides.
     A state that has judged a LATER day than this run's is an error and changes nothing."""
     base = 0
     if state is not None:
@@ -1180,13 +1183,16 @@ def snapshot_streak(state, day: str, verdict: str, reason: str):
         if judged > day:
             return None, "the streak state has judged %s, after this run's day %s" % (judged, day)
         base = state["prior_streak"] if judged == day else state["streak"]
+        if state.get("snapshot", snapshot) != snapshot:
+            base = 0
     if verdict == "FAIL":
         streak = base + 1
     elif verdict == "PASS" or reason == "below_floor":
         streak = 0
     else:
         streak = base
-    return {"judged_day": day, "streak": streak, "prior_streak": base, "verdict": verdict, "reason": reason}, None
+    return {"judged_day": day, "streak": streak, "prior_streak": base, "verdict": verdict, "reason": reason,
+            "snapshot": snapshot}, None
 
 
 def snapshot_envelope(probe: dict, miss, streak: int, run_id: str, started_at: str, produced_at: str,
@@ -1251,7 +1257,7 @@ def judge_snapshot(probe: dict, miss, run_id: str, started_at: str) -> dict:
     if unreadable:
         notes.append("streak state %s, restarted at 0" % why)
         log("CHATGPT_SNAPSHOT streak state %s — the streak restarts at 0" % why)
-    new, err = snapshot_streak(state, str(probe.get("d0") or "")[:10], v.verdict, v.reason)
+    new, err = snapshot_streak(state, str(probe.get("d0") or "")[:10], v.verdict, v.reason, rec["snapshot"])
     if err is not None:
         rec.update({"verdict": "INDETERMINATE", "reason": "state_ahead", "detail": err[:100]})
         log("CHATGPT_SNAPSHOT %s — the streak is left untouched" % err)
@@ -2202,6 +2208,13 @@ def _selftest_principal(check, g: dict, tmpd: str, env_doc: dict, fixture: str) 
     check("streak: PASS resets it, and so does below_floor — a measured match at or above the floor on a thin day",
           lambda: streak(s2_(), "2026-12-12", "PASS", "within_tolerance")["streak"] == 0
           and streak(s2_(), "2026-12-12", "INDETERMINATE", "below_floor")["streak"] == 0)
+    check("streak: a NEW snapshot restarts it — FAIL after a refresh is 1, not 2; the same snapshot keeps counting",
+          lambda: snapshot_streak(streak(None, "2026-12-10", "FAIL", "rate_above_tolerance"), "2026-12-11", "FAIL",
+                                  "rate_above_tolerance", "refreshed")[0]["streak"] == 1
+          and snapshot_streak(streak(None, "2026-12-10", "FAIL", "rate_above_tolerance"), "2026-12-11", "FAIL",
+                              "rate_above_tolerance", "unknown")[0]["streak"] == 2
+          and snapshot_streak(streak(None, "2026-12-10", "FAIL", "rate_above_tolerance"), "2026-12-11", "FAIL",
+                              "rate_above_tolerance", "refreshed")[0]["snapshot"] == "refreshed")
     check("streak: a state that has judged a LATER day is an error that changes nothing",
           lambda: snapshot_streak(s2_(), "2026-12-10", "FAIL", "rate_above_tolerance")[0] is None
           and "after this run's day" in (snapshot_streak(s2_(), "2026-12-10", "FAIL", "rate_above_tolerance")[1] or ""))
@@ -2284,6 +2297,17 @@ def _selftest_principal(check, g: dict, tmpd: str, env_doc: dict, fixture: str) 
     check("snapshot recovery: 40 of 40 matched → PASS, streak 0, the alert cleared, nothing paged",
           rc3 == 0 and LAST_RECORD[:1] == ["PASS"] and out3.count("CHATGPT_SNAPSHOT_VERDICT=PASS") == 1
           and r3.get("snapshot_stale", {}).get("streak") == 0 and SNAPSHOT_ALERT_ID in LAST_CLEAR and SNAPSHOT_ALERT_ID not in LAST_FIRE)
+
+    fresh()
+    run_day("2026-12-11", "5|40")
+    refreshed = {"prefixes": 401, "creationTime": "2026-12-12T08:00:00.000000"}
+    rcr, _outr, rr = run_day("2026-12-12", "5|40", snapshot=refreshed)  # the day the refresh landed
+    straddle_quiet = (rcr == 0 and SNAPSHOT_ALERT_ID not in LAST_FIRE and rr.get("snapshot_stale", {}).get("streak") == 1
+                      and rr.get("snapshot_stale", {}).get("snapshot") == refreshed["creationTime"])
+    run_day("2026-12-13", "5|40", snapshot=refreshed)
+    check("snapshot: a refresh is the change point — the day it lands restarts the streak at 1 (no page); a 2nd day "
+          "below the floor on the NEW snapshot pages",
+          straddle_quiet and SNAPSHOT_ALERT_ID in LAST_FIRE and last_snap().get("streak") == 2)
 
     fresh()
     run_day("2026-12-11", "3|10")                                    # a thin day still FAILs: 7 of 10 inside
