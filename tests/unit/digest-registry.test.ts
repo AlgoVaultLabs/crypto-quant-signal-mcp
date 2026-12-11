@@ -140,7 +140,7 @@ describe('an unregistered label FAILS tsc in every TypeScript producer', () => {
     const compile = (label: string) => {
       const f = path.join(dir, 'producer.ts');
       writeFileSync(f, `import type { DigestOptions } from ${JSON.stringify(telegram)};\nexport const o: DigestOptions = { label: ${JSON.stringify(label)} };\n`);
-      return spawnSync(tsc, ['--noEmit', '--strict', '--skipLibCheck', '--target', 'ES2022', '--module', 'Node16', '--moduleResolution', 'Node16', f], { encoding: 'utf8' });
+      return spawnSync(tsc, ['--noEmit', '--strict', '--skipLibCheck', '--target', 'ES2022', '--module', 'Node16', '--moduleResolution', 'Node16', '--resolveJsonModule', '--esModuleInterop', f], { encoding: 'utf8' });
     };
     expect(compile('monitor-daily-digest').status).toBe(0);
     const bad = compile('not-a-digest');
