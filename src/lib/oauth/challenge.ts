@@ -132,7 +132,7 @@ export async function applyChallenge(
   res: Response,
   license: LicenseInfo,
   x402Downgrade: X402Downgrade | undefined,
-  ctx: { ipHash: string; sessionId: string | undefined },
+  ctx: { ipHash: string; sessionId: string | undefined; principal?: import('../caller-principal.js').CallerPrincipal },
 ): Promise<boolean> {
   const body = (req.body && typeof req.body === 'object') ? req.body as { method?: unknown; params?: { name?: unknown } } : undefined;
   const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
@@ -150,8 +150,10 @@ export async function applyChallenge(
     signin: req.query?.signin === '1',
     anthropicEgress: isAnthropicEgressIp(clientIp(req)),
     clientFamily,
+    // GROWTH-METER-PRINCIPAL-W1 (review 1, finding 2): the peek carries the ONE principal the /mcp
+    // layer derived, so its step-up event names the same principal kind as every other emit.
     peekQuota: () => requestContext.run(
-      { license, sessionId: ctx.sessionId, ipHash: ctx.ipHash, userAgent },
+      { license, sessionId: ctx.sessionId, ipHash: ctx.ipHash, principal: ctx.principal, userAgent },
       () => checkQuota(license),
     ),
   });

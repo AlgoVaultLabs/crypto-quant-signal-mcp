@@ -469,7 +469,7 @@ describe('SEAM_ORDER — the route calls the seam right below the credential gat
   const routeStart = src.indexOf("app.all('/mcp', express.json()");
   if (routeStart < 0) throw new Error('the /mcp route registration moved — re-anchor this test');
   const route = src.slice(routeStart);
-  const SEAM = 'if (await applyChallenge(req, res, license, x402Downgrade, { ipHash, sessionId })) return;';
+  const SEAM = 'if (await applyChallenge(req, res, license, x402Downgrade, { ipHash, sessionId, principal })) return;';
 
   it('the seam is in the route, once', () => {
     expect(route.split(SEAM).length - 1).toBe(1);

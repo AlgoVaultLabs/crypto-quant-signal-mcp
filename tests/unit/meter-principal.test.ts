@@ -24,8 +24,14 @@ vi.mock('../../src/lib/performance-db.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/lib/performance-db.js')>();
   return { ...actual, recordFunnelEvent: (e: (typeof funnel)[number]) => { funnel.push(e); } };
 });
+// The OAuth store's breaker is the one ambient answer the wall needs (no OAuth schema here).
+vi.mock('../../src/lib/oauth/store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/lib/oauth/store.js')>()),
+  oauthHealthy: () => true,
+}));
 
-import { checkQuota, checkQuotaByKey, trackCall, requestContext, _resetCallTrackersForTest } from '../../src/lib/license.js';
+import { checkQuota, checkQuotaByKey, trackCall, trackCallByKey, requestContext, _resetCallTrackersForTest } from '../../src/lib/license.js';
+import { applyChallenge, _resetChallengeForTest } from '../../src/lib/oauth/challenge.js';
 import { resolveCallerPrincipal, type CallerPrincipal } from '../../src/lib/caller-principal.js';
 import { hashIp, hashPlatformId, initAnalytics, logRequest } from '../../src/lib/analytics.js';
 import { closeDb, dbQuery } from '../../src/lib/performance-db.js';
@@ -194,6 +200,48 @@ describe('OBSERVE_PARITY — observe records the principal and still meters on t
       { client_family: 'openai', bucket: `free:${hashPlatformId('oai-subject-v1', SUBJECT)}`, used: N, n: N, principal_kind: 'platform' },
       { client_family: 'openai', bucket: `free:${hashIp(NONE_IP)}`, used: N, n: N, principal_kind: null },
     ]);
+  });
+});
+
+// Review 1, finding 2: under MCP_OAUTH=wall the challenge's quota peek is the FIRST checkQuota at N for
+// an anonymous claude caller from Anthropic egress, and it runs in its own request context. Its
+// stepup event must carry the principal the /mcp layer derived (kind ip there), like every other
+// emit — null only when none was derived.
+describe('the OAuth wall peek stamps the /mcp principal (review 1, finding 2)', () => {
+  const EGRESS_IP = '160.79.104.0'; // Anthropic egress, in the a.b.c.0 form the edge delivers
+  const CLAUDE_UA = 'Claude-User/1.0 (+https://www.anthropic.com)';
+
+  async function wallPeekAtN(): Promise<{ answered: boolean; status: number | undefined; principal: CallerPrincipal | undefined }> {
+    vi.stubEnv('MCP_OAUTH', 'wall');
+    vi.stubEnv('STEPUP_MODE', 'live');
+    _resetChallengeForTest();
+    const body = msg();
+    const principal = await resolveCallerPrincipal({ license: anonymous, ip: EGRESS_IP, userAgent: CLAUDE_UA, message: body });
+    const ipHash = hashIp(EGRESS_IP);
+    trackCallByKey(`free:${ipHash}`, 'free', N);
+    const req = { method: 'POST', body, headers: { 'user-agent': CLAUDE_UA }, query: {}, ip: EGRESS_IP, originalUrl: '/mcp' };
+    let status: number | undefined;
+    const res = { setHeader: () => undefined, status: (s: number) => { status = s; return { json: () => undefined }; } };
+    const answered = await applyChallenge(req as never, res as never, anonymous, undefined, { ipHash, sessionId: 'gmp-w1-session', principal });
+    return { answered, status, principal };
+  }
+
+  it('wall mode, an anonymous claude caller from 160.79.104.0 at N: the stepup event says principal_kind ip', async () => {
+    const { answered, status, principal } = await wallPeekAtN();
+    expect(principal?.kind).toBe('ip');
+    expect([answered, status]).toEqual([true, 401]);
+    const ev = funnel.filter((e) => e.eventType.startsWith('stepup_') && e.eventType !== 'stepup_challenge');
+    expect(ev.map((e) => [e.eventType, e.meta])).toEqual([
+      ['stepup_gated', { client_family: 'claude', bucket: `free:${hashIp(EGRESS_IP)}`, used: N, n: N, principal_kind: 'ip' }],
+    ]);
+  });
+
+  it('METER_PRINCIPAL=ip derives nothing, so the same peek records null: null means not derived', async () => {
+    vi.stubEnv('METER_PRINCIPAL', 'ip');
+    const { answered, principal } = await wallPeekAtN();
+    expect([answered, principal]).toEqual([true, undefined]);
+    const ev = funnel.filter((e) => e.eventType === 'stepup_gated');
+    expect(ev.map((e) => e.meta?.principal_kind)).toEqual([null]);
   });
 });
 
@@ -377,6 +425,11 @@ describe('Q1 — index.ts derives the principal ONCE and every consumer reads th
     expect(src).toMatch(/const principal = await resolveCallerPrincipal\(\{ license, authorization: req\.headers\.authorization, ip: clientIp\(req\), userAgent: req\.headers\['user-agent'\], message: rc\.message \}\);/);
     expect(src).toMatch(/requestContext\.run\(\{ license, sessionId, ipHash, principal, /);
     expect(src.match(/from '\.\/lib\/caller-principal\.js'/g)).toHaveLength(1);
+  });
+
+  it('the OAuth challenge seam receives that same principal (review 1, finding 2)', () => {
+    const src = code('src/index.ts');
+    expect(src.split('if (await applyChallenge(req, res, license, x402Downgrade, { ipHash, sessionId, principal })) return;').length - 1).toBe(1);
   });
 
   it('the boot line prints beside [stepup] in the long-lived listen callback (R1.5)', () => {

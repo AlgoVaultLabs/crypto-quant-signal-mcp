@@ -4006,7 +4006,8 @@ async function startHttp() {
     // and for the same reason: above every emit and every charge, so a challenged call consumes
     // NOTHING. `ipHash` / `sessionId` are hoisted above it (pure derivations, no writes) because the
     // wall's quota peek must key the caller's real free bucket. Off (`MCP_OAUTH` unset) never answers.
-    if (await applyChallenge(req, res, license, x402Downgrade, { ipHash, sessionId })) return;
+    // `principal` rides along (GROWTH-METER-PRINCIPAL-W1, review 1): the peek's step-up event names it.
+    if (await applyChallenge(req, res, license, x402Downgrade, { ipHash, sessionId, principal })) return;
 
     // OPS-ANALYTICS-GENUINE-VS-AUTOMATED-SPLIT-W1: classify THIS request ONCE
     // (single-derivation — the ONE authoritative automated-vs-human verdict). Pure fn
