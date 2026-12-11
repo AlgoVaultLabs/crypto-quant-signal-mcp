@@ -1715,6 +1715,40 @@ const CREATE_AOE_CONDITION_REGISTRY_SQL = `
   );
 `;
 
+// AOE-CONDITION-NIGHTLY-W1: the incremental scorer's store, mirrored from migrations/062_aoe_condition_nightly.sql (the
+// same two tables, the same columns in the same order — pinned by tests/unit/condition-registry-nightly.test.ts).
+// PRE-APPLIED to prod PG over SSH before the code lands, with its insert-only triggers, owner and aoe_readonly grant, so
+// this is a no-op there; the real create for fresh deploys and SQLite fixtures (BYTEA and BIGINT read by affinity).
+// Producer and only reader: src/scripts/expectancy/registry/registry-nightly.ts; no served path touches them.
+const CREATE_AOE_CONDITION_NIGHTLY_SQL = `
+  CREATE TABLE IF NOT EXISTS aoe_condition_facts (
+    venue       TEXT    NOT NULL,
+    timeframe   TEXT    NOT NULL,
+    traded_side TEXT    NOT NULL,
+    hold_min    INTEGER NOT NULL,
+    call_id     BIGINT  NOT NULL,
+    run_id      TEXT    NOT NULL,
+    facts       BYTEA   NOT NULL,
+    PRIMARY KEY (venue, timeframe, traded_side, hold_min, call_id)
+  );
+  CREATE TABLE IF NOT EXISTS aoe_condition_records (
+    venue       TEXT    NOT NULL,
+    timeframe   TEXT    NOT NULL,
+    traded_side TEXT    NOT NULL,
+    bracket     TEXT    NOT NULL,
+    coin        TEXT    NOT NULL,
+    day_ms      BIGINT  NOT NULL,
+    part        INTEGER NOT NULL,
+    run_id      TEXT    NOT NULL,
+    call_ids    BYTEA   NOT NULL,
+    calls       BYTEA   NOT NULL,
+    draws_from  INTEGER NOT NULL,
+    draws_to    INTEGER NOT NULL,
+    draws       BYTEA   NOT NULL,
+    PRIMARY KEY (venue, timeframe, traded_side, bracket, coin, day_ms, part)
+  );
+`;
+
 function getBackend(): DbBackend {
   if (backend) return backend;
 
@@ -1788,6 +1822,8 @@ function getBackend(): DbBackend {
   backend.exec(CREATE_SUBSCRIBER_NOTIFICATIONS_OUTCOME_INDEX_SQL);
   // AOE-CONDITION-REGISTRY-W1: migrations/060's mirror (pre-applied on prod PG; IF NOT EXISTS = no-op there).
   backend.exec(CREATE_AOE_CONDITION_REGISTRY_SQL);
+  // AOE-CONDITION-NIGHTLY-W1: migrations/062's mirror (pre-applied on prod PG; IF NOT EXISTS = no-op there).
+  backend.exec(CREATE_AOE_CONDITION_NIGHTLY_SQL);
   runMigrations(backend, isPg);
   // CONTACT-ANTISPAM-AND-REPLY-TO-W1 CH1 — the two quarantine-lane indexes. Placed AFTER
   // runMigrations, and that ordering is load-bearing rather than tidiness: both index a column

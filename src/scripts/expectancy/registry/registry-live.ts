@@ -45,7 +45,7 @@ import { erasOf, scoreOf } from './registry-score.js';
 /** σ_1h needs the 1 h window behind an entry (regime-diag HISTORY_MIN): the archive starts that many days, plus one, early. */
 export const LOOKBACK_MS = (Math.ceil(HISTORY_MIN / 1440) + 1) * DAY_MS;
 /** The longest hold of the menu (BRACKET_MENU is SHAPES × HOLDS_H): how far past its last call a coin's archive is read. */
-const MAX_HOLD_MS = Math.max(...HOLDS_H) * 3_600_000;
+export const MAX_HOLD_MS = Math.max(...HOLDS_H) * 3_600_000;
 /**
  * How long a call may wait for the archive its day and hold need before it is dropped by name (`unpublished`) instead
  * of staying pending. Longer than the venues' publication lag, monthly funding included: data.binance.vision publishes
@@ -56,7 +56,7 @@ const MAX_HOLD_MS = Math.max(...HOLDS_H) * 3_600_000;
  * path that ends on 1 January). Two months clears that older schedule with two weeks to spare. Bybit is read live,
  * with no lag.
  */
-const UNPUBLISHED_AFTER_MS = 62 * DAY_MS;
+export const UNPUBLISHED_AFTER_MS = 62 * DAY_MS;
 /** CORRECTION 3, printed in every live score row: how the live random arm differs from T4 §4.3's. */
 const LIVE_RANDOM_BASIS = (tf: string): string =>
   ` · random arm: every ${tf} decision minute of the call's UTC day (live; T4 §4.3 also leaves out the skeleton's refused minutes, which the live read cannot rebuild: the archive carries no open interest)`;
@@ -138,7 +138,7 @@ export function liveIncumbents(tfs: readonly string[], brackets: readonly string
 }
 
 /** Parents before their children, then by id: the order the registry rows are inserted in. */
-function parentsFirst(conds: readonly Condition[]): Condition[] {
+export function parentsFirst(conds: readonly Condition[]): Condition[] {
   const byId = new Map(conds.map((c) => [c.id, c] as const)), depth = new Map<string, number>();
   const d = (c: Condition, seen: Set<string>): number => {
     if (depth.has(c.id)) return depth.get(c.id)!;
@@ -150,6 +150,76 @@ function parentsFirst(conds: readonly Condition[]): Condition[] {
     return v;
   };
   return [...conds].sort((a, b) => d(a, new Set()) - d(b, new Set()) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// ── the steps one derivation shares (AOE-CONDITION-NIGHTLY-W1: liveRun and the incremental scorer, registry-nightly.ts,
+//    call these and nothing else; the oracle's bytes are the incremental scorer's bytes by construction) ────────────────
+/** Step 7 for one window: power from its calls and days only (entries `[UTC day, stopPct, coin]`, in pass-1 order). */
+export function windowPowerOf(cond: Condition, entries: Iterable<readonly [number, number, string]>, R: Registered, rho: Rho): { status: 'UNDERPOWERED' | 'POWERED' | 'INDETERMINATE'; reason: string; multiple: number | null } {
+  const side = tradedSide(cond), venue = cond.scope.venue, slip = R.slippagePct[venue], rhoKey = `${side}|${cond.bracket.id}`;
+  if (typeof slip !== 'number') return { status: 'INDETERMINATE', reason: `no registered slippage for ${venue}`, multiple: null };
+  const r = rho[rhoKey]?.upper;
+  if (typeof r !== 'number' || !Number.isFinite(r)) return { status: 'INDETERMINATE', reason: `ρ̂ holds no ${rhoKey}`, multiple: null };
+  const p = powerOf(cellSkeletonOf(cond.scope.tf, side, cond.bracket.id, entries, slip, venue), { m: R.m, rho: r, B: R.B, seed: R.seed, slippagePct: slip, minDays: R.minDays, deltaR: R.deltaR });
+  const multiple = fin(p.multiple);
+  if (!(p.multiple <= 1)) return { status: 'UNDERPOWERED', reason: `power multiple ${Number.isFinite(p.multiple) ? p.multiple.toFixed(3) : String(p.multiple)} > 1${p.reason ? ` (${p.reason})` : ''}`, multiple };
+  if (p.days < R.minDays) return { status: 'UNDERPOWERED', reason: `under the day floor: ${p.days} UTC day(s) < ${R.minDays} (REGISTERED.minDays)`, multiple };
+  return { status: 'POWERED', reason: '', multiple };
+}
+
+/** A score row's fields before any score: the window's era, power multiple, pending count and drops (sorted by name). */
+export function scoreBaseOf(
+  cond: Condition, status: LiveStatus, reason: string,
+  win: { era: string | null; multiple: number | null; pending: number; drops: Partial<Record<string, number>> } | null,
+  sealed: Seal | null, at: { runId: string; nowMs: number; R: Registered },
+): ScoreRow {
+  return {
+    conditionId: cond.id, runId: at.runId, scoredAtMs: at.nowMs, status, verdict: null, reason, era: win?.era ?? null,
+    n: null, nEff: null, days: null, e: null, lbE: null, ubE: null, eRandom: null, deltaE: null, lbDeltaE: null, ubDeltaE: null,
+    maxLosingStreak: null, maxDrawdownR: null, powerMultiple: win?.multiple ?? null, pending: win?.pending ?? 0, sealed,
+    drops: JSON.stringify(Object.fromEntries(Object.entries(win?.drops ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)))),
+    costBasis: `${costBasisOf(at.R.slippagePct[cond.scope.venue] ?? NaN)}${LIVE_RANDOM_BASIS(cond.scope.tf)}`,
+  };
+}
+
+/** A sealed condition's reason. */
+export const sealedReasonOf = (seal: Seal): string =>
+  `sealed (${seal}) until ${seal === 'date' ? new Date(LIVE_SEAL_UNTIL_MS).toISOString() : new Date(REGIME_SEAL_UNTIL_MS).toISOString()}`;
+
+export interface WindowTrades { cell: ReturnType<typeof tradesOfRecs>; random: ReturnType<typeof tradesOfRecs>; rows: TradeRow[] }
+/** A powered window's records (XREC numbers each, in pass-2 insertion order, with their keys) as the store's trade rows:
+ *  sorted once (registry-trades.ts `sortRecs`), each arm's trades, the call's arm first. */
+export function windowTradesOf(recs: ArrayLike<number>, keys: readonly string[], cond: Condition, coins: readonly string[], slip: number, era: string, runId: string, withRows = true): WindowTrades {
+  const sorted = sortRecs(Float64Array.from(recs), keys);
+  const cell = tradesOfRecs(sorted.recs, 0, cond, coins, slip), random = tradesOfRecs(sorted.recs, 1, cond, coins, slip);
+  const rows: TradeRow[] = [];
+  if (withRows) for (const [arm, t] of [[0, cell], [1, random]] as const) {
+    t.trades.forEach((tr, j) => {
+      const i = t.at[j];
+      rows.push({
+        conditionId: cond.id, arm, callKey: sorted.keys[i], era, runId, coin: tr.coin, entryMs: tr.entryMs, exitMs: t.exits[j],
+        kind: tr.kind, stopPct: tr.stopPct, markPct: tr.markPct, fundingPct: sorted.recs[i * XREC + 4], netR: fin(netE([tr]).e),
+      });
+    });
+  }
+  return { cell, random, rows };
+}
+
+/** The newest powered window's score row: `base` (scoreBaseOf) with the window's score (registry-score.ts `scoreOf`). */
+export function windowScoreOf(base: ScoreRow, cond: Condition, t: Pick<WindowTrades, 'cell' | 'random'>, R: Registered): ScoreRow {
+  const sc = scoreOf(t.cell.trades, t.cell.exits, t.random.trades, cond.scope.tf, { minNEff: R.minNEff, minDays: R.minDays, B: R.B, seed: bootSeedOf(R.seed) });
+  return {
+    ...base, status: sc.status, reason: sc.reason, verdict: sc.verdict,
+    n: sc.n, nEff: fin(sc.nEff), days: sc.days, e: fin(sc.e), lbE: fin(sc.lbE), ubE: fin(sc.ubE), eRandom: fin(sc.eRandom), deltaE: fin(sc.deltaE),
+    lbDeltaE: fin(sc.lbDeltaE), ubDeltaE: fin(sc.ubDeltaE), maxLosingStreak: sc.maxLosingStreak, maxDrawdownR: fin(sc.maxDrawdownR),
+  };
+}
+
+/** Whether a run writes: never when every row is SEALED, nor when every open condition failed (the SEALED rows alone
+ *  would record a run that read nothing). */
+export function writesOf(items: ReadonlyArray<{ score: ScoreRow }>, errored: number): boolean {
+  const sealedAll = items.length > 0 && items.every((it) => it.score.status === 'SEALED') && errored === 0;
+  return !sealedAll && (errored === 0 || items.some((it) => it.score.status !== 'SEALED'));
 }
 
 export async function liveRun(d: LiveDeps): Promise<LiveResult> {
@@ -251,19 +321,7 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
   }
 
   // 7. power, per window — calls and days only
-  for (const w of open) {
-    const side = tradedSide(w.cond), venue = w.cond.scope.venue, slip = d.R.slippagePct[venue], rhoKey = `${side}|${w.cond.bracket.id}`;
-    for (const win of w.windows) {
-      if (typeof slip !== 'number') { win.status = 'INDETERMINATE'; win.reason = `no registered slippage for ${venue}`; continue; }
-      const rho = d.rho![rhoKey]?.upper;
-      if (typeof rho !== 'number' || !Number.isFinite(rho)) { win.status = 'INDETERMINATE'; win.reason = `ρ̂ holds no ${rhoKey}`; continue; }
-      const p = powerOf(cellSkeletonOf(w.cond.scope.tf, side, w.cond.bracket.id, win.entries, slip, venue), { m: d.R.m, rho, B: d.R.B, seed: d.R.seed, slippagePct: slip, minDays: d.R.minDays, deltaR: d.R.deltaR });
-      win.multiple = fin(p.multiple);
-      if (!(p.multiple <= 1)) { win.status = 'UNDERPOWERED'; win.reason = `power multiple ${Number.isFinite(p.multiple) ? p.multiple.toFixed(3) : String(p.multiple)} > 1${p.reason ? ` (${p.reason})` : ''}`; continue; }
-      if (p.days < d.R.minDays) { win.status = 'UNDERPOWERED'; win.reason = `under the day floor: ${p.days} UTC day(s) < ${d.R.minDays} (REGISTERED.minDays)`; continue; }
-      win.status = 'POWERED';
-    }
-  }
+  for (const w of open) for (const win of w.windows) Object.assign(win, windowPowerOf(w.cond, win.entries, d.R, d.rho!));
 
   // 8. pass 2: powered windows only
   const powered = (k: string) => open.flatMap((w) => w.windows.filter((win) => win.status === 'POWERED' && win.matured.has(k)).map((win) => ({ w, win })));
@@ -295,20 +353,11 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
   }
 
   // 9. score rows and trade rows, in condition order
-  const base = (cond: Condition, status: LiveStatus, reason: string, win: Win | null, sealed: Seal | null): ScoreRow => ({
-    conditionId: cond.id, runId, scoredAtMs: d.nowMs, status, verdict: null, reason, era: win?.era ?? null,
-    n: null, nEff: null, days: null, e: null, lbE: null, ubE: null, eRandom: null, deltaE: null, lbDeltaE: null, ubDeltaE: null,
-    maxLosingStreak: null, maxDrawdownR: null, powerMultiple: win?.multiple ?? null, pending: win?.pending ?? 0, sealed,
-    drops: JSON.stringify(Object.fromEntries(Object.entries(win?.drops ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)))),
-    costBasis: `${costBasisOf(d.R.slippagePct[cond.scope.venue] ?? NaN)}${LIVE_RANDOM_BASIS(cond.scope.tf)}`,
-  });
+  const base = (cond: Condition, status: LiveStatus, reason: string, win: Win | null, sealed: Seal | null): ScoreRow =>
+    scoreBaseOf(cond, status, reason, win, sealed, { runId, nowMs: d.nowMs, R: d.R });
   for (const w of work) {
     const cond = w.cond;
-    if (w.seal !== null) {
-      const until = w.seal === 'date' ? new Date(LIVE_SEAL_UNTIL_MS).toISOString() : new Date(REGIME_SEAL_UNTIL_MS).toISOString();
-      plan.items.push({ score: base(cond, 'SEALED', `sealed (${w.seal}) until ${until}`, null, w.seal), trades: [] });
-      continue;
-    }
+    if (w.seal !== null) { plan.items.push({ score: base(cond, 'SEALED', sealedReasonOf(w.seal), null, w.seal), trades: [] }); continue; }
     if (w.error !== null) { counts.errored++; counts.errors.push(w.error); continue; }
     const slip = d.R.slippagePct[cond.scope.venue] as number;
     const coins = coinsOf.get(cond.scope.venue) ?? [];
@@ -319,33 +368,16 @@ export async function liveRun(d: LiveDeps): Promise<LiveResult> {
         if (win.newest) score = base(cond, win.status === 'INDETERMINATE' ? 'INDETERMINATE' : 'UNDERPOWERED', win.reason, win, null);
         continue;
       }
-      const sorted = sortRecs(Float64Array.from(win.recs), win.keys);
-      const cell = tradesOfRecs(sorted.recs, 0, cond, coins, slip), random = tradesOfRecs(sorted.recs, 1, cond, coins, slip);
-      for (const [arm, t] of [[0, cell], [1, random]] as const) {
-        t.trades.forEach((tr, j) => {
-          const i = t.at[j];
-          trades.push({
-            conditionId: cond.id, arm, callKey: sorted.keys[i], era: win.era as string, runId, coin: tr.coin, entryMs: tr.entryMs, exitMs: t.exits[j],
-            kind: tr.kind, stopPct: tr.stopPct, markPct: tr.markPct, fundingPct: sorted.recs[i * XREC + 4], netR: fin(netE([tr]).e),
-          });
-        });
-      }
+      const t = windowTradesOf(win.recs, win.keys, cond, coins, slip, win.era as string, runId);
+      for (const x of t.rows) trades.push(x);
       if (!win.newest) continue;
-      const sc = scoreOf(cell.trades, cell.exits, random.trades, cond.scope.tf, { minNEff: d.R.minNEff, minDays: d.R.minDays, B: d.R.B, seed: bootSeedOf(d.R.seed) });
-      score = {
-        ...base(cond, sc.status, sc.reason, win, null), verdict: sc.verdict,
-        n: sc.n, nEff: fin(sc.nEff), days: sc.days, e: fin(sc.e), lbE: fin(sc.lbE), ubE: fin(sc.ubE), eRandom: fin(sc.eRandom), deltaE: fin(sc.deltaE),
-        lbDeltaE: fin(sc.lbDeltaE), ubDeltaE: fin(sc.ubDeltaE), maxLosingStreak: sc.maxLosingStreak, maxDrawdownR: fin(sc.maxDrawdownR),
-      };
+      score = windowScoreOf(base(cond, 'READ', '', win, null), cond, t, d.R);
     }
     plan.items.push({ score: score!, trades });
   }
   for (const it of plan.items) { counts[it.score.status]++; counts.pending += it.score.pending; counts.tradeRows += it.trades.length; }
   counts.scoreRows = plan.items.length;
-  const sealedAll = counts.scoreRows > 0 && counts.SEALED === counts.scoreRows && counts.errored === 0;
-  // Nothing is written when every open condition failed: the SEALED rows alone would record a run that read nothing.
-  const scoredOpen = plan.items.some((it) => it.score.status !== 'SEALED');
-  if (!sealedAll && (counts.errored === 0 || scoredOpen)) {
+  if (writesOf(plan.items, counts.errored)) {
     plan.conditions = parentsFirst(d.conditions);
     if (d.write !== null) {
       try { counts.written = await d.write(plan); } catch (e) { return refuse(`the write failed: ${e instanceof Error ? e.message : String(e)}`); }

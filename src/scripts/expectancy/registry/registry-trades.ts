@@ -38,6 +38,24 @@ export function dropOf(src: PathSource, br: Bracket, m: number, side: TradeSide)
   return eligibility(src.c.px, src.c.cd.funding, m, side, b, src.endMs);
 }
 
+/** One eligible entry's record (XREC numbers: arm, kind, stopPct, markPct (NaN = none), fundingPct, entry ms, coinIdx,
+ *  exit ms) — the one simulation every arm, the oracle and the incremental scorer share (AOE-CONDITION-NIGHTLY-W1). */
+export function recOf(src: PathSource, br: Bracket, side: TradeSide, tf: string, arm: number, mm: number): number[] {
+  const c = src.c, t0 = c.cd.grid.span.t0Ms;
+  const b = barriersAt(c, br, mm)!;
+  const r = simulateEntry(c.px, c.cd.funding, mm, side, b, src.endMs);
+  if (typeof r === 'string') throw new Error(`registry: an eligible entry dropped (${r}) at ${c.cd.coin} ${tf} ${mm}`);
+  const t = t0 + mm * MIN_MS;
+  const exitMs = r.kind === 'timeout' ? t + b.holdMin * MIN_MS : t0 + (r.exitIdx + 1) * MIN_MS;
+  return [arm, KINDS.indexOf(r.kind), r.stopPct, r.markPct ?? NaN, r.fundingPct, t, src.coinIdx, exitMs];
+}
+
+/** The random arm's draws of these strata (bench-random.ts `drawRandom`, its stream seeded by tf and bracket): prefix
+ *  stable, so a stratum's first k·m draws are the same whatever larger count is asked. */
+export function drawsOf(src: PathSource, br: Bracket, side: TradeSide, tf: string, strata: ReadonlyArray<{ key: string; nCell: number; pool: Int32Array }>, o: { m: number; seed: string }): Map<string, Int32Array> {
+  return drawRandom(strata, o.m, `${o.seed}|${tf}|${br.id}`, (x) => dropOf(src, br, x, side) === null);
+}
+
 /**
  * A coin's records for one condition: every admitted, eligible call (arm 0, keyed by the call's key), then its random
  * arm (arm 1, keyed `<randomKeyPrefix><stratum>#<j>`), stratum by stratum in the order the calls first met them.
@@ -47,12 +65,7 @@ export function conditionRecsOfCoin(cond: Condition, calls: readonly RegistryCal
   const recs: number[] = [], keys: string[] = [], drops: Partial<Record<Drop, number>> = {};
   let admitted = 0;
   const put = (arm: number, mm: number, key: string): void => {
-    const b = barriersAt(c, br, mm)!;
-    const r = simulateEntry(c.px, c.cd.funding, mm, side, b, src.endMs);
-    if (typeof r === 'string') throw new Error(`registry: an eligible entry dropped (${r}) at ${c.cd.coin} ${tf} ${mm}`);
-    const t = t0 + mm * MIN_MS;
-    const exitMs = r.kind === 'timeout' ? t + b.holdMin * MIN_MS : t0 + (r.exitIdx + 1) * MIN_MS;
-    recs.push(arm, KINDS.indexOf(r.kind), r.stopPct, r.markPct ?? NaN, r.fundingPct, t, src.coinIdx, exitMs);
+    for (const x of recOf(src, br, side, tf, arm, mm)) recs.push(x);
     keys.push(key);
   };
   const byDay = new Map<string, { n: number; any: number }>();
@@ -68,7 +81,7 @@ export function conditionRecsOfCoin(cond: Condition, calls: readonly RegistryCal
     byDay.set(key, g);
   }
   const strata = [...byDay.entries()].map(([key, g]) => ({ key, nCell: g.n, pool: src.pool(tf, g.any) }));
-  const draws = drawRandom(strata, o.m, `${o.seed}|${tf}|${br.id}`, (x) => dropOf(src, br, x, side) === null);
+  const draws = drawsOf(src, br, side, tf, strata, o);
   for (const s of strata) draws.get(s.key)!.forEach((x, j) => put(1, x, `${o.randomKeyPrefix ?? ''}${s.key}#${j}`));
   return { recs, keys, drops, admitted };
 }

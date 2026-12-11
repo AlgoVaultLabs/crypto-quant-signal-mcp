@@ -68,11 +68,18 @@ export interface EraRow { id: number; createdAt: number; ruleConfigId: string | 
 export function erasOf(rows: readonly EraRow[]): Map<number, string> {
   const sorted = [...rows].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
   const out = new Map<number, string>();
-  let ordinal = 0, current: string | null = null;
-  for (const r of sorted) {
-    if (r.ruleConfigId === null) { out.set(r.id, `pre-registry:v${r.verdictRuleVersion ?? 'null'}`); continue; }
-    if (r.ruleConfigId !== current) { ordinal++; current = r.ruleConfigId; }
-    out.set(r.id, `e${ordinal}:${current}`);
-  }
+  const step = eraStepper();
+  for (const r of sorted) out.set(r.id, step(r));
   return out;
+}
+
+/** erasOf's rule one row at a time, the rows fed in served order (created_at, id): the incremental scorer streams them
+ *  (AOE-CONDITION-NIGHTLY-W1). verdict_rule_version is a row stamp, never an era of its own under a rule_config_id. */
+export function eraStepper(): (r: EraRow) => string {
+  let ordinal = 0, current: string | null = null;
+  return (r) => {
+    if (r.ruleConfigId === null) return `pre-registry:v${r.verdictRuleVersion ?? 'null'}`;
+    if (r.ruleConfigId !== current) { ordinal++; current = r.ruleConfigId; }
+    return `e${ordinal}:${current}`;
+  };
 }

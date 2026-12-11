@@ -12,14 +12,37 @@ export interface Db { query<T = Record<string, unknown>>(sql: string, params: re
 /** The live read's columns of `signals`, in served order; $1 = the first created_at (epoch seconds) read. */
 export const LIVE_ROWS_SQL = 'SELECT id, created_at, coin, signal, confidence, timeframe, exchange, regime, rule_config_id, verdict_rule_version FROM signals WHERE created_at >= $1 ORDER BY created_at, id';
 
+const liveRowOf = (r: Record<string, unknown>): LiveRow => ({
+  id: Number(r.id), createdAt: Number(r.created_at), coin: String(r.coin), signal: String(r.signal), confidence: Number(r.confidence),
+  timeframe: String(r.timeframe), exchange: String(r.exchange), regime: r.regime === null || r.regime === undefined ? null : String(r.regime),
+  ruleConfigId: r.rule_config_id === null || r.rule_config_id === undefined ? null : String(r.rule_config_id),
+  verdictRuleVersion: r.verdict_rule_version === null || r.verdict_rule_version === undefined ? null : Number(r.verdict_rule_version),
+});
+
 export async function readLiveRows(db: Db, fromS: number): Promise<LiveRow[]> {
   const rows = await db.query<Record<string, unknown>>(LIVE_ROWS_SQL, [fromS]);
-  return rows.map((r) => ({
-    id: Number(r.id), createdAt: Number(r.created_at), coin: String(r.coin), signal: String(r.signal), confidence: Number(r.confidence),
-    timeframe: String(r.timeframe), exchange: String(r.exchange), regime: r.regime === null || r.regime === undefined ? null : String(r.regime),
-    ruleConfigId: r.rule_config_id === null || r.rule_config_id === undefined ? null : String(r.rule_config_id),
-    verdictRuleVersion: r.verdict_rule_version === null || r.verdict_rule_version === undefined ? null : Number(r.verdict_rule_version),
-  }));
+  return rows.map(liveRowOf);
+}
+
+/** LIVE_ROWS_SQL's rows, served order, in pages through ONE server-side cursor inside a READ ONLY transaction: one scan
+ *  and one sort, and the client holds a page at a time — so the incremental scorer (registry-nightly.ts) streams a year
+ *  of rows without holding them (AOE-CONDITION-NIGHTLY-W1). `db` must be ONE connection (a pool would lose the cursor
+ *  between statements; that throws, it never reads short). The transaction ends before the first page is used. */
+export async function* liveRowPages(db: Db, fromS: number, page = 50_000): AsyncIterable<LiveRow[]> {
+  if (!Number.isSafeInteger(fromS) || !Number.isSafeInteger(page) || page <= 0) throw new Error(`liveRowPages: bad bounds ${fromS} ${page}`);
+  await db.query('BEGIN READ ONLY', []);
+  let open = true;
+  try {
+    await db.query(`DECLARE aoe_live_rows NO SCROLL CURSOR FOR ${LIVE_ROWS_SQL.replace('$1', String(fromS))}`, []);
+    for (;;) {
+      const rows = (await db.query<Record<string, unknown>>(`FETCH FORWARD ${page} FROM aoe_live_rows`, [])).map(liveRowOf);
+      if (rows.length < page) { await db.query('COMMIT', []); open = false; }
+      if (rows.length > 0) yield rows;
+      if (!open) return;
+    }
+  } finally {
+    if (open) await db.query('ROLLBACK', []);
+  }
 }
 
 /** The challengers T8 inserted, each rebuilt from its dials; a row whose dials do not hash to its id is refused. */
