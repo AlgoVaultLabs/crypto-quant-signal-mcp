@@ -17,7 +17,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -41,7 +47,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -75,7 +87,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -99,7 +117,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -133,7 +157,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -157,7 +187,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -191,7 +227,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -215,7 +257,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -249,7 +297,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -328,7 +382,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -352,7 +412,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -376,7 +442,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -400,7 +472,13 @@
         "would_be_side": null,
         "exchange": "<set>",
         "regime": "<set>",
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -429,7 +507,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -453,7 +537,13 @@
         "would_be_side": null,
         "exchange": "<set>",
         "regime": "<set>",
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -497,7 +587,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -521,7 +617,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -555,7 +657,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -579,7 +687,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -633,7 +747,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -657,7 +777,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -691,7 +817,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,
@@ -715,7 +847,13 @@
         "would_be_side": null,
         "exchange": null,
         "regime": null,
-        "price_at_decision": null
+        "price_at_decision": null,
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 0,
@@ -749,7 +887,13 @@
         "would_be_side": "<verdict-dependent>",
         "exchange": "<verdict-dependent>",
         "regime": "<verdict-dependent>",
-        "price_at_decision": "<verdict-dependent>"
+        "price_at_decision": "<verdict-dependent>",
+        "principal_kind": null,
+        "principal_hash": null,
+        "platform_session_hash": null,
+        "subject_present": null,
+        "egress_match": null,
+        "client_country": null
       }
     ],
     "agent_session_call_count_delta": 1,

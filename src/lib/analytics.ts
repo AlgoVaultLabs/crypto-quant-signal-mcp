@@ -9,7 +9,7 @@ import { dbExec, dbRun, dbQuery } from './performance-db.js';
 // per-request classifyTraffic verdict from the ALS to stamp `request_log.is_automated`.
 // analytics.ts is a leaf (only performance-db + crypto); license.ts does NOT import
 // analytics → this edge is a DAG, no import cycle (verified in Plan Mode).
-import { getRequestIsAutomated, getRequestUserAgent, getRequestHoldCapture } from './license.js';
+import { getRequestIsAutomated, getRequestUserAgent, getRequestHoldCapture, getRequestPrincipal } from './license.js';
 import type { RequestHoldCapture } from './license.js';
 // OPS-CLIENT-ATTRIBUTION-W1: the ONE UA → client identity map (also drives is_automated
 // via traffic-classifier.ts). Imported, never re-derived.
@@ -48,7 +48,13 @@ const CREATE_TABLE_SQL = `
     would_be_side ${process.env.DATABASE_URL ? 'SMALLINT' : 'INTEGER'},
     exchange TEXT,
     regime TEXT,
-    price_at_decision ${process.env.DATABASE_URL ? 'DOUBLE PRECISION' : 'REAL'}
+    price_at_decision ${process.env.DATABASE_URL ? 'DOUBLE PRECISION' : 'REAL'},
+    principal_kind TEXT,
+    principal_hash TEXT,
+    platform_session_hash TEXT,
+    subject_present ${process.env.DATABASE_URL ? 'BOOLEAN' : 'INTEGER'},
+    egress_match TEXT,
+    client_country TEXT
   );
 `;
 
@@ -124,6 +130,29 @@ const ALTER_HOLD_REGIME_SQL = process.env.DATABASE_URL
 const ALTER_PRICE_AT_DECISION_SQL = process.env.DATABASE_URL
   ? `ALTER TABLE request_log ADD COLUMN IF NOT EXISTS price_at_decision DOUBLE PRECISION;`
   : `ALTER TABLE request_log ADD COLUMN price_at_decision REAL;`;
+
+// GROWTH-METER-PRINCIPAL-W1 CH1 (migration 061): WHO the call belongs to — the principal the /mcp
+// POST layer derived ONCE (`caller-principal.ts`), recorded so the id share can be MEASURED before
+// anything meters on it. Same shape and same reasons as the HOLD quartet above: nullable, no
+// default (catalog-only on PG; 061 pre-applied over SSH before the deploy, so this is a no-op
+// there), one bare SQLite ALTER each, each in its own try/catch.
+//
+// NULL means NOT DERIVED — METER_PRINCIPAL=ip, or a row written outside /mcp (REST, the x402 HTTP
+// rail) — never a guessed kind. Pseudonyms only: `principal_hash` is `oai-subject-v1:<16 hex>`,
+// `platform_session_hash` is `oai-session-v1:<16 hex>`, `client_country` is ISO alpha-2. No raw
+// subject, session, city or coordinate is ever stored (the wave's Taxonomy row; NO_RAW_STORED).
+const ALTER_PRINCIPAL_SQL: readonly string[] = (
+  [
+    ['principal_kind', 'TEXT', 'TEXT'],
+    ['principal_hash', 'TEXT', 'TEXT'],
+    ['platform_session_hash', 'TEXT', 'TEXT'],
+    ['subject_present', 'BOOLEAN', 'INTEGER'],
+    ['egress_match', 'TEXT', 'TEXT'],
+    ['client_country', 'TEXT', 'TEXT'],
+  ] as const
+).map(([col, pgType, sqliteType]) => process.env.DATABASE_URL
+  ? `ALTER TABLE request_log ADD COLUMN IF NOT EXISTS ${col} ${pgType};`
+  : `ALTER TABLE request_log ADD COLUMN ${col} ${sqliteType};`);
 
 // DASH-EXTERNAL-ONLY-W1, 2026-05-24: partial index for external-only reads.
 // Speeds the 24h/7d/all-time tiles in getUsageStats() + getToolLatencyStats(),
@@ -375,6 +404,14 @@ export function initAnalytics(): void {
       // Best-effort — column may already exist (PG IF NOT EXISTS no-ops; SQLite throws).
     }
   }
+  // GROWTH-METER-PRINCIPAL-W1: the six principal columns, one independent attempt each.
+  for (const sql of ALTER_PRINCIPAL_SQL) {
+    try {
+      dbExec(sql);
+    } catch {
+      // Best-effort — column may already exist (PG IF NOT EXISTS no-ops; SQLite throws).
+    }
+  }
   // DASH-EXTERNAL-ONLY-W1: partial index on (timestamp) WHERE NOT is_bot_internal.
   // Idempotent CREATE INDEX IF NOT EXISTS; safe to fire on fresh deploy + existing PG.
   try {
@@ -502,6 +539,21 @@ export function hashIp(ip: string): string {
   return `${IP_HASH_VERSION}:${mac}`;
 }
 
+/**
+ * GROWTH-METER-PRINCIPAL-W1 — a platform-supplied id (ChatGPT `openai/subject`, `openai/session`) as
+ * a keyed pseudonym in its OWN domain: HMAC-SHA256(key, `<domain>:<id>`) → `<domain>:<16 hex>`.
+ *
+ * The SAME key as `hashIp` (no new secret) and the house sibling-domain convention
+ * (`lifecycle/identity.ts`): the domain rides in the PREIMAGE, so an id spelled like an address, or
+ * like another domain's input, can never collide with that value's pseudonym; and in the VALUE, so a
+ * stored hash names its namespace. Throws like `hashIp` without a usable key — never defaults.
+ */
+export function hashPlatformId(domain: 'oai-subject-v1' | 'oai-session-v1', id: string): string {
+  const key = resolveIpHashKey();
+  const mac = crypto.createHmac('sha256', key).update(`${domain}:${id}`).digest('hex').slice(0, 16);
+  return `${domain}:${mac}`;
+}
+
 /** Strip the version prefix — for display/truncation only, never for storage or joins. */
 export function stripIpHashVersion(value: string | null | undefined): string {
   if (!value) return '';
@@ -587,9 +639,14 @@ export function logRequest(entry: LogEntry): void {
     // THIS IS THE READER the license.ts seam is required to have. If this line goes, delete the
     // seam in the same commit — `tests/unit/hold-decision-capture.test.ts` fails if it does not.
     const hold = entry.holdCapture ?? getRequestHoldCapture();
+    // GROWTH-METER-PRINCIPAL-W1: the principal the /mcp POST layer derived ONCE — the same value the
+    // meter keyed on (`deriveTrackerKey`). Read raw, NOT through the meter's ip fallback: absent means
+    // "not derived" and is stored as NULL, so `METER_PRINCIPAL=ip` writes exactly today's row.
+    const principal = getRequestPrincipal();
+    const subjectPresent = principal?.subjectPresent;
     dbRun(
-      `INSERT INTO request_log (timestamp, session_id, tool_name, asset, timeframe, license_tier, response_time_ms, verdict, confidence, ip_hash, is_bot_internal, is_automated, user_agent, client_name, would_be_side, exchange, regime, price_at_decision)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO request_log (timestamp, session_id, tool_name, asset, timeframe, license_tier, response_time_ms, verdict, confidence, ip_hash, is_bot_internal, is_automated, user_agent, client_name, would_be_side, exchange, regime, price_at_decision, principal_kind, principal_hash, platform_session_hash, subject_present, egress_match, client_country)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       new Date().toISOString(),
       entry.sessionId || null,
       entry.toolName,
@@ -611,6 +668,14 @@ export function logRequest(entry: LogEntry): void {
       entry.exchange ?? hold?.exchange ?? null,
       entry.regime ?? hold?.regime ?? null,
       hold?.priceAtDecision ?? null,
+      principal?.kind ?? null,
+      principal?.hash ?? null,
+      principal?.sessionHash ?? null,
+      subjectPresent === undefined || subjectPresent === null
+        ? null
+        : (process.env.DATABASE_URL ? subjectPresent : (subjectPresent ? 1 : 0)),
+      principal?.egressMatch ?? null,
+      principal?.country ?? null,
     );
   } catch {
     // Never fail the request — logging is best-effort

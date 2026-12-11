@@ -90,6 +90,7 @@ import { getEquityRegime } from './lib/equities/equity-tool-formatters.js';
 // its other consumers, so this removes a public projection, not a capability.
 import { initAnalytics, logRequest, hashIp, getUsageStats, logSkillInvocation, assertIpHashKeyConfigured, IP_HASH_VERSION } from './lib/analytics.js';
 import { clientIp } from './lib/client-ip.js';
+import { resolveCallerPrincipal, meterPrincipalBootLine } from './lib/caller-principal.js';
 import { ensureProcessedStripeEventsSchema, tryClaimEvent } from './lib/stripe-events-store.js';
 import { upsertSignupEmail, markConfirmationSent, tryClaimSignupEmailEvent } from './lib/signup-emails-store.js';
 import { sendReferredFreeKeyEmail, sendFreeKeyEmail } from './lib/email.js';
@@ -3977,6 +3978,11 @@ async function startHttp() {
     // APPENDS instead of replacing; req.ip resolves the nearest-trusted-hop value
     // (byte-identical under the deployed Caddy replace-mode topology).
     const ipHash = hashIp(clientIp(req) || 'unknown');
+    // GROWTH-METER-PRINCIPAL-W1 (Q1) — WHO this call belongs to, derived ONCE: key ▸ OAuth ▸ ChatGPT
+    // subject (whole published /24 + openai client + `_meta["openai/subject"]`) ▸ ip. A pure
+    // derivation (no writes), carried in the request context below, where the meter, the x402
+    // downgrade peek and the request_log row all read this one value. METER_PRINCIPAL=ip → undefined.
+    const principal = await resolveCallerPrincipal({ license, authorization: req.headers.authorization, ip: clientIp(req), userAgent: req.headers['user-agent'], message: rc.message });
     // OPS-MCP-SESSION-RESILIENCE-W1: single-derivation correlation id. Stateless issues no
     // Mcp-Session-Id, so resolve ONE id (track-token ?? ipHash ?? uuid) used for the funnel +
     // skill-attribution emit AND the requestContext ALS store (read by getRequestSessionId()
@@ -4166,7 +4172,7 @@ async function startHttp() {
     // consumed for `requestAuthenticity` — so logRequest stamps user_agent + client_name from
     // one value. Previously the UA was read here and discarded, leaving a heavy caller
     // classifiable but unnameable (30 candidate hashes missed in OPS-TOP-IP-FORENSICS-W1).
-    await requestContext.run({ license, sessionId, ipHash, isAutomated: requestAuthenticity.is_automated, userAgent: req.headers['user-agent'] ?? null, source: attributionSource, background: backgroundPriority, payerWallet }, async () => {
+    await requestContext.run({ license, sessionId, ipHash, principal, isAutomated: requestAuthenticity.is_automated, userAgent: req.headers['user-agent'] ?? null, source: attributionSource, background: backgroundPriority, payerWallet }, async () => {
       // DOCS-SUPPORT-ANSWERS-AND-PUBLIC-VENUE-SCOPE-W1 CH1 — measure the narrow we just shipped.
       //
       // Narrowing the public `exchange` enum 17 -> 15 breaks any caller passing EDGEX/WEEX, and
@@ -4391,6 +4397,9 @@ async function startHttp() {
     // server: the read-back every STEPUP_MODE flip is verified against (Build Rule 6), with the N this
     // image was built with beside it.
     console.log(`[stepup] mode=${resolveStepupMode()} n=${freeKeylessCallsLabel()}`);
+    // GROWTH-METER-PRINCIPAL-W1 R1.5 — the resolved METER_PRINCIPAL mode and the pinned ChatGPT egress
+    // snapshot, printed ONCE beside it: the read-back every mode flip and snapshot refresh is checked against.
+    void meterPrincipalBootLine().then((line) => console.log(line));
     // Warm tier caches in background (xyz symbols, OI rankings, liquid memes)
     warmTierCaches().catch(() => {});
 

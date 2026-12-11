@@ -13,6 +13,10 @@
  */
 import net from 'node:net';
 import { hashIp } from './analytics.js';
+// GROWTH-METER-PRINCIPAL-W1 R1.1 — openai.com/chatgpt-connectors.json as fetched, plus `fetched_at`.
+// Imported (not read by path) so `tsc` emits it beside this module in dist/, where the readout's
+// in-container probe requires this module. Never fetched at request time.
+import chatgptConnectors from './egress-data/chatgpt-connectors.json';
 
 export const ANTHROPIC_EGRESS_CIDRS: readonly string[] = ['160.79.104.0/21'];
 
@@ -72,4 +76,47 @@ export function isAnthropicEgressHash(hash: string | null | undefined): boolean 
   } catch {
     return false;
   }
+}
+
+// ── GROWTH-METER-PRINCIPAL-W1 — OpenAI's published ChatGPT connector egress ─────────────────────
+//
+// MATCHED PER /24, because the /24 is all the edge hands us (see the header): a caller's /24 is
+//   `whole`   — it lies inside ONE published prefix of length ≤ 24, so every address in it is OpenAI's;
+//   `partial` — only smaller prefixes (/25–/32) fall inside it, so the masked address cannot tell an
+//               OpenAI caller from its neighbours on that /24;
+//   `none`    — no published prefix touches it. IPv6 is never matched: the file publishes IPv4 only.
+// Platform trust is granted on `whole` only (Plan-Mode ruling Q4); `caller-principal.ts` decides.
+// The table is built once, and `whole` wins whatever order the prefixes arrive in.
+export type EgressMatch = 'whole' | 'partial' | 'none';
+
+const CHATGPT_EGRESS_BY_24: ReadonlyMap<number, 'whole' | 'partial'> = (() => {
+  const by24 = new Map<number, 'whole' | 'partial'>();
+  for (const { ipv4Prefix } of chatgptConnectors.prefixes) {
+    const { base, bits } = parseCidr(ipv4Prefix);
+    if (bits <= 24) {
+      for (let i = 0; i < 2 ** (24 - bits); i++) by24.set(base + i * 256, 'whole');
+    } else {
+      const net24 = base - (base % 256);
+      if (by24.get(net24) !== 'whole') by24.set(net24, 'partial');
+    }
+  }
+  return by24;
+})();
+
+/** How the caller's /24 sits in the ChatGPT snapshot. Absent, IPv6 or unparseable → `none`. */
+export function chatgptEgressMatch(ip: string | null | undefined): EgressMatch {
+  if (!ip) return 'none';
+  const v4 = asV4(ip);
+  if (!v4) return 'none';
+  const n = v4ToInt(v4);
+  return CHATGPT_EGRESS_BY_24.get(n - (n % 256)) ?? 'none';
+}
+
+/** What the boot line prints and the R1.1 test pins. */
+export function chatgptEgressSnapshot(): { prefixes: number; creationTime: string; fetchedAt: string } {
+  return {
+    prefixes: chatgptConnectors.prefixes.length,
+    creationTime: chatgptConnectors.creationTime,
+    fetchedAt: chatgptConnectors.fetched_at,
+  };
 }

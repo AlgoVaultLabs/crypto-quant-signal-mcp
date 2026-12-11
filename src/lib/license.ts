@@ -36,6 +36,9 @@ import { recordIndeterminate } from './indeterminate-counter.js';
 // AUTH-THREE-STATE-W1 CH1: the ONE credential vocabulary. LEAF (type-only imports of its own), so
 // this consumer edge closes no cycle — same reasoning as `binding-meter.ts` above.
 import { classifyCredential, isRetryable, OAUTH_ACCESS_SHAPE, type CredentialOutcome } from './credential-outcome.js';
+// GROWTH-METER-PRINCIPAL-W1: WHO a keyless call belongs to. A LEAF (types + import-free leaves; its
+// heavier deps load at call time), so this edge closes no cycle.
+import { meterBucketId, type CallerPrincipal } from './caller-principal.js';
 import { resolveOAuthMode } from './oauth/mode.js';
 
 // v1.10.3 FREE-UNLOCK-W1: free tier now grants ALL coins + ALL timeframes —
@@ -65,6 +68,14 @@ export interface RequestContext {
   license: LicenseInfo;
   sessionId?: string;
   ipHash?: string;
+  /**
+   * GROWTH-METER-PRINCIPAL-W1: the caller's principal, derived ONCE at the /mcp POST layer
+   * (`resolveCallerPrincipal`) and read by every consumer — the keyless tracker key
+   * (`deriveTrackerKey`), the step-up meta, and `logRequest`'s principal columns. Absent outside
+   * /mcp (REST, the x402 HTTP rail, tests) and under METER_PRINCIPAL=ip: the meter then keys
+   * today's ip bucket through caller-principal.ts's one fallback, and the row stores NULL.
+   */
+  principal?: CallerPrincipal;
   /**
    * OPS-ANALYTICS-GENUINE-VS-AUTOMATED-SPLIT-W1: the per-request `classifyTraffic`
    * verdict (is_automated), computed ONCE at the /mcp POST (and x402/a2mcp) layer
@@ -192,6 +203,11 @@ export function getRequestSessionId(): string | undefined {
 
 export function getRequestIpHash(): string | undefined {
   return requestContext.getStore()?.ipHash;
+}
+
+/** GROWTH-METER-PRINCIPAL-W1: the principal the /mcp POST layer derived, or undefined. */
+export function getRequestPrincipal(): CallerPrincipal | undefined {
+  return requestContext.getStore()?.principal;
 }
 
 /** FUNNEL-FIX-ATTRIBUTION-W1: the classified acquisition source for the current request. */
@@ -1128,7 +1144,10 @@ function deriveTrackerKey(license: LicenseInfo): string {
     // (stdio) path is safe from the other direction for the same reason: a cache miss there yields
     // `key: null`, so the caller lands on `free:${ipHash}` — the same row the alias points at.
     if (license.bucketKey) return license.bucketKey;
-    return license.key || `free:${getRequestIpHash() || 'anon'}`;
+    if (license.key) return license.key;
+    // GROWTH-METER-PRINCIPAL-W1 — the keyless bucket is the caller's PRINCIPAL: its subject under
+    // METER_PRINCIPAL=platform, else today's ip hash (`ip` and `observe` are byte-identical to before).
+    return `free:${meterBucketId(getRequestPrincipal(), getRequestIpHash())}`;
   }
   return license.key || 'unknown';
 }
@@ -1583,6 +1602,8 @@ function noteStepup(license: LicenseInfo, trackerKey: string, used: number): voi
       bucket: trackerKey.startsWith('free:') ? trackerKey : null,
       used,
       n: FREE_KEYLESS_MONTHLY_CALLS_RULED,
+      // GROWTH-METER-PRINCIPAL-W1: who the bucket belongs to — null when no principal was derived.
+      principal_kind: getRequestPrincipal()?.kind ?? null,
     },
   });
 }

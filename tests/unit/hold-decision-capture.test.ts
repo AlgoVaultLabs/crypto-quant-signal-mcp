@@ -183,8 +183,8 @@ describe('the seam has a live reader (R-iv condition — see the setRequestVerdi
     expect(m, 'the request_log INSERT should still be findable').toBeTruthy();
     const cols = m![1].split(',').length;
     const placeholders = m![2].split(',').length;
-    expect(cols).toBe(18);
-    expect(placeholders).toBe(18);
+    expect(cols).toBe(24);
+    expect(placeholders).toBe(24);
   });
 
   it('the capture site stamps the seam', () => {
