@@ -18,8 +18,10 @@ CH4 ruling packet asks, from production data, and writes ONE structured line to 
     `total` is ONE distinct count over the union of both predicates, never `anthropic + openai`; an
     event without `client_family` counts by pool only;
   * the ACTIVATION GUARD (Mr.1's CH4 ruling, Q1 = C amended; windows re-derived by
-    OPS-STEPUP-ACTIVATION-W1): an ACTIVATION is a bucket whose FIRST-EVER successful free metered
-    call fell in a window. A VERDICT ABOUT THE STEP-UP OBSERVES ONLY POST-FLIP TIME. Every window is
+    OPS-STEPUP-ACTIVATION-W1): an ACTIVATION is a PRINCIPAL whose FIRST-EVER successful free metered
+    call fell in a window — a ChatGPT subject where `request_log.principal_hash` recorded one
+    (GROWTH-METER-PRINCIPAL-W1 CH2, recorded since migration 061), else the ip bucket, exactly as
+    before. A VERDICT ABOUT THE STEP-UP OBSERVES ONLY POST-FLIP TIME. Every window is
     classified against the frozen change instant `flipped_at` by window_phase() — nothing else
     decides — with P0 = the first UTC midnight at or after the flip and the flip day [R0, P0)
     belonging to neither side (R0 = the envelope's reference_day). Two legs:
@@ -120,13 +122,40 @@ THE OAUTH BLOCK (GROWTH-AGENT-SIGNIN-OAUTH-W1 CH3) — a RECORD, never a page. R
     the DETECTOR_ENVELOPE contract that already refuses a change-attributed window starting before
     its change) before it may page; this block pages nothing and builds no DETECTOR_ENVELOPE.
 
+THE PRINCIPAL RECORD (GROWTH-METER-PRINCIPAL-W1 CH2 R2.1) — record field `principal`, over the judged
+day [d0, d1) and the same free metered rows: `principal_mix` (calls per `principal_kind`, NULL → `none`,
+an unknown kind → `other`) and, over the openai client family's calls with a recorded egress match,
+`openai_egress_match_pct` (share from a /24 the pinned ChatGPT snapshot covers wholly or partly),
+`subject_present_pct` (share carrying `_meta["openai/subject"]`), `subjects` and
+`subject_multi_session` (subjects seen with >= 2 session hashes). Both rates come from
+`population_rate` (one statement each, the numerator a subset of its denominator); the mix and the
+subject counts from one psql batch ending in a `pend` sentinel. Aggregates only — no hash leaves psql.
+A failure here is recorded as `{"state":"unavailable"}` and never touches the activation guard.
+
+THE SNAPSHOT PAGE (R2.2) — `CHATGPT_EGRESS_SNAPSHOT_STALE`, registry style (the wrapper's
+CRITICAL_PERSISTENT cooldown, announce_resolution false). The pinned snapshot
+(src/lib/egress-data/chatgpt-connectors.json) is what admits a ChatGPT subject; when OpenAI moves its
+egress, its callers fall outside it and quietly keep their ip bucket (fail-safe). The judgment is
+`population_rate.evaluate` over openai-family calls OUTSIDE the snapshot: FAIL iff the match is below
+SNAPSHOT_MIN_MATCH_PCT (90 %). A streak of consecutive runs below the floor, keyed on the judged UTC
+day, lives beside the envelope (STEPUP_SNAPSHOT_STATE_PATH): FAIL extends it, a measured match at or
+above the floor (PASS, or `below_floor`) resets it, nothing measured (`empty_population`, e.g.
+METER_PRINCIPAL=ip) holds it, and a same-day re-run is idempotent. The page fires on the
+SNAPSHOT_SUSTAIN_RUNS-th (2nd) consecutive FAIL, through a DETECTOR_ENVELOPE the contract must FORWARD;
+its body names the refresh. Token `CHATGPT_SNAPSHOT_VERDICT=PASS|FAIL|INDETERMINATE` every run (the
+measurement, not the page). It pages in every STEPUP_MODE: it judges the meter's input, not the step-up.
+
 Verdict token: exactly one terminal `STEPUP_READOUT_VERDICT=PASS|FAIL|INDETERMINATE`.
   PASS          record written, every family evaluated, nothing paged (in off/shadow a breach is
                 REPORTED in the record and the log, never paged)                    → exit 0
-  FAIL          `live`, and an activation breach was handed to the wrapper          → exit 0
+  FAIL          a page was handed to the wrapper: an activation breach in `live`,
+                or the snapshot page                                                → exit 0
                 (a paging canary must not also mail cron; the TOKEN carries the verdict)
   INDETERMINATE the probe or the query could not be evaluated, or (live) the guard
-                cannot decide — nothing was judged                                  → exit 3
+                cannot decide, or the snapshot judgment itself failed (its record
+                unavailable, an instrument defect, its streak state unreadable or
+                unwritten, its envelope refused) — and nothing was paged           → exit 3
+A routine snapshot INDETERMINATE (`empty_population`, `below_floor`) never lifts the run.
 A failed record append never changes the verdict; it prints `CANARY_RESULT_LOG_FAILED=` instead of
 `CANARY_RESULT_LOG=`, so a run that wrote nothing never looks like one that did.
 
@@ -138,7 +167,7 @@ Usage:
       token STEPUP_OAUTH_WALL_VERDICT=WRITTEN|EXISTS|INDETERMINATE (exit 0/0/3); refuses to overwrite
       a frozen instant without --force, because every OAuth window is clipped at it.
 Env: TG_WRAPPER · STEPUP_READOUT_LOG · STEPUP_ENVELOPE_PATH · STEPUP_OAUTH_WALL_PATH · STEPUP_CONFIG_STATE_PATH ·
-     ALGOVAULT_TG_TEST_INERT=1 (wrapper: no POST, no marker).
+     STEPUP_SNAPSHOT_STATE_PATH · ALGOVAULT_TG_TEST_INERT=1 (wrapper: no POST, no marker).
 """
 from __future__ import annotations
 
@@ -205,21 +234,41 @@ ENVELOPE_DEFAULT_IP_HASH_VERSION = "v2"
 DETECTOR = "stepup-activation"                       # the DETECTOR_ENVELOPE `detector` of every page
 CHANGE_POINT_SOURCE = "stepup-activation-envelope.json"  # where change_point.at comes from (the frozen flip)
 
+# GROWTH-METER-PRINCIPAL-W1 CH2 R2.2 — the ChatGPT egress snapshot's staleness page.
+SNAPSHOT_ALERT_ID = "CHATGPT_EGRESS_SNAPSHOT_STALE"
+TG = WRAPPER                    # the name the alert registry's extractor reads at a Python call site
+SNAPSHOT_DETECTOR = "chatgpt-egress-snapshot"
+SNAPSHOT_FILE = "src/lib/egress-data/chatgpt-connectors.json"   # the pin R1.1 committed; the refresh rewrites it
+SNAPSHOT_MIN_MATCH_PCT = 90  # threshold-exempt: spec-ruled floor (GROWTH-METER-PRINCIPAL-W1 R2.2); every openai-family row of the R0 window matched at the pin (counts in the vault audit)
+SNAPSHOT_SUSTAIN_RUNS = 2  # threshold-exempt: spec-ruled sustain (GROWTH-METER-PRINCIPAL-W1 R2.2), consecutive runs below the floor
+# Below this many openai-family calls a day the match is recorded INDETERMINATE (below_floor), never PASS.
+SNAPSHOT_MIN_DEN = 30  # threshold-exempt: rule of three, 0 misses in 30 calls bounds the miss rate under 10 % at 95 %; a bound, not a calibration
+# The streak of consecutive runs below the floor, beside the envelope (the canary's own state).
+SNAPSHOT_STATE_PATH = os.environ.get("STEPUP_SNAPSHOT_STATE_PATH",
+                                     os.path.join(os.path.dirname(ENVELOPE_PATH), "chatgpt-snapshot-streak.json"))
+_SNAPSHOT_STATE_PATH_AT_IMPORT = SNAPSHOT_STATE_PATH
+# request_log.principal_kind's values (CH1); NULL is recorded as `none`, anything else as `other`.
+PRINCIPAL_KINDS = ("key", "oauth", "platform", "ip", "none")
+
 DAY = timedelta(days=1)
 LAST_FIRE: dict = {}
 LAST_CLEAR: dict = {}
 LAST_RECORD: list = []
 
 # The probe runs INSIDE the app container. It prints ONE JSON object
-# {mode, n, d0, d1, ref, weeks, ip_hash_version, series_from, sql}. The activation windows end at
+# {mode, n, d0, d1, ref, weeks, ip_hash_version, series_from, free, egress_snapshot, sql}. The
+# activation windows end at
 # REF: today 00:00Z for the daily run, or the flip's UTC day for `--freeze-envelope` (STEPUP_REF_ISO).
 # The `actd` SELECT is the ONE first-activation derivation: the inner DISTINCT ON keeps each
-# bucket's earliest free metered row tagged with the DEPLOYED ip-hash version (never a literal),
+# PRINCIPAL's (coalesce(principal_hash, ip_hash): a recorded ChatGPT subject, else the ip bucket)
+# earliest free metered row tagged with the DEPLOYED ip-hash version (never a literal),
 # and the outer SELECT counts those first rows per (family, UTC day) from SERIES_FROM to REF —
 # the earlier of STEPUP_SERIES_FROM (the guard's pre-flip lookback) and REF - WEEKS weeks. Only
 # aggregates leave psql. (No `//` comments inside PROBE_JS: the ops-surface guards strip them as
 # comments, and they are string CONTENT here.) `sql` is a set of labelled SELECTs whose rows are
-# `label|a|b|c|d`; nothing in it is printed.
+# `label|a|b|c|d`; nothing in it is printed. `free` is the FREE predicate itself, so the principal
+# record's statements (built here, in Python, over [d0, d1)) read exactly the rows the rest do;
+# `egress_snapshot` is the deployed snapshot's {prefixes, creationTime}, or null.
 PROBE_JS = r"""
 const { hashIp, IP_HASH_VERSION } = require('/app/dist/lib/analytics.js');
 const { billablePredicate } = require('/app/dist/lib/call-class.js');
@@ -242,7 +291,10 @@ if (!/^[A-Za-z0-9]+$/.test(VER)) throw new Error('IP_HASH_VERSION is not a plain
 const SF = process.env.STEPUP_SERIES_FROM ? Math.floor(Date.parse(process.env.STEPUP_SERIES_FROM) / DAY) * DAY : NaN;
 const FROM = new Date(Math.min(Number.isFinite(SF) ? SF : Infinity, REF.getTime() - WEEKS * 7 * DAY));
 const FISO = FROM.toISOString();
-const A = require('/app/dist/lib/platform-egress.js').anthropicEgressNetworks().map((n) => hashIp(n));
+const PE = require('/app/dist/lib/platform-egress.js');
+const A = PE.anthropicEgressNetworks().map((n) => hashIp(n));
+let SNAP = null;
+try { const s = PE.chatgptEgressSnapshot(); SNAP = { prefixes: Number(s.prefixes), creationTime: String(s.creationTime) }; } catch (e) { SNAP = null; }
 const p = billablePredicate();
 let k = 0;
 const BILL = p.sql.replace(/\?/g, () => q(p.params[k++]));
@@ -269,11 +321,11 @@ const sql = [
   "SELECT 'act', coalesce(client_name, '<null>'), count(*) FILTER (WHERE \"timestamp\" >= " + q(W7) + '), count(*) FILTER (WHERE "timestamp" < ' + q(W7) +
     '), count(DISTINCT ip_hash) FILTER (WHERE "timestamp" >= ' + q(W7) + ') FROM request_log WHERE ' + FREE +
     ' AND "timestamp" >= ' + q(W14) + ' AND "timestamp" < ' + q(D1) + ' GROUP BY 2;',
-  "SELECT 'actd', family, to_char(first_ts::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD'), count(*), '' FROM (SELECT DISTINCT ON (ip_hash) ip_hash, " +
-    "coalesce(client_name, '<null>') AS family, \"timestamp\" AS first_ts FROM request_log WHERE " + FREE +
-    ' AND ip_hash LIKE ' + q(VER + ':%') + ' AND "timestamp" < ' + q(RISO) + ' ORDER BY ip_hash, "timestamp") f WHERE first_ts >= ' + q(FISO) + ' GROUP BY 2, 3;',
+  "SELECT 'actd', family, to_char(first_ts::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD'), count(*), '' FROM (SELECT DISTINCT ON (coalesce(principal_hash, ip_hash)) " +
+    "coalesce(principal_hash, ip_hash) AS principal, coalesce(client_name, '<null>') AS family, \"timestamp\" AS first_ts FROM request_log WHERE " + FREE +
+    ' AND ip_hash LIKE ' + q(VER + ':%') + ' AND "timestamp" < ' + q(RISO) + ' ORDER BY coalesce(principal_hash, ip_hash), "timestamp") f WHERE first_ts >= ' + q(FISO) + ' GROUP BY 2, 3;',
 ].join('\n');
-process.stdout.write(JSON.stringify({ mode: plans.resolveStepupMode(process.env), n: plans.FREE_KEYLESS_MONTHLY_CALLS_RULED, d0: D0, d1: D1, ref: RISO, weeks: WEEKS, ip_hash_version: VER, series_from: FISO, sql }));
+process.stdout.write(JSON.stringify({ mode: plans.resolveStepupMode(process.env), n: plans.FREE_KEYLESS_MONTHLY_CALLS_RULED, d0: D0, d1: D1, ref: RISO, weeks: WEEKS, ip_hash_version: VER, series_from: FISO, free: FREE, egress_snapshot: SNAP, sql }));
 """
 
 
@@ -791,20 +843,48 @@ def oauth_window(parsed: dict, name: str, start: datetime, end: datetime) -> dic
     }
 
 
-def fit_oauth(metrics: dict) -> bool:
-    """Keep the daily record under the line cap by shrinking the OPTIONAL `oauth` field: if the record
-    is over RECORD_BUDGET_BYTES, drop every window's breakdown maps (totals, session counts and the
-    rate stay) and say so. True iff it trimmed. Never touches any other field."""
-    oauth = metrics.get("oauth") or {}
-    if oauth.get("state") != "recorded":
-        return False
-    if len(json.dumps(metrics, separators=(",", ":")).encode("utf-8")) <= RECORD_BUDGET_BYTES:
-        return False
+def _drop_breakdowns(oauth: dict) -> None:
     for w in oauth["windows"].values():
         for k in OAUTH_BREAKDOWN_KEYS:
             w.pop(k, None)
-    oauth["trimmed"] = "breakdowns dropped to keep the daily record under the line cap"
-    return True
+
+
+def _drop_window_bounds(oauth: dict) -> None:
+    """Each window's from/to/empty follow from oauth_wall_at and T0; its note is a constant."""
+    for w in oauth["windows"].values():
+        for k in ("from", "to", "empty", "signin_rate_note"):
+            w.pop(k, None)
+
+
+def _drop_windows(oauth: dict) -> None:
+    oauth.pop("windows", None)
+
+
+# The order the OPTIONAL `oauth` field yields in, one step at a time, only while the record is still
+# over budget. GROWTH-METER-PRINCIPAL-W1 CH2 made `principal` and `snapshot_stale` mandatory, and at
+# full saturation the first step alone no longer frees enough (measured in the self-test).
+OAUTH_YIELD = (("breakdowns dropped", _drop_breakdowns),
+               ("window bounds dropped", _drop_window_bounds),
+               ("windows dropped", _drop_windows))
+
+
+def fit_oauth(metrics: dict) -> bool:
+    """Keep the daily record under the line cap by shrinking the OPTIONAL `oauth` field: while the
+    record is over RECORD_BUDGET_BYTES, apply the next OAUTH_YIELD step — breakdown maps first (totals,
+    session counts and the rate stay), then each window's bounds, then the windows (state and
+    oauth_wall_at always stay) — and say which. True iff it trimmed. Never touches any other field."""
+    oauth = metrics.get("oauth") or {}
+    if oauth.get("state") != "recorded":
+        return False
+    done = []
+    for label, step in OAUTH_YIELD:
+        if len(json.dumps(metrics, separators=(",", ":")).encode("utf-8")) <= RECORD_BUDGET_BYTES:
+            break
+        step(oauth)
+        done.append(label)
+    if done:
+        oauth["trimmed"] = "%s to keep the daily record under the line cap" % ", ".join(done)
+    return bool(done)
 
 
 def build_oauth(wall_at, bounds, parsed: dict, queried: bool) -> dict:
@@ -820,7 +900,7 @@ def build_oauth(wall_at, bounds, parsed: dict, queried: bool) -> dict:
 
 
 def build_metrics(probe: dict, rows: dict, weekly_rows: list, volume=None, envelope=None, envelope_reason=None,
-                  weekly_leg=None, early_leg=None, guard_reason=None, oauth=None) -> dict:
+                  weekly_leg=None, early_leg=None, guard_reason=None, oauth=None, principal=None, snapshot=None) -> dict:
     """The record body. Compact on purpose: canary_result_log refuses a line over 8 KiB."""
     by_pool: dict = {}
     for r in rows["calls_1d"]:
@@ -861,8 +941,10 @@ def build_metrics(probe: dict, rows: dict, weekly_rows: list, volume=None, envel
             for v in (volume or [])[:TOP_FAMILIES]
         ],
         "guard_armed": probe.get("mode") == "live",
-        "units": "activation = buckets whose FIRST successful free metered call fell in the window; volume = calls (reported, never paged); buckets are distinct ip buckets, not people",
+        "units": "activation = principals (a ChatGPT subject where recorded, else the ip bucket) whose FIRST successful free metered call fell in the window; volume = calls (reported, never paged); buckets are distinct ip buckets, not people",
         "oauth": oauth if oauth is not None else {"state": "not_due"},
+        "principal": principal if principal is not None else {"state": "unavailable", "reason": "not measured"},
+        "snapshot_stale": snapshot if snapshot is not None else {"verdict": "INDETERMINATE", "reason": "not judged"},
     }
 
 
@@ -945,6 +1027,262 @@ def gate_findings(envelopes: list, run_id: str):
     return (envelopes, lambda env: de.render_body(env, schema)), None
 
 
+# ── GROWTH-METER-PRINCIPAL-W1 CH2 — the principal record (R2.1) and the snapshot page (R2.2) ──────
+
+
+def rate_module():
+    """`population_rate.py` — the ONE derivation for a rate over a single population — is an ARTIFACT
+    installed BESIDE this file on the host (as detector_envelope.py is), never vendored."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import population_rate as pr  # noqa: E402,PLC0415
+    return pr
+
+
+def _q(v) -> str:
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def day_window_sql(probe: dict) -> str:
+    """The judged day [d0, d1) as a request_log predicate. A bound that is not an ISO instant, or a
+    window that is empty or reversed, is refused — never guessed."""
+    d0, d1 = parse_ts(probe.get("d0")), parse_ts(probe.get("d1"))
+    if d0 is None or d1 is None or not d0 < d1:
+        raise ValueError("the probe's day [%r, %r) is not a window" % (probe.get("d0"), probe.get("d1")))
+    return '"timestamp" >= %s AND "timestamp" < %s' % (_q(probe["d0"]), _q(probe["d1"]))
+
+
+def principal_sql(free: str, window: str) -> str:
+    """R2.1's grouped reads: ONE psql batch, ending in the `pend` sentinel. The inner GROUP BY
+    principal_hash never leaves psql — only counts are printed."""
+    return "\n".join([
+        "SELECT 'pmix', coalesce(principal_kind, 'none'), count(*), '', '' FROM request_log WHERE %s AND %s GROUP BY 2;"
+        % (free, window),
+        "SELECT 'psubj', count(*), count(*) FILTER (WHERE s >= 2), '', '' FROM (SELECT principal_hash, "
+        "count(DISTINCT platform_session_hash) AS s FROM request_log WHERE %s AND %s AND client_name = 'openai' "
+        "AND principal_hash IS NOT NULL GROUP BY principal_hash) x;" % (free, window),
+        "SELECT 'pend', 1, '', '', '';",
+    ])
+
+
+def parse_principal_rows(text: str):
+    """(mix, subjects, multi_session) from the batch, else None when the sentinel or the subject row
+    never printed, or a row is not the 5 fields it was selected as, or a count is not a non-negative
+    integer — a row that cannot be parsed is never read as zero. A kind outside PRINCIPAL_KINDS is
+    counted under `other`, never dropped."""
+    mix: dict = {}
+    subj = None
+    end = False
+    for line in (text or "").splitlines():
+        parts = line.split("|")
+        tag = parts[0]
+        if tag == "pend":
+            end = True
+            continue
+        if tag not in ("pmix", "psubj"):
+            continue
+        counts = parts[2:3] if tag == "pmix" else parts[1:3]
+        if len(parts) != 5 or not all(re.fullmatch(r"\d+", c) for c in counts):
+            return None
+        if tag == "pmix":
+            kind = parts[1] if parts[1] in PRINCIPAL_KINDS else "other"
+            mix[kind] = mix.get(kind, 0) + int(parts[2])
+        else:
+            subj = (int(parts[1]), int(parts[2]))
+    if not end or subj is None:
+        return None
+    return dict(sorted(mix.items())), subj[0], subj[1]
+
+
+def snapshot_specs(pr, free: str, window: str):
+    """The two openai-family rates — ONE population, two events. The population is the day's free
+    metered calls from the openai client family whose egress match was RECORDED: a REST or x402 row,
+    or any row under METER_PRINCIPAL=ip, records none and is outside it."""
+    pop = "%s AND client_name = 'openai' AND egress_match IS NOT NULL" % free
+    return (pr.RateSpec("request_log", pop, "egress_match = 'none'", window, label="openai calls outside the snapshot"),
+            pr.RateSpec("request_log", pop, "subject_present", window, label="openai calls carrying a subject"))
+
+
+def principal_leg(probe: dict):
+    """R2.1 — (record, miss_counts). `record` is {"state":"recorded", …} or {"state":"unavailable",
+    "reason": …}; `miss_counts` (openai-family calls outside the snapshot, as population_rate counts)
+    feeds R2.2 and is None when the record is unavailable. Never raises, and never touches the
+    activation guard."""
+    try:
+        pr = rate_module()
+        window = day_window_sql(probe)
+        free = probe["free"]
+        parsed = parse_principal_rows(run_sql(principal_sql(free, window)))
+        if parsed is None:
+            raise RuntimeError("the principal statements did not complete (no pend sentinel or subject row)")
+        mix, subjects, multi = parsed
+        miss_spec, subj_spec = snapshot_specs(pr, free, window)
+        miss = pr.counts_for(pr.measure(run_sql, miss_spec), ())
+        subj = pr.counts_for(pr.measure(run_sql, subj_spec), ())
+    except Exception as e:  # noqa: BLE001 — the record says it could not count; nothing is guessed
+        return {"state": "unavailable", "reason": str(e)[:200]}, None
+    miss_pct, subj_pct = miss.per_100, subj.per_100
+    return {
+        "state": "recorded", "window": "1d",
+        "principal_mix": mix,
+        "openai_calls": miss.denominator,
+        "outside_snapshot": miss.numerator,
+        "openai_egress_match_pct": None if miss_pct is None else round(100 - miss_pct, 2),
+        "subject_present": subj.numerator,
+        "subject_present_pct": None if subj_pct is None else round(subj_pct, 2),
+        "subjects": subjects,
+        "subject_multi_session": multi,
+    }, miss
+
+
+def load_snapshot_state(path=None):
+    """(doc, None) for a readable streak state, else (None, reason)."""
+    target = path or SNAPSHOT_STATE_PATH
+    try:
+        doc = json.loads(Path(target).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "absent"
+    except (OSError, ValueError) as e:
+        return None, "unreadable: %s" % str(e)[:120]
+    ok = (isinstance(doc, dict) and re.fullmatch(r"\d{4}-\d\d-\d\d", str(doc.get("judged_day"))) is not None
+          and all(isinstance(doc.get(k), int) and not isinstance(doc.get(k), bool) and not doc.get(k) < 0
+                  for k in ("streak", "prior_streak")))
+    return (doc, None) if ok else (None, "malformed (judged_day / streak / prior_streak)")
+
+
+def write_snapshot_state(doc: dict, path=None):
+    """(ok, detail). Atomic. In the self-test, a write to the import-time path is refused, so a
+    fixture can never overwrite the host's real streak."""
+    target = path or SNAPSHOT_STATE_PATH
+    if _selftest_mode() and target == _SNAPSHOT_STATE_PATH_AT_IMPORT:
+        return False, "refused: the self-test may not write the production state path"
+    try:
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, target)
+        return True, target
+    except OSError as e:
+        return False, "write failed: %s" % str(e)[:120]
+
+
+def snapshot_streak(state, day: str, verdict: str, reason: str):
+    """PURE. (new_state, None) or (None, error). The number of CONSECUTIVE runs whose measured match
+    was below the floor, keyed on the judged UTC day:
+      FAIL                                    → streak + 1
+      PASS, or `below_floor` (a measured match at or above the floor on a thin day) → 0
+      anything else (nothing was measured)   → held
+    A same-day re-run starts from the streak BEFORE that day (`prior_streak`), so it is idempotent.
+    A state that has judged a LATER day than this run's is an error and changes nothing."""
+    base = 0
+    if state is not None:
+        judged = state["judged_day"]
+        if judged > day:
+            return None, "the streak state has judged %s, after this run's day %s" % (judged, day)
+        base = state["prior_streak"] if judged == day else state["streak"]
+    if verdict == "FAIL":
+        streak = base + 1
+    elif verdict == "PASS" or reason == "below_floor":
+        streak = 0
+    else:
+        streak = base
+    return {"judged_day": day, "streak": streak, "prior_streak": base, "verdict": verdict, "reason": reason}, None
+
+
+def snapshot_envelope(probe: dict, miss, streak: int, run_id: str, started_at: str, produced_at: str,
+                      schema_version: int) -> dict:
+    """The page's DETECTOR_ENVELOPE: the judged day, measured scalars only. It declares no change
+    point — the verdict is a level below a floor, not a contrast across a change."""
+    snap = probe.get("egress_snapshot") if isinstance(probe.get("egress_snapshot"), dict) else {}
+    miss_pct = miss.per_100
+    prefixes = snap.get("prefixes")
+    return {
+        "schema_version": schema_version, "detector": SNAPSHOT_DETECTOR, "verdict": "FAIL", "run_id": run_id,
+        "run_started_at": started_at, "run_outcome": "complete", "produced_at": produced_at,
+        "observation_window": {"from": iso(parse_ts(probe["d0"])), "to": iso(parse_ts(probe["d1"]))},
+        "evidence": {
+            "openai_calls": miss.denominator, "outside_snapshot": miss.numerator,
+            "match_pct": None if miss_pct is None else round(100 - miss_pct, 2),
+            "floor_pct": SNAPSHOT_MIN_MATCH_PCT, "consecutive_runs": streak,
+            "snapshot_created": str(snap.get("creationTime") or "unknown")[:40],
+            "snapshot_prefixes": prefixes if isinstance(prefixes, int) and not isinstance(prefixes, bool) else "unknown",
+        },
+    }
+
+
+def build_snapshot_body(env: dict, render) -> str:
+    """`render_body(envelope)` — the measured fields — then the denominator, the refresh, the
+    fail-safe and the action."""
+    return "\n".join([
+        "\U0001F6D1 %s" % SNAPSHOT_ALERT_ID, "", render(env), "",
+        "Denominator: the free metered /mcp calls of the openai client family with a recorded egress match, "
+        "over the one UTC day above. It pages when the share inside the pinned ChatGPT egress snapshot is "
+        "below %d %% on %d consecutive runs." % (SNAPSHOT_MIN_MATCH_PCT, SNAPSHOT_SUSTAIN_RUNS),
+        "Refresh: re-fetch https://openai.com/chatgpt-connectors.json and commit it verbatim, plus fetched_at, "
+        "as %s (GROWTH-METER-PRINCIPAL-W1 R1.1); re-pin its test, then land and deploy." % SNAPSHOT_FILE,
+        "Meanwhile a caller outside the snapshot keeps its ip bucket (fail-safe): no subject is metered "
+        "that the snapshot cannot vouch for.",
+        "Action: dispatch OPS-CHATGPT-SNAPSHOT-REFRESH-W{NEXT}",
+    ])
+
+
+def judge_snapshot(probe: dict, miss, run_id: str, started_at: str) -> dict:
+    """R2.2 — {token, lifts, record, body, clear}. `token` is this run's MEASUREMENT (the
+    CHATGPT_SNAPSHOT_VERDICT). `body` is set iff this run pages: FAIL on the SNAPSHOT_SUSTAIN_RUNS-th
+    consecutive run, its envelope FORWARDed by the contract. `clear` is set iff a measured match at or
+    above the floor reset the streak. `lifts` is set iff the judgment itself could not be made — the
+    run is then INDETERMINATE unless something paged, never a quiet PASS.
+    The record is compact on purpose (it shares the daily record's line cap): `reason` is a code —
+    population_rate's, or principal_unavailable · state_ahead · envelope_refused — and the prose of
+    every problem goes, joined and capped, into ONE `detail` (the log line carries it whole)."""
+    snap = probe.get("egress_snapshot") if isinstance(probe.get("egress_snapshot"), dict) else {}
+    rec = {"verdict": "INDETERMINATE", "floor_pct": SNAPSHOT_MIN_MATCH_PCT,
+           "snapshot": str(snap.get("creationTime") or "unknown")[:40]}
+    out = {"token": "INDETERMINATE", "lifts": True, "record": rec, "body": None, "clear": None}
+    if miss is None:
+        rec["reason"] = "principal_unavailable"
+        return out
+    pr = rate_module()
+    v = pr.evaluate(miss, max_per_100=100 - SNAPSHOT_MIN_MATCH_PCT, min_den=SNAPSHOT_MIN_DEN)
+    rec.update({"verdict": v.verdict, "reason": v.reason})
+    notes = []
+    state, why = load_snapshot_state()
+    unreadable = state is None and why != "absent"
+    if unreadable:
+        notes.append("streak state %s, restarted at 0" % why)
+        log("CHATGPT_SNAPSHOT streak state %s — the streak restarts at 0" % why)
+    new, err = snapshot_streak(state, str(probe.get("d0") or "")[:10], v.verdict, v.reason)
+    if err is not None:
+        rec.update({"verdict": "INDETERMINATE", "reason": "state_ahead", "detail": err[:100]})
+        log("CHATGPT_SNAPSHOT %s — the streak is left untouched" % err)
+        return out
+    ok, detail = write_snapshot_state({**new, "updated_at": started_at})
+    rec["streak"] = new["streak"]
+    if not ok:
+        notes.append("streak state not written: %s" % detail)
+        log("CHATGPT_SNAPSHOT streak state not written: %s" % detail)
+    out["token"] = v.verdict
+    # A lost streak (unreadable, or not written) or a defective count is a judgment not made.
+    out["lifts"] = unreadable or (not ok) or v.reason == "instrument_defect"
+    if v.verdict == "FAIL" and new["streak"] >= SNAPSHOT_SUSTAIN_RUNS:
+        produced_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        env = snapshot_envelope(probe, miss, new["streak"], run_id, started_at, produced_at, SCHEMA_VERSION)
+        gated, refusal = gate_findings([env], run_id)
+        if refusal is not None:
+            notes.append(refusal)
+            log("CHATGPT_SNAPSHOT %s" % refusal)
+            rec.update({"verdict": "INDETERMINATE", "reason": "envelope_refused"})
+            out.update({"token": "INDETERMINATE", "lifts": True})
+        else:
+            out["body"] = build_snapshot_body(gated[0][0], gated[1])
+            rec["paged"] = True
+    elif v.verdict == "PASS" or v.reason == "below_floor":
+        out["clear"] = "the match is at or above the floor (streak reset)"
+    if notes:
+        rec["detail"] = "; ".join(notes)[:100]
+    return out
+
+
 # ── effects ───────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -973,7 +1311,34 @@ def clear(reason: str) -> None:
     log("wrapper --clear exit=%d out=%s" % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
 
 
-PROBE_KEYS = ("mode", "n", "d0", "d1", "ref", "weeks", "ip_hash_version", "series_from", "sql")
+def snapshot_argv(clear_reason=None) -> list:
+    """The wrapper argv for SNAPSHOT_ALERT_ID, the id written out literally where the alert registry's
+    extractor reads it (`[TG, "<ID>", "CRITICAL_PERSISTENT"`); the self-test pins it to the constant."""
+    if clear_reason is not None:
+        return [TG, "--clear", "CHATGPT_EGRESS_SNAPSHOT_STALE", clear_reason]
+    return [TG, "CHATGPT_EGRESS_SNAPSHOT_STALE", "CRITICAL_PERSISTENT", "-"]
+
+
+def fire_snapshot(body: str) -> None:
+    LAST_FIRE[SNAPSHOT_ALERT_ID] = body
+    if _selftest_mode():
+        log("WOULD_FIRE: %s (self-test — wrapper skipped)" % SNAPSHOT_ALERT_ID)
+        return
+    proc = subprocess.run(snapshot_argv(), input=body, capture_output=True, text=True, timeout=30)
+    log("wrapper exit=%d out=%s" % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
+
+
+def clear_snapshot(reason: str) -> None:
+    LAST_CLEAR[SNAPSHOT_ALERT_ID] = reason
+    if _selftest_mode():
+        log("WOULD_CLEAR: %s (self-test — wrapper skipped)" % SNAPSHOT_ALERT_ID)
+        return
+    with open(os.devnull, "rb") as devnull:
+        proc = subprocess.run(snapshot_argv(reason), stdin=devnull, capture_output=True, text=True, timeout=30)
+    log("wrapper --clear exit=%d out=%s" % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
+
+
+PROBE_KEYS = ("mode", "n", "d0", "d1", "ref", "weeks", "ip_hash_version", "series_from", "free", "sql")
 
 
 def run_probe(ref_iso=None, weeks=None, series_from=None) -> dict:
@@ -1052,6 +1417,7 @@ def main() -> int:
             raise RuntimeError("probe ref %r is not an ISO-8601 instant" % probe["ref"])
     except Exception as e:  # noqa: BLE001 — could not evaluate: INDETERMINATE, never a default
         log("INDETERMINATE: %s" % str(e)[:240])
+        print("CHATGPT_SNAPSHOT_VERDICT=INDETERMINATE", flush=True)
         record("INDETERMINATE", 3, {"reason": str(e)[:200]})
         return finish("INDETERMINATE", 3)
     volume = evaluate_volume(rows["act"])
@@ -1096,10 +1462,16 @@ def main() -> int:
             weekly_leg, weekly_rows = evaluate_weekly_leg(daily, env_doc, ref, flip, r0)
             early_leg = evaluate_early_leg(daily, ref, flip, r0)
     oauth = build_oauth(oauth_wall, oauth_bounds, parse_oauth_rows(sql_text), oauth_queried)
-    metrics = build_metrics(probe, rows, weekly_rows, volume, env_doc, env_reason, weekly_leg, early_leg, guard_reason, oauth)
+    # GROWTH-METER-PRINCIPAL-W1 CH2 — the principal record and the snapshot judgment ride every run that
+    # reached the database. Neither reads the activation guard, and the guard never reads them.
+    principal, miss = principal_leg(probe)
+    snap = judge_snapshot(probe, miss, run_id, started_at)
+    # The record gets its own copy of `oauth`: fit_oauth may trim it, and the log lines below read it whole.
+    metrics = build_metrics(probe, rows, weekly_rows, volume, env_doc, env_reason, weekly_leg, early_leg, guard_reason,
+                            json.loads(json.dumps(oauth)), principal, snap["record"])
     metrics["config"] = config
     if fit_oauth(metrics):
-        log("OAUTH breakdowns trimmed from the record (it was over %d B); totals kept" % RECORD_BUDGET_BYTES)
+        log("OAUTH %s (the record was over %d B)" % (metrics["oauth"]["trimmed"], RECORD_BUDGET_BYTES))
     if weekly_leg is not None:
         log("ACTIVATION_LEG leg=weekly state=%s window=%s phase=%s post_days=%d horizon=%d prior=%s%s(%s)%s"
             % (weekly_leg["state"], _day_span(weekly_leg["window_from"], weekly_leg["window_to"]), weekly_leg["phase"],
@@ -1135,10 +1507,40 @@ def main() -> int:
            metrics["anthropic_calls_30d"]))
     log("ENVELOPE %s · IP_HASH_VERSION=%s" % (("frozen, reference_day=%s flipped_at=%s" % (env_doc.get("reference_day"), env_doc.get("flipped_at")))
                                              if env_doc else env_reason, probe["ip_hash_version"]))
+    if principal["state"] == "recorded":
+        log("PRINCIPAL window=1d mix=%s openai_calls=%d outside_snapshot=%d openai_egress_match_pct=%s "
+            "subject_present_pct=%s subjects=%d subject_multi_session=%d"
+            % (json.dumps(principal["principal_mix"], separators=(",", ":")), principal["openai_calls"],
+               principal["outside_snapshot"], principal["openai_egress_match_pct"], principal["subject_present_pct"],
+               principal["subjects"], principal["subject_multi_session"]))
+    else:
+        log("PRINCIPAL unavailable: %s" % principal.get("reason"))
+    srec = snap["record"]
+    log("CHATGPT_SNAPSHOT verdict=%s reason=%s streak=%s floor_pct=%d snapshot=%s%s"
+        % (srec["verdict"], srec.get("reason"), srec.get("streak", "-"), SNAPSHOT_MIN_MATCH_PCT, srec["snapshot"],
+           (" detail=%s" % srec["detail"]) if "detail" in srec else ""))
+    print("CHATGPT_SNAPSHOT_VERDICT=%s" % snap["token"], flush=True)
+    if snap["body"] is not None:
+        fire_snapshot(snap["body"])
+    elif snap["clear"] is not None:
+        clear_snapshot(snap["clear"])
+
+    def end(verdict: str, code: int) -> int:
+        """The run's ONE verdict. A page handed to the wrapper (the activation's or the snapshot's) is
+        FAIL; else a judgment that could not be made (the activation guard's or the snapshot's own) is
+        INDETERMINATE; else PASS."""
+        if snap["body"] is not None and verdict != "FAIL":
+            verdict, code = "FAIL", 0
+        elif snap["lifts"] and verdict == "PASS":
+            log("INDETERMINATE: the snapshot judgment could not be made — %s%s"
+                % (srec.get("reason"), (" (%s)" % srec["detail"]) if "detail" in srec else ""))
+            verdict, code = "INDETERMINATE", 3
+        record(verdict, code, metrics)
+        return finish(verdict, code)
+
     if should_page(probe["mode"]) and guard_reason is not None:
         log("INDETERMINATE: STEPUP_MODE=live but the activation guard cannot decide — %s" % guard_reason)
-        record("INDETERMINATE", 3, metrics)
-        return finish("INDETERMINATE", 3)
+        return end("INDETERMINATE", 3)
     pageable = metrics["activation_breaches"] > 0
     if pageable:
         produced_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1149,18 +1551,15 @@ def main() -> int:
                                 "refusal": refusal[:240] if refusal else None}
         if refusal is not None:
             log("INDETERMINATE: %s" % refusal)
-            record("INDETERMINATE", 3, metrics)
-            return finish("INDETERMINATE", 3)
+            return end("INDETERMINATE", 3)
         log("ENVELOPES forwarded=%d (DETECTOR_ENVELOPE FORWARD/FAIL, change_point %s)" % (len(gated[0]), weekly_leg["flipped_at"]))
     if pageable and should_page(probe["mode"]):
         fire(build_body(gated[0], gated[1]))
-        record("FAIL", 0, metrics)
-        return finish("FAIL", 0)
+        return end("FAIL", 0)
     if pageable:
         log("ACTIVATION_BREACH_REPORTED=%d (mode=%s — the guard pages only in live)" % (metrics["activation_breaches"], probe["mode"]))
     clear("no paged activation breach (mode=%s)" % probe["mode"])
-    record("PASS", 0, metrics)
-    return finish("PASS", 0)
+    return end("PASS", 0)
 
 
 def compute_frozen_envelope(flip_at_iso: str, ref_iso=None, change=None):
@@ -1344,10 +1743,38 @@ def _days(first: str, counts: list) -> dict:
     return {(d0 + i * DAY).isoformat(): n for i, n in enumerate(counts) if n}
 
 
+_FREE = "license_tier = 'free'"    # stands in for the FREE predicate the probe builds in-container
+
+
 def _probe(mode: str, ref: str, version: str = "v2") -> dict:
     r = parse_ts(ref)
     return {"mode": mode, "n": 20, "d0": iso(r - DAY), "d1": iso(r), "ref": ref, "weeks": 2,
-            "ip_hash_version": version, "series_from": "2026-08-31T00:00:00.000Z", "sql": "-"}
+            "ip_hash_version": version, "series_from": "2026-08-31T00:00:00.000Z", "sql": "-", "free": _FREE,
+            "egress_snapshot": {"prefixes": 400, "creationTime": "2026-12-10T23:20:01.620165"}}
+
+
+_PRINCIPAL_QUIET = "psubj|0|0||\npend|1|||"    # a day with no recorded principal: nothing to judge, nothing lifted
+
+
+def _principal_fake(main_fn, principal=_PRINCIPAL_QUIET, miss="0|0", subj="0|0", sent=None):
+    """A psql seam that answers the principal leg's three statements and hands every other statement
+    to `main_fn` (the activation batch). An Exception given as an answer is RAISED. `sent`, when given,
+    collects the principal-leg statements (never the activation batch)."""
+    def fn(sql):
+        if "'pmix'" in sql:
+            out = principal
+        elif "FILTER (WHERE egress_match = 'none')" in sql:
+            out = miss
+        elif "FILTER (WHERE subject_present)" in sql:
+            out = subj
+        else:
+            return main_fn(sql)
+        if sent is not None:
+            sent.append(sql)
+        if isinstance(out, Exception):
+            raise out
+        return out
+    return fn
 
 
 # The OAuth block's fixtures: a wall at 2026-10-23T09:15:00Z, T0 = 2026-10-28. The windows are then
@@ -1459,8 +1886,9 @@ def _selftest_oauth(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> N
     def run_oauth(events, wall_iso, drop_sentinel=False):
         LAST_FIRE.clear(); LAST_RECORD.clear(); sent.clear()
         Path(g["ENVELOPE_PATH"]).write_text(json.dumps(env_doc), encoding="utf-8")
-        if os.path.exists(g["CONFIG_STATE_PATH"]):      # each run starts with no observed pair (W2 re-arm)
-            os.remove(g["CONFIG_STATE_PATH"])
+        for state_path in (g["CONFIG_STATE_PATH"], g["SNAPSHOT_STATE_PATH"]):   # no observed pair (W2 re-arm), no streak
+            if os.path.exists(state_path):
+                os.remove(state_path)
         if wall_iso is None:
             if os.path.exists(wall_file):
                 os.remove(wall_file)
@@ -1475,7 +1903,7 @@ def _selftest_oauth(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> N
             if drop_sentinel:
                 rows_txt = "\n".join(ln for ln in rows_txt.splitlines() if not ln.startswith("oauth_"))
             return fixture + "\n" + rows_txt
-        g["run_sql"] = run_sql_fn
+        g["run_sql"] = _principal_fake(run_sql_fn)   # `sent` keeps the activation batch only
         return main()
 
     rc = run_oauth(_OAUTH_EVENTS, None)
@@ -1516,20 +1944,24 @@ def _selftest_oauth(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> N
           {k: v for k, v in LAST_RECORD[2].items() if k != "oauth"} == {k: v for k, v in base_record.items() if k != "oauth"})
 
     only_auth = [e for e in _OAUTH_EVENTS if e[0] == "oauth_authorized"]
+
+    def rec_oauth() -> dict:
+        """The last record's `oauth` field, never a KeyError (the checks below then FAIL, not crash)."""
+        return (LAST_RECORD[2] if LAST_RECORD else {}).get("oauth") or {}
     run_oauth(only_auth, _OAUTH_WALL)
-    w7 = LAST_RECORD[2]["oauth"]["windows"]["7d"]
+    w7 = rec_oauth().get("windows", {}).get("7d", {})
     check("oauth signin_rate: zero challenged sessions → null (never 0, never a division), with the identities still counted",
-          w7["challenged_sessions"] == 0 and w7["signin_rate"] is None and w7["oauth_active"] == 2)
+          lambda: w7["challenged_sessions"] == 0 and w7["signin_rate"] is None and w7["oauth_active"] == 2)
     run_oauth(_OAUTH_EVENTS, "2026-10-27T20:00:00Z")
-    w1 = LAST_RECORD[2]["oauth"]["windows"]
+    w1 = rec_oauth().get("windows", {})
     check("oauth windows: a wall inside the last day clips the 1d window too, and the day's earlier events drop out",
-          w1["1d"]["from"] == "2026-10-27T20:00:00Z" and w1["1d"]["challenges"] == 0 and w1["1d"]["signin_rate"] is None
+          lambda: w1["1d"]["from"] == "2026-10-27T20:00:00Z" and w1["1d"]["challenges"] == 0 and w1["1d"]["signin_rate"] is None
           and w1["1d"]["oauth_authorized"] == 0)
     run_oauth(_OAUTH_EVENTS, "2026-10-29T00:00:00Z")
-    wf = LAST_RECORD[2]["oauth"]
+    wf = rec_oauth()
     check("oauth windows: a wall in the future → recorded, every window empty and zero, and NO OAuth statement is sent",
-          wf["state"] == "recorded" and all(w["empty"] and w["challenges"] == 0 and w["signin_rate"] is None and w["from"] == w["to"]
-                                            for w in wf["windows"].values()) and sent == ["-"])
+          lambda: wf["state"] == "recorded" and all(w["empty"] and w["challenges"] == 0 and w["signin_rate"] is None and w["from"] == w["to"]
+                                                    for w in wf["windows"].values()) and sent == ["-"])
     rc = run_oauth(_OAUTH_EVENTS, _OAUTH_WALL, drop_sentinel=True)
     check("oauth unavailable: a block that did not complete is recorded as unavailable — never as zeros — and the run is still PASS",
           rc == 0 and LAST_RECORD[:1] == ["PASS"] and LAST_RECORD[2]["oauth"]["state"] == "unavailable"
@@ -1557,18 +1989,60 @@ def _selftest_oauth(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> N
     sat_vol = [{"family": "f%d" % i, "prev7": 99999, "cur7": 99999, "drop_pct": 100.0, "buckets7": 9999} for i in range(40)]
     sat = build_metrics(_probe("live", _OAUTH_T0), sat_rows, sat_weekly, sat_vol, env_doc, None, None, None, "x" * 200, json.loads(json.dumps(worst)))   # a copy: fit_oauth edits in place
     sat_untrimmed = len(canary_result_log.build_record(CANARY, "PASS", 0, sat).encode("utf-8"))
+
+    def after_steps(metrics, k):
+        """A COPY of the record with the first k OAUTH_YIELD steps applied by hand."""
+        m = json.loads(json.dumps(metrics))
+        for _label, step in OAUTH_YIELD[:k]:
+            step(m["oauth"])
+        return m
+    sat_before = json.loads(json.dumps(sat))
     trimmed = fit_oauth(sat)
+    sat_need = len(sat["oauth"].get("trimmed", "").split(" to keep")[0].split(", ")) if trimmed else 0
     sat_line = canary_result_log.build_record(CANARY, "PASS", 0, sat).encode("utf-8")
     check("oauth fit: with every OTHER section saturated, the worst oauth block would push the record over the line cap (%d B > %d B)"
           % (sat_untrimmed, canary_result_log.MAX_LINE_BYTES), sat_untrimmed > canary_result_log.MAX_LINE_BYTES)
     check("oauth fit: …so the optional block yields — breakdowns dropped, totals and rate kept, the record fits (%d B) and says it trimmed"
-          % len(sat_line), trimmed and len(sat_line) <= canary_result_log.MAX_LINE_BYTES
+          % len(sat_line), lambda: trimmed and len(sat_line) <= canary_result_log.MAX_LINE_BYTES
           and "trimmed" in sat["oauth"] and sat["oauth"]["windows"]["7d"]["challenges"] == 9999
           and sat["oauth"]["windows"]["7d"]["signin_rate"] is not None
           and not any(k in sat["oauth"]["windows"]["7d"] for k in OAUTH_BREAKDOWN_KEYS))
+    # Minimality, judged by fit_oauth itself: after one step fewer it still has to trim; after as many
+    # it has nothing left to do.
+    check("oauth fit: the ladder stops at the FIRST step that fits — here %d of %d, named in order in `trimmed`, the windows kept"
+          % (sat_need, len(OAUTH_YIELD)),
+          lambda: 0 < sat_need < len(OAUTH_YIELD) and "windows" in sat["oauth"]
+          and sat["oauth"]["trimmed"].startswith(", ".join(lab for lab, _s in OAUTH_YIELD[:sat_need]) + " to keep")
+          and fit_oauth(after_steps(sat_before, sat_need - 1)) is True
+          and fit_oauth(after_steps(sat_before, sat_need)) is False)
+    # GROWTH-METER-PRINCIPAL-W1 CH2 — `principal`, `snapshot_stale` and `config` are mandatory, so they
+    # are saturated too: every count at 8 digits, every free-text field at its cap.
+    sat_principal = {"state": "recorded", "window": "1d",
+                     "principal_mix": {k: 99999999 for k in PRINCIPAL_KINDS + ("other",)},
+                     "openai_calls": 99999999, "outside_snapshot": 99999999, "openai_egress_match_pct": 99.99,
+                     "subject_present": 99999999, "subject_present_pct": 99.99, "subjects": 99999999,
+                     "subject_multi_session": 99999999}
+    sat_snapshot = {"verdict": "INDETERMINATE", "floor_pct": SNAPSHOT_MIN_MATCH_PCT, "snapshot": "s" * 40,
+                    "reason": "principal_unavailable", "streak": 99999, "detail": "d" * 100, "paged": True}
+    sat_config = {"action": "rearm_failed", "change": {"from": {"mode": "shadow", "n": 99999}, "to": {"mode": "live", "n": 99999},
+                                                      "earliest": "2026-10-12T11:24:01Z", "latest": "2026-10-12T11:24:01Z"},
+                  "state_write": "w" * 140}
+    full = build_metrics(_probe("live", _OAUTH_T0), sat_rows, sat_weekly, sat_vol, env_doc, None, None, None, "x" * 200,
+                         json.loads(json.dumps(worst)), sat_principal, sat_snapshot)
+    full["config"] = sat_config
+    full_before = json.loads(json.dumps(full))
+    full_trimmed = fit_oauth(full)
+    full_line = canary_result_log.build_record(CANARY, "PASS", 0, full).encode("utf-8")
+    check("oauth fit (CH2): with principal, snapshot_stale and config at their worst too, the whole ladder runs, the record "
+          "fits (%d B <= %d B), state and oauth_wall_at stay, and nothing outside `oauth` is touched"
+          % (len(full_line), canary_result_log.MAX_LINE_BYTES),
+          lambda: full_trimmed and len(full_line) <= canary_result_log.MAX_LINE_BYTES
+          and full["oauth"].get("state") == "recorded" and full["oauth"].get("oauth_wall_at") == _OAUTH_WALL
+          and "windows" not in full["oauth"] and full["oauth"]["trimmed"].startswith("breakdowns dropped, window bounds dropped, windows dropped")
+          and {k: v for k, v in full.items() if k != "oauth"} == {k: v for k, v in full_before.items() if k != "oauth"})
     modest = build_metrics(_probe("live", _OAUTH_T0), parse_rows(fixture), [], None, env_doc, None, None, None, "x", worst)
     check("oauth fit: a record that fits is left alone — no trim, every breakdown present",
-          fit_oauth(modest) is False and "trimmed" not in modest["oauth"]
+          lambda: fit_oauth(modest) is False and "trimmed" not in modest["oauth"]
           and all(k in modest["oauth"]["windows"]["7d"] for k in OAUTH_BREAKDOWN_KEYS))
     top = _top({"k%d" % i: 10 - i for i in range(10)})
     check("oauth size: the truncated remainder is kept as one _other count, so the total still reconciles",
@@ -1626,6 +2100,265 @@ def _selftest_oauth(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> N
     rc, out = cli("--freeze-oauth-wall", "--force")
     check("cli: --force is the override flag and is never mistaken for the ISO argument — the default (now) is written",
           rc == 0 and "STEPUP_OAUTH_WALL_VERDICT=WRITTEN" in out and json.loads(Path(cli_file).read_text())["oauth_wall_at"] != "2026-10-26T08:00:00Z")
+
+
+def _selftest_principal(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> None:
+    """GROWTH-METER-PRINCIPAL-W1 CH2 — the principal unit and record (R2.1), the snapshot page (R2.2)."""
+    import contextlib
+    import io
+    pr = rate_module()
+
+    def refuses(fn) -> bool:
+        try:
+            fn()
+        except ValueError:
+            return True
+        return False
+
+    # ── R2.1: first activations per PRINCIPAL; a caller with no recorded principal is its ip bucket ──
+    check("unit: a first activation is taken per PRINCIPAL — DISTINCT ON and ORDER BY coalesce(principal_hash, ip_hash)",
+          "DISTINCT ON (coalesce(principal_hash, ip_hash))" in PROBE_JS
+          and 'ORDER BY coalesce(principal_hash, ip_hash), "timestamp")' in PROBE_JS)
+    check("unit: the ip-bucket unit is gone from the derivation, and the deployed ip-hash version still tags every row read",
+          "DISTINCT ON (ip_hash)" not in PROBE_JS and "ORDER BY ip_hash" not in PROBE_JS
+          and "' AND ip_hash LIKE ' + q(VER + ':%')" in PROBE_JS)
+    check("probe: hands over its FREE predicate and the deployed snapshot's {prefixes, creationTime} (null when unreadable)",
+          "free: FREE" in PROBE_JS and "egress_snapshot: SNAP" in PROBE_JS and "PE.chatgptEgressSnapshot()" in PROBE_JS
+          and "free" in PROBE_KEYS and "egress_snapshot" not in PROBE_KEYS)
+
+    probe = _probe("shadow", "2026-12-12T00:00:00.000Z")
+    window = day_window_sql(probe)
+    batch = principal_sql(_FREE, window)
+    check("principal sql: ONE batch over the probe's FREE rows and the judged day — the mix, the subjects, the pend sentinel last",
+          window == "\"timestamp\" >= '2026-12-11T00:00:00Z' AND \"timestamp\" < '2026-12-12T00:00:00Z'"
+          and batch.index("'pmix'") < batch.index("'psubj'") < batch.index("'pend'")
+          and batch.count(_FREE) == 2 and batch.count(window) == 2)
+    check("principal sql: aggregates only — the subject hash stays inside the inner GROUP BY, the session hash inside "
+          "count(DISTINCT …); no ip hash, no country; what prints is counts",
+          batch.count("platform_session_hash") == 1 and "count(DISTINCT platform_session_hash)" in batch
+          and "SELECT 'psubj', count(*), count(*) FILTER (WHERE s >= 2), '', '' FROM (SELECT principal_hash," in batch
+          and "ip_hash" not in batch and "client_country" not in batch)
+    check("principal window: a reversed or unparseable day is refused, never guessed",
+          refuses(lambda: day_window_sql({"d0": "2026-12-12T00:00:00Z", "d1": "2026-12-11T00:00:00Z"}))
+          and refuses(lambda: day_window_sql({"d0": "yesterday", "d1": "2026-12-11T00:00:00Z"})))
+
+    rows_ok = "pmix|ip|120||\npmix|platform|40||\npmix|none|7||\npmix|weird|2||\npmix|odd|1||\npsubj|12|3||\npend|1|||"
+    check("principal rows: calls per kind (NULL as none), unknown kinds summed under other — never dropped; subjects and multi-session counted",
+          lambda: parse_principal_rows(rows_ok) == ({"ip": 120, "none": 7, "other": 3, "platform": 40}, 12, 3))
+    check("principal rows: no pend sentinel, or no subject row → None, never zeros",
+          lambda: parse_principal_rows(rows_ok.replace("\npend|1|||", "")) is None
+          and parse_principal_rows("pmix|ip|5||\npend|1|||") is None)
+    check("principal rows: a count that is not a non-negative integer, or a row that is not its 5 fields → None",
+          lambda: parse_principal_rows(rows_ok.replace("pmix|ip|120||", "pmix|ip|12x||")) is None
+          and parse_principal_rows(rows_ok.replace("psubj|12|3||", "psubj|12|-3||")) is None
+          and parse_principal_rows(rows_ok.replace("pmix|none|7||", "pmix|none|7|")) is None)
+
+    def leg():
+        """principal_leg through the current seam; a leg that RAISES is reported as such, never crashes the test."""
+        try:
+            return principal_leg(probe)
+        except Exception as e:  # noqa: BLE001
+            return {"state": "raised: %s" % e}, None
+
+    sent: list = []
+    g["run_sql"] = _principal_fake(lambda _s: "", principal=rows_ok, miss="2|40", subj="30|40", sent=sent)
+    rec, miss = leg()
+    check("principal leg: recorded — the mix; 40 openai calls, 2 outside the snapshot (95.0 % match); 30 carrying a subject "
+          "(75.0 %); 12 subjects, 3 of them across >= 2 sessions",
+          rec == {"state": "recorded", "window": "1d", "principal_mix": {"ip": 120, "none": 7, "other": 3, "platform": 40},
+                  "openai_calls": 40, "outside_snapshot": 2, "openai_egress_match_pct": 95.0, "subject_present": 30,
+                  "subject_present_pct": 75.0, "subjects": 12, "subject_multi_session": 3}
+          and miss is not None and (miss.numerator, miss.denominator) == (2, 40))
+    pop = "%s AND client_name = 'openai' AND egress_match IS NOT NULL" % _FREE
+    check("principal leg: each rate is population_rate's ONE statement — one population (free, openai family, a RECORDED "
+          "egress match), the judged day, its own event",
+          len(sent) == 3 and sent[0] == batch
+          and sent[1] == pr.build_sql("request_log", pop, "egress_match = 'none'", (), window)
+          and sent[2] == pr.build_sql("request_log", pop, "subject_present", (), window))
+    ok_u = True
+    for kw in ({"subj": RuntimeError("psql exit 1: column does not exist")},
+               {"principal": "pmix|ip|3||\npsubj|1|0||"},
+               {"miss": "2|forty"}):
+        g["run_sql"] = _principal_fake(lambda _s: "", **{"principal": rows_ok, "miss": "2|40", "subj": "30|40", **kw})
+        rec_u, miss_u = leg()
+        ok_u = ok_u and rec_u.get("state") == "unavailable" and bool(rec_u.get("reason")) and miss_u is None
+    check("principal leg: a statement that raises, a batch without its sentinel, a malformed rate row → unavailable, "
+          "with a reason and nothing to judge — never zeros", ok_u)
+
+    # ── R2.2: the streak, pure ──
+    def streak(state, day, verdict, reason):
+        return snapshot_streak(state, day, verdict, reason)[0]
+
+    def s2_():
+        return streak(streak(None, "2026-12-10", "FAIL", "rate_above_tolerance"), "2026-12-11", "FAIL", "rate_above_tolerance")
+    check("streak: FAIL counts consecutive runs — 1, then 2 the next day; a same-day re-run is idempotent (1 stays 1)",
+          lambda: snapshot_streak(None, "2026-12-10", "FAIL", "rate_above_tolerance")[1] is None
+          and streak(None, "2026-12-10", "FAIL", "rate_above_tolerance")["streak"] == 1
+          and streak(streak(None, "2026-12-10", "FAIL", "rate_above_tolerance"), "2026-12-10", "FAIL", "rate_above_tolerance")["streak"] == 1
+          and s2_()["streak"] == 2 and s2_()["prior_streak"] == 1)
+    check("streak: a run with nothing measured (empty_population, instrument_defect) HOLDS it — neither resets nor extends",
+          lambda: streak(s2_(), "2026-12-12", "INDETERMINATE", "empty_population")["streak"] == 2
+          and streak(s2_(), "2026-12-12", "INDETERMINATE", "instrument_defect")["streak"] == 2)
+    check("streak: PASS resets it, and so does below_floor — a measured match at or above the floor on a thin day",
+          lambda: streak(s2_(), "2026-12-12", "PASS", "within_tolerance")["streak"] == 0
+          and streak(s2_(), "2026-12-12", "INDETERMINATE", "below_floor")["streak"] == 0)
+    check("streak: a state that has judged a LATER day is an error that changes nothing",
+          lambda: snapshot_streak(s2_(), "2026-12-10", "FAIL", "rate_above_tolerance")[0] is None
+          and "after this run's day" in (snapshot_streak(s2_(), "2026-12-10", "FAIL", "rate_above_tolerance")[1] or ""))
+    real_import_path = g["_SNAPSHOT_STATE_PATH_AT_IMPORT"]
+    g["_SNAPSHOT_STATE_PATH_AT_IMPORT"] = os.path.join(tmpd, "as-if-production-streak.json")   # writable, so a refusal is the guard's
+    try:
+        refused = write_snapshot_state({"judged_day": "2026-12-12", "streak": 0, "prior_streak": 0},
+                                       path=g["_SNAPSHOT_STATE_PATH_AT_IMPORT"])
+        wrote = os.path.exists(g["_SNAPSHOT_STATE_PATH_AT_IMPORT"])
+    finally:
+        g["_SNAPSHOT_STATE_PATH_AT_IMPORT"] = real_import_path
+    check("streak: the self-test may not write the import-time (production) streak path — refused even where it is writable",
+          refused[0] is False and "refused" in refused[1] and not wrote)
+    check("registry: the page goes out as [TG, <id>, CRITICAL_PERSISTENT, -] with the id literal equal to SNAPSHOT_ALERT_ID "
+          "(what the registry's extractor reads); the clear as [TG, --clear, <id>, reason]",
+          snapshot_argv() == [WRAPPER, SNAPSHOT_ALERT_ID, "CRITICAL_PERSISTENT", "-"]
+          and snapshot_argv("r") == [WRAPPER, "--clear", SNAPSHOT_ALERT_ID, "r"] and TG == WRAPPER)
+
+    # ── main(), end to end: shadow (the activation guard never pages), the real streak file in tmpd ──
+    state_file = g["SNAPSHOT_STATE_PATH"]
+
+    def fresh():
+        if os.path.exists(state_file):
+            os.remove(state_file)
+
+    def run_day(day, miss_counts, mode="shadow", envelope=env_doc, snapshot=None, **kw):
+        LAST_FIRE.clear(); LAST_CLEAR.clear(); LAST_RECORD.clear()
+        if os.path.exists(g["CONFIG_STATE_PATH"]):
+            os.remove(g["CONFIG_STATE_PATH"])
+        if envelope is None:
+            if os.path.exists(g["ENVELOPE_PATH"]):
+                os.remove(g["ENVELOPE_PATH"])
+        else:
+            Path(g["ENVELOPE_PATH"]).write_text(json.dumps(envelope), encoding="utf-8")
+        p = _probe(mode, day + "T00:00:00.000Z")
+        if snapshot is not None:
+            p["egress_snapshot"] = snapshot
+        g["run_probe"] = lambda **_: dict(p)
+        g["run_sql"] = _principal_fake(lambda _s: fixture, **{"principal": rows_ok, "miss": miss_counts, "subj": "30|40", **kw})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                rc_ = main()
+            except Exception as e:  # noqa: BLE001 — a run that raises is reported by the checks below, never a crash
+                rc_ = "raised: %s" % e
+        return rc_, buf.getvalue(), (LAST_RECORD[2] if LAST_RECORD else {})
+
+    def last_snap() -> dict:
+        return (LAST_RECORD[2] if LAST_RECORD else {}).get("snapshot_stale", {})
+
+    fresh()
+    rc1, out1, r1 = run_day("2026-12-11", "5|40")                    # 35 of 40 inside: 87.5 %
+    check("snapshot day 1: 87.5 % matched (< 90 %) → CHATGPT_SNAPSHOT_VERDICT=FAIL, streak 1, NO page; the run is PASS, exit 0",
+          rc1 == 0 and LAST_RECORD[:1] == ["PASS"] and out1.count("CHATGPT_SNAPSHOT_VERDICT=FAIL") == 1
+          and SNAPSHOT_ALERT_ID not in LAST_FIRE and r1.get("snapshot_stale", {}).get("streak") == 1
+          and r1.get("principal", {}).get("openai_egress_match_pct") == 87.5)
+    rc2, out2, r2 = run_day("2026-12-12", "5|40")
+    body = LAST_FIRE.get(SNAPSHOT_ALERT_ID, "")
+    check("snapshot day 2: the 2nd consecutive run below the floor PAGES — the run is FAIL, exit 0, the record says paged",
+          rc2 == 0 and LAST_RECORD[:1] == ["FAIL"] and bool(body) and r2.get("snapshot_stale", {}).get("paged") is True
+          and r2.get("snapshot_stale", {}).get("streak") == 2 and out2.count("STEPUP_READOUT_VERDICT=FAIL") == 1
+          and ALERT_ID not in LAST_FIRE)
+    check("snapshot page: the rendered DETECTOR_ENVELOPE — the detector, the judged day, the measured match against the floor, "
+          "the run count, the pinned snapshot",
+          body.startswith("\U0001F6D1 %s\n" % SNAPSHOT_ALERT_ID) and "\nFAIL %s\n" % SNAPSHOT_DETECTOR in body
+          and "window=2026-12-11T00:00:00Z..2026-12-12T00:00:00Z" in body and "\nmatch_pct=87.5\n" in body
+          and "\noutside_snapshot=5\n" in body and "\nopenai_calls=40\n" in body and "\nfloor_pct=90\n" in body
+          and "\nconsecutive_runs=2\n" in body and "\nsnapshot_created=2026-12-10T23:20:01.620165\n" in body)
+    check("snapshot page: names its denominator and window, the refresh (re-fetch → commit R1.1), the ip fallback "
+          "meanwhile, and a templated action of its own",
+          "Denominator: the free metered /mcp calls of the openai client family" in body
+          and "Refresh: re-fetch https://openai.com/chatgpt-connectors.json" in body and SNAPSHOT_FILE in body
+          and "R1.1" in body and "keeps its ip bucket" in body
+          and body.rstrip().endswith("\nAction: dispatch OPS-CHATGPT-SNAPSHOT-REFRESH-W{NEXT}")
+          and "OPS-STEPUP-ACTIVATION" not in body)
+    run_day("2026-12-12", "5|40")
+    check("snapshot: a same-day re-run is idempotent — the streak stays 2, never 3",
+          last_snap().get("streak") == 2)
+    rc3, out3, r3 = run_day("2026-12-13", "0|40")
+    check("snapshot recovery: 40 of 40 matched → PASS, streak 0, the alert cleared, nothing paged",
+          rc3 == 0 and LAST_RECORD[:1] == ["PASS"] and out3.count("CHATGPT_SNAPSHOT_VERDICT=PASS") == 1
+          and r3.get("snapshot_stale", {}).get("streak") == 0 and SNAPSHOT_ALERT_ID in LAST_CLEAR and SNAPSHOT_ALERT_ID not in LAST_FIRE)
+
+    fresh()
+    run_day("2026-12-11", "3|10")                                    # a thin day still FAILs: 7 of 10 inside
+    thin_fail = last_snap().get("streak") == 1 and last_snap()["verdict"] == "FAIL"
+    rce, oute, re_ = run_day("2026-12-12", "0|0")                     # nothing recorded (e.g. METER_PRINCIPAL=ip)
+    held = (rce == 0 and LAST_RECORD[:1] == ["PASS"] and oute.count("CHATGPT_SNAPSHOT_VERDICT=INDETERMINATE") == 1
+            and re_.get("snapshot_stale", {}).get("reason") == "empty_population" and re_.get("snapshot_stale", {}).get("streak") == 1
+            and SNAPSHOT_ALERT_ID not in LAST_CLEAR)
+    run_day("2026-12-13", "5|40")
+    check("snapshot: a rate above tolerance FAILs at any volume; an empty day HOLDS the streak (the empty run stays PASS); "
+          "FAIL, empty, FAIL pages",
+          thin_fail and held and SNAPSHOT_ALERT_ID in LAST_FIRE and last_snap().get("streak") == 2)
+    fresh()
+    run_day("2026-12-11", "5|40")
+    run_day("2026-12-12", "0|10")                                    # 10 of 10 inside, below the volume floor
+    reset = (last_snap().get("reason") == "below_floor"
+             and last_snap().get("streak") == 0 and SNAPSHOT_ALERT_ID in LAST_CLEAR)
+    run_day("2026-12-13", "5|40")
+    check("snapshot: a thin day measured at or above the floor (below_floor) RESETS the streak — FAIL, thin-but-matched, "
+          "FAIL does not page", reset and SNAPSHOT_ALERT_ID not in LAST_FIRE and last_snap().get("streak") == 1)
+
+    # ── the judgment that could not be made is never a quiet PASS; the activation record never moves ──
+    fresh()
+    _rc, _o, normal = run_day("2026-12-12", "0|40")
+    fresh()
+    rcu, outu, ru = run_day("2026-12-12", "0|40", subj=RuntimeError("psql exit 1: column does not exist"))
+    check("snapshot: with the principal record unavailable the judgment cannot be made — CHATGPT_SNAPSHOT_VERDICT and the "
+          "run are INDETERMINATE (exit 3), and every activation field of the record is what it would have been",
+          rcu == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and outu.count("CHATGPT_SNAPSHOT_VERDICT=INDETERMINATE") == 1
+          and ru.get("principal", {}).get("state") == "unavailable"
+          and ru.get("snapshot_stale", {}).get("reason") == "principal_unavailable" and not LAST_FIRE
+          and {k: v for k, v in ru.items() if k not in ("principal", "snapshot_stale")}
+          == {k: v for k, v in normal.items() if k not in ("principal", "snapshot_stale")})
+    Path(state_file).write_text("{not json", encoding="utf-8")
+    rcr, _o, rr = run_day("2026-12-12", "0|40")
+    check("snapshot: an unreadable streak state restarts at 0 and the run is INDETERMINATE (a lost streak is a judgment not "
+          "made); the state is rewritten whole",
+          rcr == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and "unreadable" in rr.get("snapshot_stale", {}).get("detail", "")
+          and (load_snapshot_state()[0] or {}).get("streak") == 0)
+    ahead_state = {"judged_day": "2026-12-20", "streak": 1, "prior_streak": 0, "verdict": "FAIL", "reason": "rate_above_tolerance"}
+    Path(state_file).write_text(json.dumps(ahead_state), encoding="utf-8")
+    rca, _o, ra = run_day("2026-12-12", "5|40")
+    check("snapshot: a streak state that has judged a LATER day is INDETERMINATE, left untouched, and pages nothing",
+          rca == 3 and ra.get("snapshot_stale", {}).get("reason") == "state_ahead" and not LAST_FIRE
+          and json.loads(Path(state_file).read_text(encoding="utf-8")) == ahead_state)
+    g["SNAPSHOT_STATE_PATH"] = os.path.join(tmpd, "no-such-dir", "snapshot-streak.json")
+    try:
+        rcw, _o, rw = run_day("2026-12-12", "0|40")
+    finally:
+        g["SNAPSHOT_STATE_PATH"] = state_file
+    check("snapshot: a streak that cannot be written is INDETERMINATE — never a quiet PASS",
+          rcw == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and "not written" in rw.get("snapshot_stale", {}).get("detail", ""))
+    fresh()
+    prose = {"prefixes": 400, "creationTime": "one two three four five six seven eight"}
+    run_day("2026-12-11", "5|40", snapshot=prose)
+    rcp, _o, rp = run_day("2026-12-12", "5|40", snapshot=prose)
+    check("snapshot: an envelope the DETECTOR_ENVELOPE contract refuses never pages — INDETERMINATE, exit 3, envelope_refused",
+          rcp == 3 and not LAST_FIRE and rp.get("snapshot_stale", {}).get("reason") == "envelope_refused"
+          and rp.get("snapshot_stale", {}).get("detail", "").startswith("DETECTOR_ENVELOPE refused a self-built envelope"))
+    fresh()
+    run_day("2026-12-11", "5|40", mode="live", envelope=None)
+    rcl, outl, _r = run_day("2026-12-12", "5|40", mode="live", envelope=None)
+    check("verdict precedence: in live with an undecidable activation guard, the snapshot page still fires and the run is "
+          "FAIL (a page was handed over), exit 0 — not INDETERMINATE",
+          rcl == 0 and LAST_RECORD[:1] == ["FAIL"] and SNAPSHOT_ALERT_ID in LAST_FIRE and ALERT_ID not in LAST_FIRE
+          and "activation guard cannot decide" in outl)
+    LAST_FIRE.clear(); LAST_RECORD.clear()
+    g["run_probe"] = lambda **_: (_ for _ in ()).throw(RuntimeError("docker exec failed"))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rcn = main()
+    check("token: CHATGPT_SNAPSHOT_VERDICT prints exactly once on every run, the unreadable probe included",
+          rcn == 3 and buf.getvalue().count("CHATGPT_SNAPSHOT_VERDICT=") == 1
+          and "CHATGPT_SNAPSHOT_VERDICT=INDETERMINATE" in buf.getvalue())
+    fresh()
 
 
 def self_test() -> int:
@@ -1906,7 +2639,8 @@ def self_test() -> int:
     # so their SHAPE is asserted here (a hermetic self-test is blind to exactly what its seam replaces).
     check("probe: derives set A from the deployed platform-egress module with the app's own hashIp",
           "require('/app/dist/lib/analytics.js')" in PROBE_JS
-          and "require('/app/dist/lib/platform-egress.js').anthropicEgressNetworks().map((n) => hashIp(n))" in PROBE_JS)
+          and "const PE = require('/app/dist/lib/platform-egress.js');" in PROBE_JS
+          and "PE.anthropicEgressNetworks().map((n) => hashIp(n))" in PROBE_JS)
     check("probe: no egress range is mirrored here", "160.79" not in PROBE_JS)
     check("probe: chat_attempts_30d is ONE query — total is one distinct count over the union of both predicates",
           PROBE_JS.count("'chat_30d'") == 1 and PROBE_JS.count("count(DISTINCT c) FILTER") == 3
@@ -1917,8 +2651,9 @@ def self_test() -> int:
           and "q(T30) + ' AND \"timestamp\" < ' + q(D1)" in PROBE_JS and "q(T30) + '::timestamptz AND ts < ' + q(D1)" in PROBE_JS)
     check("probe: the metered predicate is the app's billablePredicate()", "billablePredicate()" in PROBE_JS)
     check("probe: mode and N come from the deployed plans module", "plans.resolveStepupMode(process.env)" in PROBE_JS and "FREE_KEYLESS_MONTHLY_CALLS_RULED" in PROBE_JS)
-    check("probe: ONE first-activation CTE — each bucket's earliest row (DISTINCT ON), counted per family + UTC day",
-          PROBE_JS.count("DISTINCT ON (ip_hash)") == 1 and "ORDER BY ip_hash, \"timestamp\")" in PROBE_JS
+    check("probe: ONE first-activation CTE — each principal's earliest row (DISTINCT ON), counted per family + UTC day",
+          PROBE_JS.count("DISTINCT ON (coalesce(principal_hash, ip_hash))") == 1
+          and "ORDER BY coalesce(principal_hash, ip_hash), \"timestamp\")" in PROBE_JS
           and "to_char(first_ts::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD')" in PROBE_JS and "'actw'" not in PROBE_JS)
     check("probe: the series ends at REF and starts at the guard's lookback (STEPUP_SERIES_FROM) or REF - WEEKS weeks",
           "process.env.STEPUP_REF_ISO" in PROBE_JS and "process.env.STEPUP_SERIES_FROM" in PROBE_JS
@@ -1945,7 +2680,9 @@ def self_test() -> int:
     real_probe, real_sql, real_env_path = g["run_probe"], g["run_sql"], g["ENVELOPE_PATH"]
     real_wall_path = g["OAUTH_WALL_PATH"]
     real_state_path = g["CONFIG_STATE_PATH"]
+    real_snap_path = g["SNAPSHOT_STATE_PATH"]
     tmpd = tempfile.mkdtemp(prefix="stepup-env-")
+    g["SNAPSHOT_STATE_PATH"] = os.path.join(tmpd, "snapshot-streak.json")    # never the host's real streak
     try:
         # The ENVELOPE: frozen once from request_log at the flip, refused on overwrite.
         g["ENVELOPE_PATH"] = os.path.join(tmpd, "envelope.json")
@@ -1984,8 +2721,9 @@ def self_test() -> int:
 
         def run_main(mode, ref, actd_spec, envelope=env_doc, version="v2", state=None, n=20):
             LAST_FIRE.clear(); LAST_RECORD.clear()
-            if os.path.exists(g["CONFIG_STATE_PATH"]):
-                os.remove(g["CONFIG_STATE_PATH"])
+            for state_path in (g["CONFIG_STATE_PATH"], g["SNAPSHOT_STATE_PATH"]):
+                if os.path.exists(state_path):
+                    os.remove(state_path)
             if state is not None:
                 Path(g["CONFIG_STATE_PATH"]).write_text(json.dumps(state), encoding="utf-8")
             if envelope is None:
@@ -2003,7 +2741,7 @@ def self_test() -> int:
                 asked["series_from"] = series_from
                 return {**_probe(mode, ref, version), "n": n}
             g["run_probe"] = probe_fn
-            g["run_sql"] = lambda _sql: fixture + "\n" + _actd(actd_spec)
+            g["run_sql"] = _principal_fake(lambda _sql: fixture + "\n" + _actd(actd_spec))
             rc = main()
             return rc, asked
 
@@ -2121,7 +2859,7 @@ def self_test() -> int:
             LAST_FIRE.clear(); LAST_RECORD.clear()
             g["run_probe"] = lambda series_from=None, ref_iso=None, weeks=None, **_: {
                 **_probe("live", "2026-11-30T00:00:00.000Z"), "n": 30, "weeks": weeks or 2}
-            g["run_sql"] = sql
+            g["run_sql"] = _principal_fake(sql)      # the principal leg's statements never reach the counter
             try:
                 return main()
             finally:
@@ -2138,10 +2876,12 @@ def self_test() -> int:
         check("main(): an unreadable probe is INDETERMINATE, exit 3, and pages nothing",
               rc == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and not LAST_FIRE)
         _selftest_oauth(check, g, tmpd, env_doc, fixture)
+        _selftest_principal(check, g, tmpd, env_doc, fixture)
     finally:
         g["run_probe"], g["run_sql"], g["ENVELOPE_PATH"] = real_probe, real_sql, real_env_path
         g["OAUTH_WALL_PATH"] = real_wall_path
         g["CONFIG_STATE_PATH"] = real_state_path
+        g["SNAPSHOT_STATE_PATH"] = real_snap_path
         shutil.rmtree(tmpd, ignore_errors=True)
     _selftest_log(check)
     if ran == 0:
