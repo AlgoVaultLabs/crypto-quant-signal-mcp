@@ -40,13 +40,13 @@ import {
   type SubscriberProfileRow,
 } from './subscriber-attribution.js';
 import { countActiveSubscriptionsByTier, type ActiveSubscriberTierCensus } from './stripe.js';
-import { getUsageStats } from './analytics.js';
+import { getUsageStats, type hashPlatformId } from './analytics.js';
 import { classifySource, mediumForSource, type AttributionSource } from './attribution-sources.js';
 // OPS-X402-WALLET-ATTRIBUTION-W1: operator self-settle wallets are excluded from the distinct-
 // paying-wallet CONVERSION metric (instrumentation_artifact); operator display is truncated.
 import { externalPayerSql, settledPaymentSql, truncateWallet } from './x402-operator-wallets.js';
 // The cutover date is DERIVED, never a second literal (single-derivation rule).
-import { FLAT_BILLING_CUTOVER_DATE } from './call-class.js';
+import { FLAT_BILLING_CUTOVER_DATE, billablePredicate } from './call-class.js';
 // FUNNEL-TRUTH-AND-PAID-ATTRIBUTION-W1 CH3: the ONE definition of checkout intent. A pure LEAF —
 // all four derivations in this file project from it rather than re-writing the predicate.
 import {
@@ -1036,6 +1036,11 @@ export interface FunnelScoreboard {
     attributed_upgrades: number | null;
     elicitation: { handshaking: number; capable: number; no_handshake: number; capable_share: number | null; low_sample: boolean };
   };
+  /**
+   * GROWTH-METER-PRINCIPAL-W1 CH2 R2.3 — ADD-ONLY: activation and retention counted in PEOPLE where a
+   * principal is recorded. `null` = its read failed (a warning says why), never a silent zero.
+   */
+  principal_funnel: PrincipalFunnel | null;
   daily: Array<{ date: string; signup_intent: number; conversions: number }>;
   warnings: string[];
 }
@@ -1145,6 +1150,131 @@ export async function computeLifecyclePanel(
     warnings.push(`lifecycle panel unavailable: ${err instanceof Error ? err.message : String(err)}`);
     return empty;
   }
+}
+
+// ── GROWTH-METER-PRINCIPAL-W1 CH2 R2.3: the principal panel ──────────────────
+//
+// The funnels above count SESSIONS and the meter used to count network addresses, so one ChatGPT
+// egress /24 was one "user". `request_log.principal_hash` (migration 061) records the person instead:
+// a ChatGPT subject, HMAC'd in its own domain. This panel reads ONLY those rows; every caller without
+// a principal (key, OAuth, ip) stays in the session-unit funnel above, which is not re-keyed.
+
+/**
+ * Migration 061 added the principal columns on this day and backfilled nothing, so no earlier row
+ * can carry a principal: the bound loses nothing, and it keeps the read on the partial index
+ * `idx_request_log_external_ts` instead of the whole of it (measured on signal-1, 2026-12-11).
+ */
+export const PRINCIPAL_RECORDED_FROM_ISO = '2026-12-11T00:00:00.000Z';
+
+/** A principal's channel, read from its hash domain. Typed against the writer's domain list. */
+const PRINCIPAL_CHANNELS: ReadonlyArray<{ domain: Parameters<typeof hashPlatformId>[0]; channel: string }> = [
+  { domain: 'oai-subject-v1', channel: 'chatgpt' },
+];
+const UNKNOWN_PRINCIPAL_CHANNEL = 'unknown_platform';
+const CHATGPT_CHANNEL = 'chatgpt';
+
+/** The channel of one recorded principal hash; a domain this file does not name is its own channel. */
+export function principalChannel(hash: string): string {
+  for (const c of PRINCIPAL_CHANNELS) if (hash.startsWith(`${c.domain}:`)) return c.channel;
+  return UNKNOWN_PRINCIPAL_CHANNEL;
+}
+
+export interface PrincipalFunnel {
+  unit: 'principal';
+  window: { key: FunnelWindow; from: string };
+  /** The earliest recorded call of any principal (ISO), or null when none is recorded yet. */
+  recorded_from: string | null;
+  /** Principals whose FIRST recorded metered call falls inside the window. */
+  activated: number;
+  by_channel: Array<{ channel: string; principals: number; activated: number; low_confidence: boolean; retention: RetentionCurve }>;
+  chatgpt_by_country: Array<{ country: string; activated: number }>;
+  basis: string;
+}
+
+const PRINCIPAL_BASIS =
+  'unit = principal: one ChatGPT user (its anonymized subject, request_log.principal_hash), recorded on /mcp '
+  + 'since migration 061, forward-only. Metered calls only, internal bot excluded. Activated = the FIRST recorded '
+  + 'call falls in the window, so a user who called before recording began counts as new until history accrues. '
+  + 'Retention runs over every recorded principal of the channel. Callers without a principal (key, OAuth, ip) '
+  + 'stay in the session-unit funnel above.';
+
+/**
+ * R2.3 — one read, aggregates folded in JS (dual-backend: no date functions). Fail-open: a failed read
+ * is `null` plus a warning; an empty table is an honest zero panel. No hash leaves this function.
+ */
+export async function getPrincipalFunnel(
+  window: FunnelWindow,
+  deps: ScoreboardDeps,
+  warnings: string[],
+): Promise<PrincipalFunnel | null> {
+  const nowMs = deps.now();
+  const fromIso = windowIso(window, nowMs);
+  const fromMs = Date.parse(fromIso);
+  const bill = billablePredicate() ?? { sql: '1 = 0', params: [] };
+  let rows: Array<{ principal_hash: unknown; client_country: unknown; first_ts: unknown; last_ts: unknown }>;
+  try {
+    rows = await deps.query(
+      `SELECT principal_hash, client_country, MIN("timestamp") AS first_ts, MAX("timestamp") AS last_ts`
+      + ` FROM request_log WHERE is_bot_internal = false AND "timestamp" >= ? AND principal_hash IS NOT NULL`
+      + ` AND ${bill.sql} GROUP BY principal_hash, client_country`,
+      [PRINCIPAL_RECORDED_FROM_ISO, ...bill.params],
+    );
+  } catch (err) {
+    warnings.push(`principal_funnel read failed: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+
+  // Fold the (principal, country) groups into one record per principal: its first and last call,
+  // and the country its FIRST call carried.
+  const byPrincipal = new Map<string, { first: number; last: number; country: string | null }>();
+  for (const r of rows) {
+    const first = toEpochMs(r.first_ts);
+    const last = toEpochMs(r.last_ts);
+    if (typeof r.principal_hash !== 'string' || first === null || last === null) continue;
+    const country = typeof r.client_country === 'string' && r.client_country !== '' ? r.client_country : null;
+    const seen = byPrincipal.get(r.principal_hash);
+    if (!seen) { byPrincipal.set(r.principal_hash, { first, last, country }); continue; }
+    if (first < seen.first) { seen.first = first; seen.country = country; }
+    if (last > seen.last) seen.last = last;
+  }
+
+  const channels = new Map<string, Array<{ first: number; last: number }>>();
+  const countries = new Map<string, number>();
+  let activated = 0;
+  let earliest: number | null = null;
+  for (const [hash, p] of byPrincipal) {
+    const channel = principalChannel(hash);
+    const list = channels.get(channel) ?? [];
+    list.push(p);
+    channels.set(channel, list);
+    earliest = earliest === null ? p.first : Math.min(earliest, p.first);
+    if (p.first < fromMs) continue;
+    activated += 1;
+    if (channel === CHATGPT_CHANNEL) {
+      const c = p.country ?? 'unknown';
+      countries.set(c, (countries.get(c) ?? 0) + 1);
+    }
+  }
+
+  const by_channel = [...channels].map(([channel, list]) => ({
+    channel,
+    principals: list.length,
+    activated: list.filter((p) => p.first >= fromMs).length,
+    low_confidence: lowConfidence(list.length),
+    retention: computeRetentionCurve(list.map((p) => ({ firstSeenMs: p.first, lastSeenMs: p.last })), nowMs),
+  })).sort((a, b) => b.activated - a.activated || (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0));
+  const chatgpt_by_country = [...countries].map(([country, n]) => ({ country, activated: n }))
+    .sort((a, b) => b.activated - a.activated || (a.country < b.country ? -1 : a.country > b.country ? 1 : 0));
+
+  return {
+    unit: 'principal',
+    window: { key: window, from: fromIso },
+    recorded_from: earliest === null ? null : new Date(earliest).toISOString(),
+    activated,
+    by_channel,
+    chatgpt_by_country,
+    basis: PRINCIPAL_BASIS,
+  };
 }
 
 // ── Dependency injection ──────────────────────────────────────────────────────
@@ -1443,6 +1573,8 @@ export async function getFunnelScoreboard(
   // telemetry, and a scoreboard that 500s because one add-only section could not be computed is
   // worse than a scoreboard that says it could not compute it. Failures land in `warnings`.
   const lifecycle = await computeLifecyclePanel(deps, srcThresholdMs, warnings);
+  // GROWTH-METER-PRINCIPAL-W1 CH2 R2.3 — add-only, fail-open like the lifecycle panel.
+  const principal_funnel = await getPrincipalFunnel(window, deps, warnings);
 
   return {
     computed_at: nowIso,
@@ -1462,6 +1594,7 @@ export async function getFunnelScoreboard(
     agent_funnel,
     hold_upside,
     source_channels,
+    principal_funnel,
     daily,
     warnings,
   };

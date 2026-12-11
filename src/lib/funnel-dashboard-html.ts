@@ -205,6 +205,18 @@ export function renderFunnelDashboardHtml(): string {
     "    table(el('rt-tier'),['Tier','d7','d14','d30','d90','sessions'],[['\\ud83d\\udfe2 Free',pct(rt.by_tier.free.d7),pct(rt.by_tier.free.d14),pct(rt.by_tier.free.d30),d90(rt.by_tier.free),f(rt.by_tier.free.cohort_size)],['\\ud83d\\udcb3 Paid',pct(rt.by_tier.paid.d7),pct(rt.by_tier.paid.d14),pct(rt.by_tier.paid.d30),d90(rt.by_tier.paid),f(rt.by_tier.paid.cohort_size)]]);",
     "    table(el('rt-channel'),['Channel (conn ?src=)','d7','d14','d30','d90','sessions'],rt.by_channel.map(function(x){return [x.channel,pct(x.curve.d7),pct(x.curve.d14),pct(x.curve.d30),d90(x.curve),f(x.curve.cohort_size)];}));",
     "    el('rt-note').textContent='Overall (excl. bot) d7 '+pct(rt.overall.d7)+' \\u00b7 internal excluded '+f(rt.internal_excluded)+' \\u00b7 '+rt.coverage_caveat;}",
+    // GROWTH-METER-PRINCIPAL-W1 CH2 R2.3 — the principal panel, built in script and only when the
+    // payload carries the key: a payload without it renders the same document as before.
+    "  var pf=d.principal_funnel,pw=el('pf-wrap');",
+    "  if(pf===undefined){if(pw)pw.parentNode.removeChild(pw);}else{",
+    "    if(!pw){pw=document.createElement('div');pw.id='pf-wrap';var rn=el('rt-note');rn.parentNode.insertBefore(pw,rn.nextSibling);}",
+    "    pw.innerHTML='';var ph=document.createElement('div');ph.className='st';ph.textContent='Principals \\u2014 activation & retention by channel, counted in people where a principal is recorded';pw.appendChild(ph);",
+    "    if(pf===null){var pu=document.createElement('div');pu.className='muted';pu.textContent='Principal panel unavailable: its read failed (see warnings).';pw.appendChild(pu);}else{",
+    "      var pc=document.createElement('div');pw.appendChild(pc);table(pc,['Channel (principal)','Activated','Principals','d7','d14','d30','d90'],(pf.by_channel||[]).map(function(c){var r=c.retention||{};return [c.channel,f(c.activated),f(c.principals)+(c.low_confidence?' n<30':''),pct(r.d7),pct(r.d14),pct(r.d30),pct(r.d90)];}));",
+    "      var pl=document.createElement('div');pl.className='muted';pl.textContent='ChatGPT activations by country (of the first recorded call)';pw.appendChild(pl);",
+    "      var pk=document.createElement('div');pw.appendChild(pk);table(pk,['Country','Activated'],(pf.chatgpt_by_country||[]).map(function(x){return [x.country,f(x.activated)];}));",
+    "      var pn=document.createElement('div');pn.className='muted';pn.textContent='Activated '+f(pf.activated)+' \\u00b7 recorded from '+(pf.recorded_from||'\\u2014')+' \\u00b7 '+pf.basis;pw.appendChild(pn);}",
+    "  }",
     "  var ca=d.client_activity_24h;if(ca){var rawTop=f(ca.calls.raw_api)+(ca.calls.raw_api_top1_pct!=null?(' (top client '+ca.calls.raw_api_top1_pct+'%)'):'');var tgb=ca.calls.tg_bot_breakdown;",
     "    table(el('client'),['Client type','Calls (24h)','Sessions (24h)'],[['Total',f(ca.calls.total),f(ca.sessions.total)],['\\ud83d\\udfe2 Recognized',f(ca.calls.recognized),f(ca.sessions.recognized)],['\\ud83d\\udd0c Raw API',rawTop,f(ca.sessions.raw_api)],['\\ud83d\\udcb3 Paid',f(ca.calls.paid),f(ca.sessions.paid)],['\\u00a0\\u00a0\\u21b3 subscription',f(ca.calls.paid_subscription),f(ca.sessions.paid_subscription)],['\\u00a0\\u00a0\\u21b3 x402/a2mcp',f(ca.calls.paid_x402),f(ca.sessions.paid_x402)],['\\ud83d\\udd01 TG bot',f(ca.calls.tg_bot)+' (W'+f(tgb.watch)+'\\u00b7SW'+f(tgb.scanwatch)+'\\u00b7S'+f(tgb.scan)+')',f(ca.sessions.tg_bot_subscribers)+' subs']]);}",
     "  var dr=(d.daily||[]).slice().reverse().map(function(x){return [x.date,x.signup_intent,x.conversions];});table(el('daily'),['Date','Subscribe clicks','Conversions'],dr);",
