@@ -17,10 +17,15 @@
 -- city or coordinate is ever stored.
 --
 -- EVERY COLUMN IS NULLABLE WITH NO DEFAULT, and no constraint is added: catalog-only on PostgreSQL 16
--- (ACCESS EXCLUSIVE for microseconds, no rewrite, no validation scan), and the INSERT the previously
--- deployed code runs names its 18 columns, so it keeps working unchanged across the ALTER (proved by
--- the pre-apply replay: the edcf7162 INSERT inside the transaction, then ROLLBACK). No new table, so
--- ownership (algovault_app) and grants (aoe_readonly's table-level SELECT) are inherited.
+-- (ACCESS EXCLUSIVE for microseconds, no rewrite, no validation scan). The INSERT the deployed code
+-- runs names none of these six columns, so it keeps working across the ALTER; a nullable column takes
+-- NULL. That is checked before the apply, not assumed: ONE `psql -v ON_ERROR_STOP=1` transaction runs
+-- these ALTERs, then the deployed INSERT (its text from the SHA /api/ops/build reports) and this
+-- wave's 24-column INSERT, each with a fake sentinel row and RETURNING its id, then ROLLBACK and a
+-- count of those ids. REPLAY_OK only on exit 0, both ids returned, and a count of 0; an SQL error
+-- (exit 3) is REPLAY_FAIL. The same harness is first shown to fail: without the ALTER, an INSERT
+-- naming an absent column must give REPLAY_FAIL. No new table, so ownership (algovault_app) and
+-- grants (aoe_readonly's table-level SELECT) are inherited.
 -- FORWARD-ONLY: nothing is backfilled.
 --
 -- PRE-APPLIED via SSH BEFORE the code lands — required, not tidiness: the app's ALTERs run
