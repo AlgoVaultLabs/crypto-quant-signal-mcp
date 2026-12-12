@@ -67,7 +67,7 @@ const SESSION = 'v1/sess-RAW-2b9d';
 const chatgpt = (over: Record<string, unknown> = {}) =>
   msg({ 'openai/subject': SUBJECT, 'openai/session': SESSION, 'openai/userLocation': { country: 'us', city: 'Springfield' }, ...over });
 
-const derive = (o: { license?: LicenseInfo; ip?: string | null; ua?: string | null; message?: Record<string, unknown> | null; authorization?: string; mode?: string }) =>
+const derive = (o: { license?: LicenseInfo; ip?: string | null; ua?: string | null; message?: Record<string, unknown> | null; authorization?: string; mode?: string; edgeExact?: boolean }) =>
   resolveCallerPrincipal({
     license: o.license ?? anonymous,
     authorization: o.authorization,
@@ -75,6 +75,7 @@ const derive = (o: { license?: LicenseInfo; ip?: string | null; ua?: string | nu
     userAgent: o.ua === undefined ? OPENAI_UA : o.ua,
     message: o.message === undefined ? chatgpt() : o.message,
     env: o.mode === undefined ? {} : { METER_PRINCIPAL: o.mode },
+    ...(o.edgeExact === undefined ? {} : { edgeExact: o.edgeExact }),
   });
 
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -224,6 +225,60 @@ describe('SPOOF_REFUSED — every condition is necessary; a missing one is today
   it('without a usable hash key the derivation refuses (undefined → ip), it never throws', async () => {
     vi.stubEnv('ALGOVAULT_IP_HASH_KEY', '');
     await expect(derive({ mode: 'platform' })).resolves.toBeUndefined();
+  });
+});
+
+// ── GROWTH-METER-EXACT-RANGE-W1 R3 — `exact`: a partly-covered /24, trusted on its full address ──
+// `edgeExact` is edge-client.ts's ingress verdict (the full address lies in a published prefix of the
+// caller's own /24); its own fail-closed table lives in edge-client.test.ts.
+
+describe('EXACT — partial ∧ edgeExact → exact, and platform is granted on whole ∨ exact', () => {
+  it('a ChatGPT caller on a partly-covered /24 whose address checked out is a platform principal', async () => {
+    for (const ip of [PARTIAL_IP, '74.7.36.0', '100.31.168.0']) {
+      const p = (await derive({ ip, edgeExact: true })) as CallerPrincipal;
+      expect(p).toMatchObject({ kind: 'platform', provider: 'chatgpt', basis: 'ip', subjectPresent: true, egressMatch: 'exact', country: 'US' });
+      expect(p.hash).toBe(hashPlatformId('oai-subject-v1', SUBJECT));
+    }
+  });
+
+  it('basis follows the mode exactly as on a whole /24: observe meters on ip, platform on the subject', async () => {
+    expect((await derive({ ip: PARTIAL_IP, edgeExact: true, mode: 'observe' }))?.basis).toBe('ip');
+    expect((await derive({ ip: PARTIAL_IP, edgeExact: true, mode: 'platform' }))?.basis).toBe('subject');
+    const exact = await derive({ ip: PARTIAL_IP, edgeExact: true, mode: 'platform' });
+    const whole = await derive({ ip: WHOLE_IP, mode: 'platform' });
+    expect(exact?.hash).toBe(whole?.hash);
+    expect(meterBucketId(exact, 'v2:a1a1b2b2a1a1b2b2')).toBe(exact!.hash);
+  });
+
+  it('exact still needs every other condition: openai client, a bounded subject, no credential, mode ≠ ip', async () => {
+    expect(await derive({ ip: PARTIAL_IP, edgeExact: true, ua: 'curl/8.4.0', mode: 'platform' })).toMatchObject({ kind: 'ip', basis: 'ip', hash: null, egressMatch: 'exact' });
+    expect(await derive({ ip: PARTIAL_IP, edgeExact: true, message: msg(), mode: 'platform' })).toMatchObject({ kind: 'ip', subjectPresent: false, egressMatch: 'exact' });
+    expect(await derive({ ip: PARTIAL_IP, edgeExact: true, license: keyed, mode: 'platform' })).toMatchObject({ kind: 'key', basis: 'key', egressMatch: 'exact' });
+    expect(await derive({ ip: PARTIAL_IP, edgeExact: true, mode: 'ip' })).toBeUndefined();
+  });
+});
+
+describe('FAIL_CLOSED — without the ingress verdict a partial /24 stays partial; whole and none never move', () => {
+  it('partial without edgeExact (absent or false) → partial, ip', async () => {
+    for (const edgeExact of [undefined, false]) {
+      expect(await derive({ ip: PARTIAL_IP, edgeExact, mode: 'platform' })).toMatchObject({ kind: 'ip', basis: 'ip', hash: null, egressMatch: 'partial' });
+    }
+  });
+
+  it('only a boolean true counts: a truthy non-boolean is not a verdict', async () => {
+    for (const v of ['true', 1, {}, [true]]) {
+      expect(await derive({ ip: PARTIAL_IP, edgeExact: v as never, mode: 'platform' })).toMatchObject({ kind: 'ip', egressMatch: 'partial' });
+    }
+  });
+
+  it('a whole /24 is whole and a none /24 (or IPv6, or no address) is none, whatever edgeExact says', async () => {
+    for (const edgeExact of [undefined, false, true]) {
+      expect(await derive({ ip: WHOLE_IP, edgeExact, mode: 'platform' })).toMatchObject({ kind: 'platform', egressMatch: 'whole' });
+      expect(await derive({ ip: WHOLE_IP_2, edgeExact, mode: 'platform' })).toMatchObject({ kind: 'platform', egressMatch: 'whole' });
+      for (const ip of [NONE_IP, '198.51.100.0', ANTHROPIC_IP, '2001:db8::1', '', null]) {
+        expect(await derive({ ip, edgeExact, mode: 'platform' })).toMatchObject({ kind: 'ip', basis: 'ip', egressMatch: 'none' });
+      }
+    }
   });
 });
 

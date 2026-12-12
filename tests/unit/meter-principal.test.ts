@@ -422,7 +422,7 @@ describe('Q1 — index.ts derives the principal ONCE and every consumer reads th
     const at = src.indexOf('resolveCallerPrincipal(');
     expect(at).toBeGreaterThan(src.indexOf('const ipHash = hashIp(clientIp(req)'));
     expect(at).toBeLessThan(src.indexOf('await applyChallenge('));
-    expect(src).toMatch(/const principal = await resolveCallerPrincipal\(\{ license, authorization: req\.headers\.authorization, ip: clientIp\(req\), userAgent: req\.headers\['user-agent'\], message: rc\.message \}\);/);
+    expect(src).toMatch(/const principal = await resolveCallerPrincipal\(\{ license, authorization: req\.headers\.authorization, ip: clientIp\(req\), userAgent: req\.headers\['user-agent'\], message: rc\.message, edgeExact: edgeExact\(req\) \}\);/);
     expect(src).toMatch(/requestContext\.run\(\{ license, sessionId, ipHash, principal, /);
     expect(src.match(/from '\.\/lib\/caller-principal\.js'/g)).toHaveLength(1);
   });

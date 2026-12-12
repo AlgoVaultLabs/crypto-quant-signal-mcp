@@ -1,0 +1,69 @@
+/**
+ * GROWTH-METER-EXACT-RANGE-W1 R2 — the caller's FULL address: read ONCE at ingress, then gone.
+ *
+ * Cloudflare masks CF-Connecting-IP to the /24 (measured 2026-07-29), and that mask STANDS for
+ * metering and storage. Mr.1 2026-12-12 (P3 A) allows one in-memory check on top of it. When
+ * X-Forwarded-For holds ONE element — the client sent none, so the whole header is the address
+ * Cloudflare wrote — Caddy copies it into `X-AV-Edge-Client`; anything else arrives as "-"
+ * (Caddyfile, api block, Plan-Mode ruling Q4). This middleware:
+ *
+ *   - deletes the header from `req.headers`, `req.headersDistinct` and `req.rawHeaders` (the MCP SDK
+ *     builds its Headers from rawHeaders) under EVERY mode, so neither Caddy's value nor a client-sent
+ *     copy reaches anything downstream;
+ *   - unless METER_PRINCIPAL=ip, keeps ONE yes/no — `chatgptExactMatch(value, clientIp(req))`: the
+ *     address lies in a published ChatGPT prefix of the caller's own partly-covered /24 — in a
+ *     WeakMap keyed by the request, read back by the /mcp principal derivation via `edgeExact(req)`.
+ *
+ * Mounted directly after `refuseEncodedBodiesFromEnv()` and before every other app statement
+ * (index.ts; ruling Q1, pinned by edge-client.test.ts): nothing ahead of it reads or logs a header.
+ * It never logs, never writes, never throws: any failure is `false`, today's /24 bucket.
+ */
+import type { IncomingMessage } from 'node:http';
+import type { RequestHandler } from 'express';
+import { clientIp } from './client-ip.js';
+import { resolveMeterPrincipalMode } from './caller-principal.js';
+import { chatgptExactMatch } from './platform-egress.js';
+
+const HEADER = 'x-av-edge-client';
+const EXACT = new WeakMap<object, true>();
+
+/** Remove the header from every view of the request; return the value Node parsed, if any. */
+function strip(req: IncomingMessage): string | undefined {
+  // Both views are lazy and cache over rawHeaders with a stored count: read them BEFORE splicing
+  // rawHeaders, or a view built later is half-built and its read throws (measured, node 24).
+  let value: unknown;
+  try {
+    const headers = req.headers;
+    value = headers[HEADER];
+    delete headers[HEADER];
+  } catch { /* no usable view: nothing to read there */ }
+  try {
+    delete req.headersDistinct[HEADER];
+  } catch { /* no usable view: nothing to strip there */ }
+  try {
+    const raw = req.rawHeaders;
+    for (let i = raw.length - 2; i >= 0; i -= 2) {
+      if (String(raw[i]).toLowerCase() === HEADER) raw.splice(i, 2);
+    }
+  } catch { /* nothing to strip there */ }
+  return typeof value === 'string' ? value : undefined;
+}
+
+/** The middleware. The mode is resolved once, at mount, by the ONE resolver. */
+export function stripEdgeClient(env: NodeJS.ProcessEnv = process.env): RequestHandler {
+  const derive = resolveMeterPrincipalMode(env) !== 'ip';
+  return (req, _res, next) => {
+    const value = strip(req);
+    if (derive && value !== undefined) {
+      try {
+        if (chatgptExactMatch(value, clientIp(req))) EXACT.set(req, true);
+      } catch { /* false: today's /24 bucket */ }
+    }
+    next();
+  };
+}
+
+/** True iff THIS request's address passed the check at ingress. Anything else, including a request never seen, is false. */
+export function edgeExact(req: object): boolean {
+  return EXACT.get(req) === true;
+}

@@ -10,8 +10,10 @@
  *     key ▸ OAuth ▸ platform subject (ChatGPT) ▸ ip bucket
  *
  * PLATFORM TRUST IS EARNED, NOT CLAIMED. A subject is caller-written text; anyone can send one. It
- * counts only when ALL hold (Plan-Mode ruling Q4, whole /24s only): the caller's /24 lies wholly
- * inside one published ChatGPT prefix (`chatgptEgressMatch` = `whole`) ∧ the client classifies as
+ * counts only when ALL hold: the caller's /24 lies wholly inside one published ChatGPT prefix
+ * (`chatgptEgressMatch` = `whole`, Plan-Mode ruling Q4) — or the snapshot covers that /24 only partly
+ * and the caller's full address, checked once at ingress, lies in a published prefix in it (`exact`,
+ * GROWTH-METER-EXACT-RANGE-W1: `edgeExact`, from edge-client.ts) — ∧ the client classifies as
  * `openai` ∧ the subject is a non-empty string of at most 256 chars ∧ METER_PRINCIPAL ≠ ip. Anything
  * else is kind `ip` — today's bucket (Build Rule 5: fail-safe one way), and so is any failure here.
  *
@@ -141,6 +143,11 @@ export async function resolveCallerPrincipal(input: {
   userAgent?: string | null;
   /** The single JSON-RPC message (`classifyMcpRequest(...).message`). */
   message?: Readonly<Record<string, unknown>> | null;
+  /**
+   * edge-client.ts's ingress verdict for this request (`edgeExact(req)`): its full address lies in a
+   * published prefix of its own partly-covered /24. Only a boolean `true` counts.
+   */
+  edgeExact?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<CallerPrincipal | undefined> {
   const mode = resolveMeterPrincipalMode(input.env);
@@ -149,7 +156,9 @@ export async function resolveCallerPrincipal(input: {
     const { egress, analytics } = await loadDeps();
     const meta = plainObject(plainObject(input.message?.params)?._meta);
     const subject = boundedId(meta?.[CHATGPT_ROW.subjectKey]);
-    const observed = { subjectPresent: subject !== null, egressMatch: egress.chatgptEgressMatch(input.ip) };
+    const match = egress.chatgptEgressMatch(input.ip);
+    const egressMatch: EgressMatch = match === 'partial' && input.edgeExact === true ? 'exact' : match;
+    const observed = { subjectPresent: subject !== null, egressMatch };
     const { license } = input;
 
     if (license.bucketKey || license.key) {
@@ -158,7 +167,7 @@ export async function resolveCallerPrincipal(input: {
       return { kind, hash: null, basis: kind, sessionHash: null, country: null, ...observed };
     }
 
-    if (subject !== null && observed.egressMatch === 'whole' && classifyClient(input.userAgent).name === CHATGPT_ROW.clientFamily) {
+    if (subject !== null && (egressMatch === 'whole' || egressMatch === 'exact') && classifyClient(input.userAgent).name === CHATGPT_ROW.clientFamily) {
       const session = boundedId(meta?.[CHATGPT_ROW.sessionKey]);
       const country = plainObject(meta?.[CHATGPT_ROW.locationKey])?.country;
       return {

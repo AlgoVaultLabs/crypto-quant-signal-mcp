@@ -85,12 +85,17 @@ export function isAnthropicEgressHash(hash: string | null | undefined): boolean 
 //   `partial` — only smaller prefixes (/25–/32) fall inside it, so the masked address cannot tell an
 //               OpenAI caller from its neighbours on that /24;
 //   `none`    — no published prefix touches it. IPv6 is never matched: the file publishes IPv4 only.
-// Platform trust is granted on `whole` only (Plan-Mode ruling Q4); `caller-principal.ts` decides.
-// The table is built once, and `whole` wins whatever order the prefixes arrive in.
-export type EgressMatch = 'whole' | 'partial' | 'none';
+//   `exact`   — never returned here: `caller-principal.ts` records it for a `partial` /24 whose caller's
+//               FULL address, checked once at ingress (`chatgptExactMatch` below), lies in a published prefix.
+// Platform trust is granted on `whole` (Plan-Mode ruling Q4) or `exact` (GROWTH-METER-EXACT-RANGE-W1);
+// `caller-principal.ts` decides. The tables are built once, in ONE pass over the snapshot, and `whole`
+// wins whatever order the prefixes arrive in.
+export type EgressMatch = 'whole' | 'partial' | 'exact' | 'none';
 
-const CHATGPT_EGRESS_BY_24: ReadonlyMap<number, 'whole' | 'partial'> = (() => {
+const { by24: CHATGPT_EGRESS_BY_24, inside24: CHATGPT_PREFIXES_IN_24 } = (() => {
   const by24 = new Map<number, 'whole' | 'partial'>();
+  // The published prefixes LONGER than /24, keyed by the one /24 that holds each.
+  const inside24 = new Map<number, Array<{ base: number; size: number }>>();
   for (const { ipv4Prefix } of chatgptConnectors.prefixes) {
     const { base, bits } = parseCidr(ipv4Prefix);
     if (bits <= 24) {
@@ -98,9 +103,13 @@ const CHATGPT_EGRESS_BY_24: ReadonlyMap<number, 'whole' | 'partial'> = (() => {
     } else {
       const net24 = base - (base % 256);
       if (by24.get(net24) !== 'whole') by24.set(net24, 'partial');
+      inside24.set(net24, [...(inside24.get(net24) ?? []), { base, size: 2 ** (32 - bits) }]);
     }
   }
-  return by24;
+  return {
+    by24: by24 as ReadonlyMap<number, 'whole' | 'partial'>,
+    inside24: inside24 as ReadonlyMap<number, ReadonlyArray<{ readonly base: number; readonly size: number }>>,
+  };
 })();
 
 /** How the caller's /24 sits in the ChatGPT snapshot. Absent, IPv6 or unparseable → `none`. */
@@ -110,6 +119,36 @@ export function chatgptEgressMatch(ip: string | null | undefined): EgressMatch {
   if (!v4) return 'none';
   const n = v4ToInt(v4);
   return CHATGPT_EGRESS_BY_24.get(n - (n % 256)) ?? 'none';
+}
+
+// ── GROWTH-METER-EXACT-RANGE-W1 — the ONE in-memory check on a caller's full address ────────────
+//
+// The /24 mask stands for metering and storage. Mr.1 2026-12-12 (P3 A) allows one check on top of it:
+// on a `partial` /24, the full address Caddy hands over at ingress (`edge-client.ts`: read once, then
+// stripped, never stored, logged or forwarded) is tested against the published prefixes in that /24.
+
+/** Four decimal octets 0–255, no leading zero, no sign, no space — one dotted quad and nothing else. */
+const CANONICAL_V4 = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+/**
+ * True iff ALL hold: `edgeIp` is a canonical dotted-quad IPv4 (IPv6, IPv4-mapped IPv6, a list, `-`
+ * or a stray space → false); it shares its /24 with `maskedIp`, the address the edge delivered
+ * (`clientIp(req)`); that /24 is `partial`; and `edgeIp` lies inside a published prefix in it.
+ * Never throws: anything unexpected is false, the caller's /24 bucket of today.
+ */
+export function chatgptExactMatch(edgeIp: string | null | undefined, maskedIp: string | null | undefined): boolean {
+  try {
+    if (typeof edgeIp !== 'string' || typeof maskedIp !== 'string' || !CANONICAL_V4.test(edgeIp)) return false;
+    const masked = asV4(maskedIp);
+    if (!masked) return false;
+    const edge = v4ToInt(edgeIp);
+    const net24 = edge - (edge % 256);
+    const m = v4ToInt(masked);
+    if (m - (m % 256) !== net24 || CHATGPT_EGRESS_BY_24.get(net24) !== 'partial') return false;
+    return (CHATGPT_PREFIXES_IN_24.get(net24) ?? []).some(({ base, size }) => edge >= base && edge < base + size);
+  } catch {
+    return false;
+  }
 }
 
 /** What the boot line prints and the R1.1 test pins. */

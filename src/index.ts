@@ -91,6 +91,7 @@ import { getEquityRegime } from './lib/equities/equity-tool-formatters.js';
 import { initAnalytics, logRequest, hashIp, getUsageStats, logSkillInvocation, assertIpHashKeyConfigured, IP_HASH_VERSION } from './lib/analytics.js';
 import { clientIp } from './lib/client-ip.js';
 import { resolveCallerPrincipal, meterPrincipalBootLine } from './lib/caller-principal.js';
+import { stripEdgeClient, edgeExact } from './lib/edge-client.js';
 import { ensureProcessedStripeEventsSchema, tryClaimEvent } from './lib/stripe-events-store.js';
 import { upsertSignupEmail, markConfirmationSent, tryClaimSignupEmailEvent } from './lib/signup-emails-store.js';
 import { sendReferredFreeKeyEmail, sendFreeKeyEmail } from './lib/email.js';
@@ -1111,6 +1112,7 @@ async function startHttp() {
   const app = express();
   app.set('trust proxy', 1); // Trust Caddy reverse proxy for req.secure, req.ip
   app.use(refuseEncodedBodiesFromEnv()); // OPS-NODE-SECURITY-FLOOR-W1: first, before any body is read
+  app.use(stripEdgeClient()); // GROWTH-METER-EXACT-RANGE-W1 R2: second, before anything reads a header; the edge address is read once, then gone
   const port = parseInt(process.env.PORT || '3000', 10);
 
   // CORS — restrict to same-origin + algovault.com
@@ -3979,10 +3981,11 @@ async function startHttp() {
     // (byte-identical under the deployed Caddy replace-mode topology).
     const ipHash = hashIp(clientIp(req) || 'unknown');
     // GROWTH-METER-PRINCIPAL-W1 (Q1) — WHO this call belongs to, derived ONCE: key ▸ OAuth ▸ ChatGPT
-    // subject (whole published /24 + openai client + `_meta["openai/subject"]`) ▸ ip. A pure
+    // subject (whole published /24, or exact + openai client + `_meta["openai/subject"]`) ▸ ip. A pure
     // derivation (no writes), carried in the request context below, where the meter, the x402
     // downgrade peek and the request_log row all read this one value. METER_PRINCIPAL=ip → undefined.
-    const principal = await resolveCallerPrincipal({ license, authorization: req.headers.authorization, ip: clientIp(req), userAgent: req.headers['user-agent'], message: rc.message });
+    // edgeExact(req): GROWTH-METER-EXACT-RANGE-W1 — the ingress yes/no for a partly-covered /24 (never the address).
+    const principal = await resolveCallerPrincipal({ license, authorization: req.headers.authorization, ip: clientIp(req), userAgent: req.headers['user-agent'], message: rc.message, edgeExact: edgeExact(req) });
     // OPS-MCP-SESSION-RESILIENCE-W1: single-derivation correlation id. Stateless issues no
     // Mcp-Session-Id, so resolve ONE id (track-token ?? ipHash ?? uuid) used for the funnel +
     // skill-attribution emit AND the requestContext ALS store (read by getRequestSessionId()

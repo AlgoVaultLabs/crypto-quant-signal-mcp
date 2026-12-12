@@ -144,14 +144,27 @@ api.algovault.com {
     # X-Forwarded-For does still carry the full client address, so switching to it would restore
     # exact per-client metering at the cost of reversing that privacy masking — deliberately NOT
     # done (operator decision). Buckets are therefore per-/24, not per-PoP and not per-host.
+    # GROWTH-METER-EXACT-RANGE-W1 — that masking STANDS for metering and for storage. Mr.1
+    # 2026-12-12 (P3 A) allows ONE in-memory check on top of it. When X-Forwarded-For holds ONE
+    # element (the client sent none, so the whole header is the address Cloudflare wrote), the map
+    # below copies it into X-AV-Edge-Client, sent by the final handle only; any comma (a client
+    # chain, several header lines) gives "-". The app reads it once at ingress, keeps one yes/no
+    # (inside a published prefix of the caller's partly-covered /24) and strips it: never stored,
+    # logged or forwarded. `default "-"` gives the header a value on every request, so a
+    # client-sent copy is always overwritten.
     # SCOPE: api. vhost ONLY. The apex block deliberately keeps edge-based bucketing — its own
     # comment records that flipping it moves the funnel/attribution buckets on
     # /api/signup-email, which this wave is not scoped to touch.
+    map {http.request.header.X-Forwarded-For} {av_edge_client} {
+        ~^\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})\s*$ "${1}"
+        default "-"
+    }
     handle {
         reverse_proxy localhost:3000 {
             header_up X-Real-IP {http.request.header.CF-Connecting-IP}
             header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
             header_up X-Forwarded-Proto {scheme}
+            header_up X-AV-Edge-Client {av_edge_client}
         }
     }
 }
