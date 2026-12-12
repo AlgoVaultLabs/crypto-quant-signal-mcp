@@ -10,51 +10,89 @@
  *   - deletes the header from `req.headers`, `req.headersDistinct` and `req.rawHeaders` (the MCP SDK
  *     builds its Headers from rawHeaders) under EVERY mode, so neither Caddy's value nor a client-sent
  *     copy reaches anything downstream;
- *   - unless METER_PRINCIPAL=ip, keeps ONE yes/no — `chatgptExactMatch(value, clientIp(req))`: the
- *     address lies in a published ChatGPT prefix of the caller's own partly-covered /24 — in a
- *     WeakMap keyed by the request, read back by the /mcp principal derivation via `edgeExact(req)`.
+ *   - trusts it ONLY on a request this wave's api block marked (review-1 F1): that handle appends
+ *     `;av-edge` to X-Real-IP, a header every Caddy config overwrites, so a pre-wave Caddy — which
+ *     passes a client's X-AV-Edge-Client through untouched — never marks a request, and its requests
+ *     earn nothing. The mark counts only on the ONE X-Real-IP line Caddy sends, and is removed from
+ *     every view under EVERY mode, so each later reader (/debug/client-ip included) sees X-Real-IP
+ *     exactly as BASE Caddy sends it;
+ *   - on a marked request, unless METER_PRINCIPAL=ip, keeps ONE yes/no — `chatgptExactMatch(value,
+ *     clientIp(req))`: the address lies in a published ChatGPT prefix of the caller's own
+ *     partly-covered /24 — in a WeakMap keyed by the request, read back by the /mcp principal
+ *     derivation via `edgeExact(req)`.
  *
  * Mounted directly after `refuseEncodedBodiesFromEnv()` and before every other app statement
  * (index.ts; ruling Q1, pinned by edge-client.test.ts): nothing ahead of it reads or logs a header.
  * It never logs, never writes, never throws: any failure is `false`, today's /24 bucket.
  */
-import type { IncomingMessage } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import type { RequestHandler } from 'express';
 import { clientIp } from './client-ip.js';
 import { resolveMeterPrincipalMode } from './caller-principal.js';
 import { chatgptExactMatch } from './platform-egress.js';
 
 const HEADER = 'x-av-edge-client';
+const REAL = 'x-real-ip';
+/** What this wave's api final handle appends to X-Real-IP (Caddyfile; review-1 F1). */
+const MARK = ';av-edge';
 const EXACT = new WeakMap<object, true>();
 
-/** Remove the header from every view of the request; return the value Node parsed, if any. */
-function strip(req: IncomingMessage): string | undefined {
-  // Both views are lazy and cache over rawHeaders with a stored count: read them BEFORE splicing
+/**
+ * True iff the wire carries exactly ONE X-Real-IP line and it ends with the mark. Then the mark is
+ * removed from rawHeaders and from both views, so X-Real-IP is what BASE Caddy sends.
+ */
+function unmark(req: IncomingMessage, headers: IncomingHttpHeaders | undefined, distinct: NodeJS.Dict<string[]> | undefined): boolean {
+  let raw: string[];
+  try { raw = req.rawHeaders; } catch { return false; }
+  let at = -1;
+  try {
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      if (String(raw[i]).toLowerCase() !== REAL) continue;
+      if (at !== -1) return false; // a second line: never what Caddy sends
+      at = i + 1;
+    }
+  } catch { return false; }
+  const value = at === -1 ? undefined : raw[at];
+  if (typeof value !== 'string' || !value.endsWith(MARK)) return false;
+  const base = value.slice(0, -MARK.length);
+  try { raw[at] = base; } catch { return false; }
+  try { if (headers) headers[REAL] = base; } catch { /* that view is not writable */ }
+  try { if (distinct) distinct[REAL] = [base]; } catch { /* idem */ }
+  return true;
+}
+
+/** Remove the header from every view and the mark from X-Real-IP; return the header's value, if any, and the mark. */
+function strip(req: IncomingMessage): { value: string | undefined; marked: boolean } {
+  // Both views are lazy and cache over rawHeaders with a stored count: read them BEFORE touching
   // rawHeaders, or a view built later is half-built and its read throws (measured, node 24).
+  let headers: IncomingHttpHeaders | undefined;
+  let distinct: NodeJS.Dict<string[]> | undefined;
+  try { headers = req.headers; } catch { /* no usable view: nothing to read there */ }
+  try { distinct = req.headersDistinct; } catch { /* no usable view: nothing to strip there */ }
+  const marked = unmark(req, headers, distinct);
   let value: unknown;
   try {
-    const headers = req.headers;
-    value = headers[HEADER];
-    delete headers[HEADER];
-  } catch { /* no usable view: nothing to read there */ }
-  try {
-    delete req.headersDistinct[HEADER];
-  } catch { /* no usable view: nothing to strip there */ }
+    if (headers) {
+      value = headers[HEADER];
+      delete headers[HEADER];
+    }
+  } catch { /* nothing to read there */ }
+  try { if (distinct) delete distinct[HEADER]; } catch { /* nothing to strip there */ }
   try {
     const raw = req.rawHeaders;
     for (let i = raw.length - 2; i >= 0; i -= 2) {
       if (String(raw[i]).toLowerCase() === HEADER) raw.splice(i, 2);
     }
   } catch { /* nothing to strip there */ }
-  return typeof value === 'string' ? value : undefined;
+  return { value: typeof value === 'string' ? value : undefined, marked };
 }
 
 /** The middleware. The mode is resolved once, at mount, by the ONE resolver. */
 export function stripEdgeClient(env: NodeJS.ProcessEnv = process.env): RequestHandler {
   const derive = resolveMeterPrincipalMode(env) !== 'ip';
   return (req, _res, next) => {
-    const value = strip(req);
-    if (derive && value !== undefined) {
+    const { value, marked } = strip(req);
+    if (derive && marked && value !== undefined) {
       try {
         if (chatgptExactMatch(value, clientIp(req))) EXACT.set(req, true);
       } catch { /* false: today's /24 bucket */ }

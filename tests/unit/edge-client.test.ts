@@ -9,6 +9,10 @@
  * Driven through a real Express app on a real socket with the real middleware, so every assertion is
  * on what a downstream handler — or the MCP SDK, which builds its Headers from rawHeaders — can still
  * see, never on a helper alone. Test values are snapshot prefixes and RFC 5737 addresses only.
+ *
+ * Review-1 F1: trust needs the MARK. Only this wave's api block appends `;av-edge` to X-Real-IP, a
+ * header every Caddy config overwrites, so a pre-wave Caddy that passes a client's X-AV-Edge-Client
+ * through can never earn the verdict; the app restores X-Real-IP to what BASE Caddy sends.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import http from 'node:http';
@@ -55,6 +59,13 @@ const NONE_24 = '198.51.100.0';       // RFC 5737
 const OPENAI_UA = 'openai-mcp/1.0.0';
 const SUBJECT = 'v1/subj-EDGE-5a1c';
 const N = FREE_KEYLESS_MONTHLY_CALLS_RULED;
+const REAL = 'x-real-ip';
+const MARK = ';av-edge'; // what this wave's api final handle appends to X-Real-IP (review-1 F1)
+// A /mcp call from PARTIAL_24 as each Caddy delivers it: CF-Connecting-IP (the /24) in both headers.
+const BASE_CADDY = { 'X-Forwarded-For': PARTIAL_24, 'X-Real-IP': PARTIAL_24 };            // aa471a2d's api block
+const HEAD_CADDY = { 'X-Forwarded-For': PARTIAL_24, 'X-Real-IP': `${PARTIAL_24}${MARK}` }; // this wave's api block
+// X-Real-IP as every reader after the strip must see it: what BASE Caddy sends.
+const BASE_REAL = { headers: PARTIAL_24, distinct: [PARTIAL_24], raw: [PARTIAL_24], get: PARTIAL_24 };
 
 const anonymous: LicenseInfo = { tier: 'free', key: null, outcome: 'ABSENT', anonymous: true };
 
@@ -89,9 +100,13 @@ function call(port: number, headers: http.OutgoingHttpHeaders, body?: string): P
   });
 }
 
-/** What a downstream handler can still see of the header, as booleans — never the value. */
+/**
+ * What a downstream handler can still see: of the edge header, booleans only — never its value; of
+ * X-Real-IP, every view (/debug/client-ip reads `req.headers[n]`); and every other wire header but Host.
+ */
 const views = (app: express.Express) => app.all('*', (req, res) => {
-  const names = req.rawHeaders.filter((_, i) => i % 2 === 0).map((n) => n.toLowerCase());
+  const pairs = req.rawHeaders.flatMap((n, i) => (i % 2 === 0 ? [[n.toLowerCase(), req.rawHeaders[i + 1]]] : []));
+  const names = pairs.map(([n]) => n);
   res.json({
     headers: Object.prototype.hasOwnProperty.call(req.headers, HEADER),
     distinct: Object.prototype.hasOwnProperty.call(req.headersDistinct, HEADER),
@@ -100,6 +115,13 @@ const views = (app: express.Express) => app.all('*', (req, res) => {
     other: req.headers['x-other'] === 'kept' && names.includes('x-other'),
     names,
     exact: edgeExact(req),
+    realIp: {
+      headers: req.headers[REAL] ?? null,
+      distinct: req.headersDistinct[REAL] ?? null,
+      raw: pairs.filter(([n]) => n === REAL).map(([, v]) => v),
+      get: req.get(REAL) ?? null,
+    },
+    rest: pairs.filter(([n]) => n !== 'host'),
   });
 });
 
@@ -113,14 +135,15 @@ describe('STRIP — the header is gone from every view of the request, in every 
     ['METER_PRINCIPAL unset (the observe default)', {}, true],
     ['METER_PRINCIPAL unknown (fail-safe ip)', { METER_PRINCIPAL: 'bogus' }, false],
   ] as const) {
-    it(`${label}: stripped from headers, headersDistinct, rawHeaders and req.get(); derived only when not ip`, async () => {
+    it(`${label}: stripped from headers, headersDistinct, rawHeaders and req.get(); X-Real-IP restored; derived only when not ip`, async () => {
       const s = await serve(views, stripEdgeClient(env));
       try {
         for (const name of ['X-AV-Edge-Client', 'x-av-edge-client', 'X-Av-Edge-Client', 'X-AV-EDGE-CLIENT']) {
-          const r = await call(s.port, { 'X-Forwarded-For': PARTIAL_24, [name]: EDGE_IN, 'X-Other': 'kept' });
+          const r = await call(s.port, { ...HEAD_CADDY, [name]: EDGE_IN, 'X-Other': 'kept' });
           expect(r.status, name).toBe(200);
-          expect(JSON.parse(r.text), name).toMatchObject({ headers: false, distinct: false, raw: false, get: false, other: true, exact });
+          expect(JSON.parse(r.text), name).toMatchObject({ headers: false, distinct: false, raw: false, get: false, other: true, exact, realIp: BASE_REAL });
           expect(r.text).not.toContain(EDGE_IN);
+          expect(r.text).not.toContain(MARK);
         }
       } finally { await s.close(); }
     });
@@ -129,20 +152,21 @@ describe('STRIP — the header is gone from every view of the request, in every 
   it('two header lines are both stripped (and the joined value never derives)', async () => {
     const s = await serve(views, stripEdgeClient({ METER_PRINCIPAL: 'observe' }));
     try {
-      const r = await call(s.port, { 'X-Forwarded-For': PARTIAL_24, 'X-AV-Edge-Client': [EDGE_IN, EDGE_IN], 'X-Other': 'kept' });
-      expect(JSON.parse(r.text)).toMatchObject({ headers: false, distinct: false, raw: false, get: false, other: true, exact: false });
+      const r = await call(s.port, { ...HEAD_CADDY, 'X-AV-Edge-Client': [EDGE_IN, EDGE_IN], 'X-Other': 'kept' });
+      expect(JSON.parse(r.text)).toMatchObject({ headers: false, distinct: false, raw: false, get: false, other: true, exact: false, realIp: BASE_REAL });
     } finally { await s.close(); }
   });
 
-  it('without the header nothing else changes: the same header names reach the handler as with no middleware', async () => {
+  it('without the header or the mark nothing changes: every wire header reaches the handler as with no middleware', async () => {
     const withStrip = await serve(views, stripEdgeClient({ METER_PRINCIPAL: 'observe' }));
     const without = await serve(views, null);
     try {
-      const h = { 'X-Forwarded-For': PARTIAL_24, 'X-Other': 'kept', 'User-Agent': OPENAI_UA };
+      const h = { ...BASE_CADDY, 'X-Other': 'kept', 'User-Agent': OPENAI_UA };
       const a = JSON.parse((await call(withStrip.port, h)).text);
       const b = JSON.parse((await call(without.port, h)).text);
       expect(a.names).toEqual(b.names);
-      expect(a).toMatchObject({ other: true, exact: false });
+      expect(a.rest).toEqual(b.rest);
+      expect(a).toMatchObject({ other: true, exact: false, realIp: BASE_REAL });
     } finally { await withStrip.close(); await without.close(); }
   });
 
@@ -155,13 +179,15 @@ describe('STRIP — the header is gone from every view of the request, in every 
     vi.spyOn(process.stderr, 'write').mockImplementation((c: unknown) => { seen.push(String(c)); return true; });
     const s = await serve(views, stripEdgeClient({ METER_PRINCIPAL: 'observe' }));
     try {
-      for (const v of [EDGE_IN, EDGE_OUT, '-', '2001:db8::1', 'garbage']) await call(s.port, { 'X-Forwarded-For': PARTIAL_24, 'X-AV-Edge-Client': v });
+      for (const caddy of [HEAD_CADDY, BASE_CADDY]) {
+        for (const v of [EDGE_IN, EDGE_OUT, '-', '2001:db8::1', 'garbage']) await call(s.port, { ...caddy, 'X-AV-Edge-Client': v });
+      }
     } finally { await s.close(); }
     expect(seen).toEqual([]);
   });
 
-  it('never throws: a request whose views throw still reaches next(), rawHeaders stripped, verdict false', () => {
-    const rawHeaders = ['Host', 'x', 'X-AV-Edge-Client', EDGE_IN, 'X-Other', 'kept'];
+  it('never throws: a request whose views throw still reaches next(), rawHeaders stripped and restored, verdict false', () => {
+    const rawHeaders = ['Host', 'x', 'X-Real-IP', `${PARTIAL_24}${MARK}`, 'X-AV-Edge-Client', EDGE_IN, 'X-Other', 'kept'];
     const hostile = {
       get headers(): never { throw new Error('boom'); },
       get headersDistinct(): never { throw new Error('boom'); },
@@ -171,7 +197,7 @@ describe('STRIP — the header is gone from every view of the request, in every 
     const nexts: unknown[] = [];
     expect(() => stripEdgeClient({ METER_PRINCIPAL: 'observe' })(hostile, {} as express.Response, (e?: unknown) => { nexts.push(e); })).not.toThrow();
     expect(nexts).toEqual([undefined]);
-    expect(rawHeaders).toEqual(['Host', 'x', 'X-Other', 'kept']);
+    expect(rawHeaders).toEqual(['Host', 'x', 'X-Real-IP', PARTIAL_24, 'X-Other', 'kept']);
     expect(edgeExact(hostile)).toBe(false);
     expect(edgeExact({})).toBe(false);
   });
@@ -180,6 +206,79 @@ describe('STRIP — the header is gone from every view of the request, in every 
     const src = code('src/lib/edge-client.ts');
     expect(src).not.toMatch(/\bconsole\.|process\.std(out|err)|\blogRequest\b|\brecordFunnelEvent\b|\bdb(Run|Exec|Query)\b|\bfs\./);
   });
+});
+
+// ── review-1 F1: no Caddy but this wave's can grant trust ──────────────────────────────────────────
+
+describe('FAIL_CLOSED — only a request this wave\'s Caddy marked can earn the verdict (review-1 F1)', () => {
+  const MODES = [['observe', { METER_PRINCIPAL: 'observe' }], ['platform', { METER_PRINCIPAL: 'platform' }], ['unset', {}]] as const;
+
+  for (const [label, env] of MODES) {
+    it(`${label}: a BASE-shaped request — a client's X-AV-Edge-Client passed through, X-Real-IP unmarked — earns nothing`, async () => {
+      const s = await serve(views, stripEdgeClient(env));
+      try {
+        const r = JSON.parse((await call(s.port, { ...BASE_CADDY, 'X-AV-Edge-Client': EDGE_IN, 'X-Other': 'kept' })).text);
+        expect(r).toMatchObject({ headers: false, distinct: false, raw: false, get: false, other: true, exact: false, realIp: BASE_REAL });
+      } finally { await s.close(); }
+    });
+
+    it(`${label}: the same request marked by this wave's api block earns it`, async () => {
+      const s = await serve(views, stripEdgeClient(env));
+      try {
+        const r = JSON.parse((await call(s.port, { ...HEAD_CADDY, 'X-AV-Edge-Client': EDGE_IN, 'X-Other': 'kept' })).text);
+        expect(r).toMatchObject({ headers: false, raw: false, other: true, exact: true, realIp: BASE_REAL });
+      } finally { await s.close(); }
+    });
+  }
+
+  it('no X-Real-IP at all → nothing earned', async () => {
+    const s = await serve(views, stripEdgeClient({ METER_PRINCIPAL: 'observe' }));
+    try {
+      const r = JSON.parse((await call(s.port, { 'X-Forwarded-For': PARTIAL_24, 'X-AV-Edge-Client': EDGE_IN })).text);
+      expect(r).toMatchObject({ raw: false, exact: false, realIp: { headers: null, raw: [] } });
+    } finally { await s.close(); }
+  });
+
+  it.each([
+    ['upper case', `${PARTIAL_24};AV-EDGE`],
+    ['no separator', `${PARTIAL_24}av-edge`],
+    ['not at the end', `${PARTIAL_24};av-edge;x`],
+    ['a comma after it', `${PARTIAL_24};av-edge,`],
+    ['a prefix of it', `${PARTIAL_24};av-edg`],
+  ])('a look-alike mark (%s) earns nothing and X-Real-IP reaches the handler exactly as sent', async (_label, real) => {
+    const s = await serve(views, stripEdgeClient({ METER_PRINCIPAL: 'observe' }));
+    try {
+      const r = JSON.parse((await call(s.port, { 'X-Forwarded-For': PARTIAL_24, 'X-Real-IP': real, 'X-AV-Edge-Client': EDGE_IN })).text);
+      expect(r).toMatchObject({ raw: false, exact: false, realIp: { headers: real, raw: [real] } });
+    } finally { await s.close(); }
+  });
+
+  it('the mark counts only on the ONE X-Real-IP line Caddy sends: two lines earn nothing and are left as sent', async () => {
+    const s = await serve(views, stripEdgeClient({ METER_PRINCIPAL: 'observe' }));
+    try {
+      for (const lines of [[PARTIAL_24, `${PARTIAL_24}${MARK}`], [`${PARTIAL_24}${MARK}`, `${PARTIAL_24}${MARK}`]]) {
+        const r = JSON.parse((await call(s.port, { 'X-Forwarded-For': PARTIAL_24, 'X-Real-IP': lines, 'X-AV-Edge-Client': EDGE_IN })).text);
+        expect(r, lines.join(' | ')).toMatchObject({ raw: false, exact: false, realIp: { headers: lines.join(', '), distinct: lines, raw: lines } });
+      }
+    } finally { await s.close(); }
+  });
+});
+
+describe('STRIP — X-Real-IP reaches every later reader byte-identical to what BASE Caddy sends (review-1 F1)', () => {
+  for (const [label, env] of [['ip', { METER_PRINCIPAL: 'ip' }], ['observe', { METER_PRINCIPAL: 'observe' }], ['platform', { METER_PRINCIPAL: 'platform' }]] as const) {
+    it(`${label}: a marked call with the edge header, after the strip = the BASE-shaped call with no middleware at all`, async () => {
+      const withStrip = await serve(views, stripEdgeClient(env));
+      const base = await serve(views, null);
+      try {
+        const a = JSON.parse((await call(withStrip.port, { ...HEAD_CADDY, 'X-AV-Edge-Client': EDGE_IN, 'X-Other': 'kept', 'User-Agent': OPENAI_UA })).text);
+        const b = JSON.parse((await call(base.port, { ...BASE_CADDY, 'X-Other': 'kept', 'User-Agent': OPENAI_UA })).text);
+        expect(a.rest).toEqual(b.rest);
+        expect(a.names).toEqual(b.names);
+        expect(a.realIp).toEqual(BASE_REAL);
+        expect(b.realIp).toEqual(BASE_REAL);
+      } finally { await withStrip.close(); await base.close(); }
+    });
+  }
 });
 
 // ── the mount: directly after refuseEncodedBodiesFromEnv() (Plan-Mode ruling Q1) ─────────────────
@@ -318,14 +417,21 @@ describe('FAIL_CLOSED — through the request: a bad edge value leaves partial/i
   });
   afterAll(async () => { await s.close(); });
 
-  const derive = async (masked: string, edge: string | string[] | undefined) => {
+  /** As this wave's api block delivers it (X-Real-IP = the /24 + MARK), unless `real` says otherwise (null = absent). */
+  const derive = async (masked: string, edge: string | string[] | undefined, real: string | null = `${masked}${MARK}`) => {
     const headers: http.OutgoingHttpHeaders = { 'X-Forwarded-For': masked, 'User-Agent': OPENAI_UA, 'Content-Type': 'application/json' };
+    if (real !== null) headers['X-Real-IP'] = real;
     if (edge !== undefined) headers['X-AV-Edge-Client'] = edge;
     return JSON.parse((await call(s.port, headers, toolCall(SUBJECT))).text) as { kind: string; egressMatch: string; basis: string };
   };
 
   it('a canonical address in a published prefix of its own partly-covered /24 → exact, platform (the control)', async () => {
     expect(await derive(PARTIAL_24, EDGE_IN)).toEqual({ kind: 'platform', egressMatch: 'exact', basis: 'subject' });
+  });
+
+  it('the same call through a pre-wave Caddy (X-Real-IP unmarked), or with no X-Real-IP → partial, ip (review-1 F1)', async () => {
+    expect(await derive(PARTIAL_24, EDGE_IN, PARTIAL_24)).toEqual({ kind: 'ip', egressMatch: 'partial', basis: 'ip' });
+    expect(await derive(PARTIAL_24, EDGE_IN, null)).toEqual({ kind: 'ip', egressMatch: 'partial', basis: 'ip' });
   });
 
   it.each([
@@ -344,10 +450,12 @@ describe('FAIL_CLOSED — through the request: a bad edge value leaves partial/i
     expect(p).toEqual({ kind: 'ip', egressMatch: 'partial', basis: 'ip' });
   });
 
-  it('a whole /24 stays whole (platform) and a none /24 stays none (ip), whatever the header says', async () => {
+  it('a whole /24 stays whole (platform) and a none /24 stays none (ip), whatever the header or the mark says', async () => {
     for (const edge of [EDGE_IN, '9.129.7.42', '-', '2001:db8::1', undefined]) {
-      expect(await derive(WHOLE_24, edge)).toEqual({ kind: 'platform', egressMatch: 'whole', basis: 'subject' });
-      expect(await derive(NONE_24, edge)).toEqual({ kind: 'ip', egressMatch: 'none', basis: 'ip' });
+      for (const marked of [true, false]) {
+        expect(await derive(WHOLE_24, edge, marked ? `${WHOLE_24}${MARK}` : WHOLE_24)).toEqual({ kind: 'platform', egressMatch: 'whole', basis: 'subject' });
+        expect(await derive(NONE_24, edge, marked ? `${NONE_24}${MARK}` : NONE_24)).toEqual({ kind: 'ip', egressMatch: 'none', basis: 'ip' });
+      }
     }
   });
 });
@@ -406,7 +514,7 @@ describe.runIf(SQLITE)('NO_STORE — an exact call is recorded as exact/platform
     }, stripEdgeClient());
     let reply: { status: number; text: string };
     try {
-      reply = await call(s.port, { 'X-Forwarded-For': PARTIAL_24, 'X-AV-Edge-Client': EDGE_IN, 'User-Agent': OPENAI_UA, 'Content-Type': 'application/json' }, toolCall(SUBJECT));
+      reply = await call(s.port, { ...HEAD_CADDY, 'X-AV-Edge-Client': EDGE_IN, 'User-Agent': OPENAI_UA, 'Content-Type': 'application/json' }, toolCall(SUBJECT));
     } finally { await s.close(); }
 
     expect(reply.status).toBe(200);
@@ -429,7 +537,10 @@ describe.runIf(SQLITE)('NO_STORE — an exact call is recorded as exact/platform
     const haystacks: Record<string, string> = {
       rows: JSON.stringify(everyRow), files: files.join('\n'), funnel: JSON.stringify(funnel), lines: lines.join('\n'), reply: reply.text,
     };
-    for (const [where, hay] of Object.entries(haystacks)) expect(hay.includes(EDGE_IN), where).toBe(false);
+    for (const [where, hay] of Object.entries(haystacks)) {
+      expect(hay.includes(EDGE_IN), where).toBe(false);
+      expect(hay.includes(MARK), `${where}: the mark`).toBe(false); // restored before anything read X-Real-IP
+    }
     // The scan is not vacuous: the same haystacks do hold what the app was given to store.
     expect(haystacks.rows.includes(hashIp(PARTIAL_24))).toBe(true);
   });

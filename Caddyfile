@@ -151,7 +151,10 @@ api.algovault.com {
     # chain, several header lines) gives "-". The app reads it once at ingress, keeps one yes/no
     # (inside a published prefix of the caller's partly-covered /24) and strips it: never stored,
     # logged or forwarded. `default "-"` gives the header a value on every request, so a
-    # client-sent copy is always overwritten.
+    # client-sent copy is always overwritten. The app trusts it ONLY on a request marked here:
+    # this handle appends ";av-edge" to X-Real-IP, which every Caddy config overwrites, so a Caddy
+    # without these lines (one that passes a client's X-AV-Edge-Client through) never marks a
+    # request (review-1 F1). The app removes the mark before anything reads X-Real-IP.
     # SCOPE: api. vhost ONLY. The apex block deliberately keeps edge-based bucketing — its own
     # comment records that flipping it moves the funnel/attribution buckets on
     # /api/signup-email, which this wave is not scoped to touch.
@@ -161,7 +164,7 @@ api.algovault.com {
     }
     handle {
         reverse_proxy localhost:3000 {
-            header_up X-Real-IP {http.request.header.CF-Connecting-IP}
+            header_up X-Real-IP "{http.request.header.CF-Connecting-IP};av-edge"
             header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
             header_up X-Forwarded-Proto {scheme}
             header_up X-AV-Edge-Client {av_edge_client}
