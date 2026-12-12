@@ -11,11 +11,13 @@
  *     builds its Headers from rawHeaders) under EVERY mode, so neither Caddy's value nor a client-sent
  *     copy reaches anything downstream;
  *   - trusts it ONLY on a request this wave's api block marked (review-1 F1): that handle appends
- *     `;av-edge` to X-Real-IP, a header every Caddy config overwrites, so a pre-wave Caddy — which
- *     passes a client's X-AV-Edge-Client through untouched — never marks a request, and its requests
- *     earn nothing. The mark counts only on the ONE X-Real-IP line Caddy sends, and is removed from
- *     every view under EVERY mode, so each later reader (/debug/client-ip included) sees X-Real-IP
- *     exactly as BASE Caddy sends it;
+ *     `;av-edge` to X-Real-IP, which the api block overwrites in BASE and head alike, so a pre-wave
+ *     Caddy — which passes a client's X-AV-Edge-Client through untouched — never marks a request, and
+ *     its requests earn nothing. The other site blocks forward a client's own X-Real-IP, mark and all;
+ *     caddy-edge-client.test.ts pins that none of them routes /mcp, the one route that reads
+ *     `edgeExact` (review-2 F1). The mark counts only on the ONE X-Real-IP line Caddy sends, and is
+ *     removed from every view under EVERY mode, so on the api host each later reader
+ *     (/debug/client-ip included) sees X-Real-IP exactly as BASE Caddy sends it;
  *   - on a marked request, unless METER_PRINCIPAL=ip, keeps ONE yes/no — `chatgptExactMatch(value,
  *     clientIp(req))`: the address lies in a published ChatGPT prefix of the caller's own
  *     partly-covered /24 — in a WeakMap keyed by the request, read back by the /mcp principal

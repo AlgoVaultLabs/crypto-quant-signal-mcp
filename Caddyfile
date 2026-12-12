@@ -152,9 +152,11 @@ api.algovault.com {
     # (inside a published prefix of the caller's partly-covered /24) and strips it: never stored,
     # logged or forwarded. `default "-"` gives the header a value on every request, so a
     # client-sent copy is always overwritten. The app trusts it ONLY on a request marked here:
-    # this handle appends ";av-edge" to X-Real-IP, which every Caddy config overwrites, so a Caddy
-    # without these lines (one that passes a client's X-AV-Edge-Client through) never marks a
-    # request (review-1 F1). The app removes the mark before anything reads X-Real-IP.
+    # this handle appends ";av-edge" to X-Real-IP, which it overwrites in BASE and head alike, so a
+    # Caddy without these lines (one that passes a client's X-AV-Edge-Client through) never marks a
+    # request (review-1 F1). The other site blocks forward a client's own X-Real-IP, mark and all;
+    # tests/unit/caddy-edge-client.test.ts pins that none of them routes /mcp, the one route that
+    # reads the mark's verdict (review-2 F1). The app removes the mark before anything reads X-Real-IP.
     # SCOPE: api. vhost ONLY. The apex block deliberately keeps edge-based bucketing — its own
     # comment records that flipping it moves the funnel/attribution buckets on
     # /api/signup-email, which this wave is not scoped to touch.

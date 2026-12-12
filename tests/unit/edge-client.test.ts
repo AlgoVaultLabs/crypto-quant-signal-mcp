@@ -10,9 +10,11 @@
  * on what a downstream handler — or the MCP SDK, which builds its Headers from rawHeaders — can still
  * see, never on a helper alone. Test values are snapshot prefixes and RFC 5737 addresses only.
  *
- * Review-1 F1: trust needs the MARK. Only this wave's api block appends `;av-edge` to X-Real-IP, a
- * header every Caddy config overwrites, so a pre-wave Caddy that passes a client's X-AV-Edge-Client
- * through can never earn the verdict; the app restores X-Real-IP to what BASE Caddy sends.
+ * Review-1 F1: trust needs the MARK. Only this wave's api block appends `;av-edge` to X-Real-IP, which
+ * that block overwrites in BASE and head alike, so a pre-wave Caddy that passes a client's
+ * X-AV-Edge-Client through can never earn the verdict; the app restores X-Real-IP to what BASE Caddy
+ * sends. The other site blocks forward a client's own X-Real-IP, mark and all; caddy-edge-client.test.ts
+ * pins that none of them routes /mcp (review-2 F1).
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import http from 'node:http';

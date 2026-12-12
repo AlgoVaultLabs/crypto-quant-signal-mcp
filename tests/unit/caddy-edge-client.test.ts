@@ -10,11 +10,15 @@
  *      one that serves /mcp — after that handle's three existing header_up lines.
  *   3. Neither name appears anywhere else in the file.
  *   4. Review-1 F1: of those three, ONLY the X-Real-IP line changes — it appends the mark `;av-edge`,
- *      the one thing the app trusts the edge header on (edge-client.ts). X-Real-IP is a header every
- *      Caddy config already overwrites, so a pre-wave Caddy, which passes a client's X-AV-Edge-Client
+ *      the one thing the app trusts the edge header on (edge-client.ts). This handle overwrites
+ *      X-Real-IP in BASE and head alike, so a pre-wave Caddy, which passes a client's X-AV-Edge-Client
  *      through, never marks a request. The mark appears on that line and nowhere else.
  *   5. Review-1 F4: no `debug` global option and no `level DEBUG` anywhere. reverse_proxy's DEBUG
  *      round-trip entry logs the upstream request's headers, which now carry the full address.
+ *   6. Review-2 F1: the other site blocks forward a client's own X-Real-IP, mark and all, so none of
+ *      them may route /mcp — the one route that reads the verdict — to the app. Every other proxy to
+ *      the app sits in a literal `handle /<path>` that matches neither /mcp nor /mcp/ and rewrites
+ *      nothing.
  *
  * "All else identical to BASE" was proven ONCE, at the wave (`git diff aa471a2d..<landed> -- Caddyfile`
  * shows only the added lines and the one ruled X-Real-IP line; vault
@@ -26,6 +30,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleMatches } from '../../scripts/check-caddy-route-parity.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CADDYFILE = fs.readFileSync(path.join(ROOT, 'Caddyfile'), 'utf8');
@@ -160,6 +165,131 @@ describe('CADDY_PIN — no Caddy DEBUG logging, which would journal the upstream
     expect(debugLogging(withLevel('debug'))).toEqual(['        level debug']);
     expect(debugLogging(withLevel('INFO'))).toEqual([]);
     expect(debugLogging(['    # debug', '    handle /debug/client-ip {', '        # level DEBUG'])).toEqual([]);
+  });
+});
+
+/** Line index of the `}` that closes the block opened on line `at` (-1: never closed). */
+function closeOf(lines: string[], at: number): number {
+  let depth = 0;
+  for (let i = at; i < lines.length; i++) {
+    depth += braces(lines[i]);
+    if (depth === 0) return i;
+  }
+  return -1;
+}
+
+/** A line naming the app (port 3000, any host form) as an upstream: `reverse_proxy`, `forward_auth` or a `to` subdirective. */
+const namesApp = (line: string): boolean => {
+  const c = stripComment(line);
+  return /^\s*(?:reverse_proxy|forward_auth|to)\s/.test(c) && /:3000(?![0-9])/.test(c);
+};
+
+/**
+ * Every line that proxies to the app, read line by line over the WHOLE file — every site block, and a
+ * pathless `handle {}` too, which apexProxyHandles (apex `handle /PATH` openers only) never sees — with
+ * the line of the innermost `handle` holding it (-1: none).
+ */
+function appProxies(lines: string[]): Array<{ line: number; handle: number }> {
+  const open: number[] = []; // the line of each `{` not yet closed
+  const found: Array<{ line: number; handle: number }> = [];
+  lines.forEach((l, i) => {
+    if (namesApp(l)) {
+      const handle = [...open].reverse().find((j) => /^\s*handle\s/.test(stripComment(lines[j])));
+      found.push({ line: i, handle: handle ?? -1 });
+    }
+    for (const ch of stripComment(l)) {
+      if (ch === '{') open.push(i);
+      else if (ch === '}') open.pop();
+    }
+  });
+  return found;
+}
+
+/** The api final handle's reverse_proxy line (the one app proxy that serves /mcp, and marks it), or -1. */
+function apiFinalProxy(lines: string[]): number {
+  const api = siteBlock(lines, 'api.algovault.com {');
+  if (!api) return -1;
+  const at = api[1] - FINAL_HANDLE.length;
+  return FINAL_HANDLE.every((s, k) => lines[at + k] === s) ? at + 1 : -1;
+}
+
+/** A literal path: no `filepath.Match` glob (`* ? [ ] \`) and no placeholder (`{ }`), but one trailing `*`. */
+const LITERAL_PATH = /^\/[^*?[\]{}\\]*\*?$/;
+const REWRITES_PATH = /^\s*(?:rewrite|uri|try_files|handle_path)(?:\s|$)/;
+
+/** Why an app proxy held by the `handle` on line `handle` (-1: none) could serve /mcp, or null when it cannot. */
+function servesMcp(lines: string[], handle: number): string | null {
+  if (handle === -1) return 'in no handle';
+  const tokens = stripComment(lines[handle]).trim().split(/\s+/);
+  const p = tokens.length === 3 && tokens[2] === '{' ? tokens[1] : '';
+  if (!LITERAL_PATH.test(p)) return `in \`handle ${p || '{'}\`: no literal path`;
+  const lower = p.toLowerCase(); // Express routes ignore case, and a trailing slash, by default
+  if (handleMatches(lower, '/mcp') || handleMatches(lower, '/mcp/')) return `in \`handle ${p}\`: matches /mcp`;
+  const close = closeOf(lines, handle);
+  if (close === -1) return `in \`handle ${p}\`: never closed`;
+  if (lines.slice(handle + 1, close).some((l) => REWRITES_PATH.test(stripComment(l)))) return `in \`handle ${p}\`: rewrites the path`;
+  return null;
+}
+
+/** Every app proxy but the api final handle's that could serve /mcp, as `line N: why`. */
+const mcpRoutes = (lines: string[]): string[] => {
+  const pinned = apiFinalProxy(lines);
+  return appProxies(lines).flatMap(({ line, handle }) => {
+    const why = line === pinned ? null : servesMcp(lines, handle);
+    return why ? [`line ${line + 1}: ${why}`] : [];
+  });
+};
+
+describe('CADDY_PIN — only the api final handle can route /mcp to the app (review-2 F1)', () => {
+  it('every other proxy to the app sits in a literal `handle /<path>` that matches neither /mcp nor /mcp/ and rewrites nothing', () => {
+    expect(mcpRoutes(LINES)).toEqual([]);
+  });
+
+  it('the scan reads the whole file: it finds the api final proxy, and the others', () => {
+    const pinned = apiFinalProxy(LINES);
+    expect(pinned).toBeGreaterThan(-1);
+    const found = appProxies(LINES).map((p) => p.line);
+    expect(found).toContain(pinned);
+    expect(found.length).toBeGreaterThan(1);
+  });
+
+  const apex = LINES.indexOf('algovault.com {');
+  const api = LINES.indexOf('api.algovault.com {');
+  /** The file with `block` inserted directly after its line `at`. */
+  const withBlock = (at: number, block: string[]): string[] => [...LINES.slice(0, at + 1), ...block, ...LINES.slice(at + 1)];
+  /** A handle opened by `opener`, holding one proxy line. */
+  const handle = (opener: string, proxy = 'reverse_proxy localhost:3000'): string[] => [`    ${opener}`, `        ${proxy}`, '    }'];
+
+  it.each([
+    // the three copies review 2 names
+    ['an apex `handle /mcp {}`', withBlock(apex, handle('handle /mcp {'))],
+    ['an apex pathless `handle {}`', withBlock(apex, handle('handle {'))],
+    ['a new site block holding a bare `reverse_proxy 127.0.0.1:3000`', [...LINES, 'mcp.algovault.com {', '    reverse_proxy 127.0.0.1:3000', '}']],
+    // case and a trailing slash, as Express routes them; a prefix; a glob; a named matcher
+    ['an apex `handle /MCP {}`', withBlock(apex, handle('handle /MCP {'))],
+    ['an apex `handle /mcp/ {}`', withBlock(apex, handle('handle /mcp/ {'))],
+    ['an apex `handle /mcp/* {}`', withBlock(apex, handle('handle /mcp/* {'))],
+    ['an apex `handle /mc* {}`', withBlock(apex, handle('handle /mc* {'))],
+    ['an apex `handle /* {}`', withBlock(apex, handle('handle /* {'))],
+    ['an apex `handle /m?p {}`', withBlock(apex, handle('handle /m?p {'))],
+    ['an apex `handle @mcp {}`', withBlock(apex, handle('handle @mcp {'))],
+    // other host forms, and a `to` subdirective
+    ['an apex `handle /mcp {}` to http://[::1]:3000', withBlock(apex, handle('handle /mcp {', 'reverse_proxy http://[::1]:3000'))],
+    ['a pathless handle naming the app in a `to` line', withBlock(apex, ['    handle {', '        reverse_proxy {', '            to 127.0.0.1:3000', '        }', '    }'])],
+    // a path handle that rewrites, and the api block ahead of its final handle
+    ['an apex `handle /x {}` that rewrites to /mcp', withBlock(apex, ['    handle /x {', '        rewrite * /mcp', '        reverse_proxy localhost:3000', '    }'])],
+    ['an api `handle /mcp {}` ahead of the final handle', withBlock(api, handle('handle /mcp {'))],
+  ])('the pin can fail: %s is found', (_, copy) => {
+    expect(mcpRoutes(copy)).toHaveLength(mcpRoutes(LINES).length + 1); // judged against the file as it stands, so only the pin above reds on a bad file
+  });
+
+  it.each([
+    ['an apex `handle /mcp-docs {}`', withBlock(apex, handle('handle /mcp-docs {'))],
+    ['an apex `handle /api/mcp {}`', withBlock(apex, handle('handle /api/mcp {'))],
+    ['a pathless handle proxying to port 8000', withBlock(apex, handle('handle {', 'reverse_proxy 127.0.0.1:8000'))],
+    ['a commented-out `handle /mcp {}`', withBlock(apex, ['    # handle /mcp {', '    #     reverse_proxy localhost:3000', '    # }'])],
+  ])('and only those: %s is not', (_, copy) => {
+    expect(mcpRoutes(copy)).toHaveLength(mcpRoutes(LINES).length);
   });
 });
 
