@@ -7,14 +7,17 @@
 // structured clone (Node's 'advanced' IPC serialization), so it arrives bit for bit; the records travel packed.
 import { stratumKey } from '../bench/bench-random.js';
 import { DAY_MS, MIN_MS, type Registered } from '../bench/bench-spec.js';
-import { decodePart, type DrawRec, type Part, type RawPart, type Rec } from './nightly-store.js';
+import { CALL_W, DRAW_W, decodeIds, type RawPart } from './nightly-store.js';
 import { windowPowerOf, windowScoreOf, windowTradesOf, type Rho, type ScoreRow, type TradeRow } from './registry-live.js';
 import { tradedSide, type Condition } from './registry-spec.js';
+import { XREC } from './registry-trades.js';
 
 /** What the one reader needs of a call: its signal id, its time, and its coin (`ck` = `venue|coin`). */
 export interface ReaderCall { id: number; ms: number; coin: string; ck: string }
 
 const dayOf = (ms: number): number => Math.floor(ms / DAY_MS) * DAY_MS;
+/** A call's place in the reader's index: part · PART_STRIDE + its index in the part. */
+const PART_STRIDE = 2 ** 20;
 const byCoinOf = <T extends { ck: string }>(calls: readonly T[]): Array<[string, T[]]> => {
   const m = new Map<string, T[]>();
   for (const c of calls) { const a = m.get(c.ck); if (a) a.push(c); else m.set(c.ck, [c]); }
@@ -22,40 +25,56 @@ const byCoinOf = <T extends { ck: string }>(calls: readonly T[]): Array<[string,
 };
 
 /**
- * THE ONE READER: a powered window's trades, rebuilt from the store's records in the order the oracle's pass 2 inserts
- * them (coins sorted; per coin the calls in served order, then each stratum's draws 0..m·n−1, strata by day), then
- * registry-live.ts `windowTradesOf` — the oracle's sort and trade rows. `calls`: the window's eligible matured calls.
+ * THE ONE READER: a powered window's trades, rebuilt from the store's packed records (nightly-store.ts, the layout as
+ * stored: no record is decoded into an object) in the order the oracle's pass 2 inserts them (coins sorted; per coin
+ * the calls in served order, then each stratum's draws 0..m·n−1, strata by day), then registry-live.ts
+ * `windowTradesOf` — the oracle's sort and trade rows. `calls`: the window's eligible matured calls. A later part of a
+ * stratum continues its draw stream (prefix stable); where two parts name one call or one draw, the later part's wins.
  * Throws when the store lacks a record the window needs: a stored window is read back whole or not at all.
  */
-export function windowOf(parts: readonly Part[], cond: Condition, calls: readonly ReaderCall[], era: string, R: Pick<Registered, 'm' | 'slippagePct'>, runId: string, withRows = true): ReturnType<typeof windowTradesOf> & { readBack: number } {
-  const index = new Map<string, { calls: Map<number, Rec>; draws: DrawRec[] }>();
-  for (const p of parts) {
+export function windowOf(parts: readonly RawPart[], cond: Condition, calls: readonly ReaderCall[], era: string, R: Pick<Registered, 'm' | 'slippagePct'>, runId: string, withRows = true): ReturnType<typeof windowTradesOf> & { readBack: number } {
+  // Per (coin, day): each call id's place (part · 2^20 + its index; −1 when the part names the id but holds no record),
+  // and the draw stream's runs [part, drawsFrom, count] in part order, with the stream's length as stored.
+  const index = new Map<string, { calls: Map<number, number>; runs: number[]; length: number }>();
+  const views: Array<{ calls: DataView; draws: DataView }> = [];
+  parts.forEach((p, pi) => {
     const k = `${p.coin}|${p.dayMs}`;
-    const e = index.get(k) ?? { calls: new Map<number, Rec>(), draws: [] };
-    p.callIds.forEach((id, i) => e.calls.set(id, p.calls[i]));
-    p.draws.forEach((r, j) => { e.draws[p.drawsFrom + j] = r; });
+    const e = index.get(k) ?? { calls: new Map<number, number>(), runs: [], length: 0 };
+    const nCalls = Math.floor(p.calls.length / CALL_W), nDraws = Math.floor(p.draws.length / DRAW_W);
+    decodeIds(p.callIds).forEach((id, i) => {
+      if (i >= PART_STRIDE) throw new Error(`the reader: part ${p.coin} ${p.dayMs} #${p.part} names ${i + 1} calls`);
+      e.calls.set(id, i < nCalls ? pi * PART_STRIDE + i : -1);
+    });
+    if (nDraws > 0) { e.runs.push(pi, p.drawsFrom, nDraws); e.length = Math.max(e.length, p.drawsFrom + nDraws); }
+    views.push({ calls: new DataView(p.calls.buffer, p.calls.byteOffset, p.calls.byteLength), draws: new DataView(p.draws.buffer, p.draws.byteOffset, p.draws.byteLength) });
     index.set(k, e);
-  }
+  });
   const side = tradedSide(cond), venue = cond.scope.venue;
   const groups = byCoinOf(calls), coins = groups.map(([, cs]) => cs[0].coin);
-  const recs: number[] = [], keys: string[] = [];
+  const recs = new Float64Array(XREC * (R.m + 1) * calls.length), keys: string[] = [];
+  let o = 0;
+  const put = (arm: number, v: DataView, at: number, t: number, coinIdx: number): void => {
+    recs[o] = arm; recs[o + 1] = v.getUint8(at); recs[o + 2] = v.getFloat64(at + 1, true); recs[o + 3] = v.getFloat64(at + 9, true);
+    recs[o + 4] = v.getFloat64(at + 17, true); recs[o + 5] = t; recs[o + 6] = coinIdx; recs[o + 7] = t + v.getUint32(at + 25, true) * MIN_MS;
+    o += XREC;
+  };
   groups.forEach(([, cs], coinIdx) => {
     const coin = cs[0].coin, days = new Map<number, number>();
     for (const c of cs) {
-      const day = dayOf(c.ms), r = index.get(`${coin}|${day}`)?.calls.get(c.id);
-      if (r === undefined) throw new Error(`the store holds no record of call ${c.id} (${venue} ${coin}) for ${cond.id}`);
-      const t = Math.floor(c.ms / MIN_MS) * MIN_MS;
-      recs.push(0, r.kind, r.stopPct, r.markPct, r.fundingPct, t, coinIdx, t + r.exitOffMin * MIN_MS);
+      const day = dayOf(c.ms), at = index.get(`${coin}|${day}`)?.calls.get(c.id);
+      if (at === undefined || at < 0) throw new Error(`the store holds no record of call ${c.id} (${venue} ${coin}) for ${cond.id}`);
+      put(0, views[Math.floor(at / PART_STRIDE)].calls, (at % PART_STRIDE) * CALL_W, Math.floor(c.ms / MIN_MS) * MIN_MS, coinIdx);
       keys.push(String(c.id));
       days.set(day, (days.get(day) ?? 0) + 1);
     }
     for (const [day, n] of days) {
-      const key = stratumKey(day, venue, coin, side), draws = index.get(`${coin}|${day}`)!.draws;
+      const key = stratumKey(day, venue, coin, side), e = index.get(`${coin}|${day}`)!;
       for (let j = 0; j < R.m * n; j++) {
-        const r = draws[j];
-        if (r === undefined) throw new Error(`the store holds ${draws.length} draw(s) of stratum ${key}; ${cond.id} needs ${R.m * n}`);
-        const t = day + r.minuteOfDay * MIN_MS;
-        recs.push(1, r.kind, r.stopPct, r.markPct, r.fundingPct, t, coinIdx, t + r.exitOffMin * MIN_MS);
+        let pi = -1, i = 0;
+        for (let r = e.runs.length - 3; r >= 0; r -= 3) if (j >= e.runs[r + 1] && j < e.runs[r + 1] + e.runs[r + 2]) { pi = e.runs[r]; i = j - e.runs[r + 1]; break; }
+        if (pi < 0) throw new Error(`the store holds ${e.length} draw(s) of stratum ${key}; ${cond.id} needs ${R.m * n}`);
+        const v = views[pi].draws, at = i * DRAW_W;
+        put(1, v, at + 2, day + v.getUint16(at, true) * MIN_MS, coinIdx);
         keys.push(`${era}|${key}#${j}`);
       }
     }
@@ -117,7 +136,7 @@ export function runTask(t: NightlyTask, init: TaskInit): PowerOut | ScoreOut {
   try {
     const venue = t.cond.scope.venue, calls: ReaderCall[] = [];
     for (let i = 0; i < t.ids.length; i++) { const coin = t.coins[t.coinIdx[i]]; calls.push({ id: t.ids[i], ms: t.ms[i], coin, ck: `${venue}|${coin}` }); }
-    const w = windowOf(t.parts.map(decodePart), t.cond, calls, t.era, init.R, t.runId, t.withRows);
+    const w = windowOf(t.parts, t.cond, calls, t.era, init.R, t.runId, t.withRows);
     return { ok: true, readBack: w.readBack, score: t.base === null ? null : windowScoreOf(t.base, t.cond, w, init.R), rows: t.withRows ? w.rows : [] };
   } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
 }

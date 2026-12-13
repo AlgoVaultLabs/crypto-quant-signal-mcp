@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { BYBIT_LIMIT, nightlyIo, tokenBucket } from '../../src/scripts/expectancy/registry/nightly-archive.js';
-import { decodeCalls, decodeDraws, encodeCalls, encodeDraws, encodeFacts, factOf, memoryStore, overlayStore, pgStore, type MemoryStore, type NightlyStore } from '../../src/scripts/expectancy/registry/nightly-store.js';
+import { decodeCalls, decodeDraws, encodeCalls, encodeDraws, encodeFacts, encodeIds, factOf, memoryStore, overlayStore, pgStore, type MemoryStore, type NightlyStore, type RawPart } from '../../src/scripts/expectancy/registry/nightly-store.js';
 import { liveArchiveSource } from '../../src/scripts/expectancy/registry/registry-archive.js';
 import { liveRun, type LiveResult, type WritePlan, type Written } from '../../src/scripts/expectancy/registry/registry-live.js';
 import { nightlyRun, type NightlyResult } from '../../src/scripts/expectancy/registry/registry-nightly.js';
@@ -406,13 +406,19 @@ describe('design item 4: one reader over one layout (mutant 10)', () => {
     await pg.close();
   }, 300_000);
 
-  it('the reader refuses a window the store holds only part of — never a silent shorter window', () => {
+  it('the reader reads the store\'s packed parts as they are, and refuses a window the store holds only part of — never a silent shorter window', () => {
     const cond = C.cLong, calls = [{ id: 5, ms: Date.UTC(2027, 1, 1, 0, 4), coin: 'CCC', ck: 'BYBIT|CCC' }].map((c) => ({ ...c, day: Date.UTC(2027, 1, 1), venue: 'BYBIT', tf: '5m', side: 'long' as const, confidence: 60, regime: null, era: 'e1:cfgA' }));
     const rec = { kind: 2, stopPct: 1, markPct: 0.5, fundingPct: 0, exitOffMin: 30 };
     const whole = [{ coin: 'CCC', dayMs: Date.UTC(2027, 1, 1), part: 0, runId: 'r', callIds: [5], calls: [rec], drawsFrom: 0, draws: [{ ...rec, minuteOfDay: 9 }, { ...rec, minuteOfDay: 14 }] }];
-    expect(windowOf(whole, cond, calls, 'e1:cfgA', R, 'r').rows).toHaveLength(3);
-    expect(() => windowOf([{ ...whole[0], draws: whole[0].draws.slice(0, 1) }], cond, calls, 'e1:cfgA', R, 'r')).toThrow(/holds 1 draw\(s\) of stratum .* needs 2/);
-    expect(() => windowOf([{ ...whole[0], callIds: [6] }], cond, calls, 'e1:cfgA', R, 'r')).toThrow(/holds no record of call 5/);
+    const packed = (ps: typeof whole): RawPart[] => ps.map((p) => ({ ...p, callIds: encodeIds(p.callIds), calls: encodeCalls(p.calls), draws: encodeDraws(p.draws) }));
+    const w = windowOf(packed(whole), cond, calls, 'e1:cfgA', R, 'r');
+    expect(w.rows).toHaveLength(3);
+    expect(w.readBack).toBe(3);
+    // the stratum's stream continued by a later part (prefix stable) reads as one stream
+    const split = [{ ...whole[0], draws: whole[0].draws.slice(0, 1) }, { ...whole[0], part: 1, callIds: [], calls: [], drawsFrom: 1, draws: whole[0].draws.slice(1) }];
+    expect(windowOf(packed(split), cond, calls, 'e1:cfgA', R, 'r').rows).toEqual(w.rows);
+    expect(() => windowOf(packed([{ ...whole[0], draws: whole[0].draws.slice(0, 1) }]), cond, calls, 'e1:cfgA', R, 'r')).toThrow(/holds 1 draw\(s\) of stratum .* needs 2/);
+    expect(() => windowOf(packed([{ ...whole[0], callIds: [6] }]), cond, calls, 'e1:cfgA', R, 'r')).toThrow(/holds no record of call 5/);
   });
 });
 

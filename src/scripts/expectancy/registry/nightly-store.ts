@@ -17,7 +17,9 @@ import { DROPS, type Drop } from '../bench/bench-sim.js';
 import type { TradeSide } from '../expectancy.js';
 import type { Db } from './registry-db.js';
 
-const FACT_W = 9, CALL_W = 29, DRAW_W = 31, ID_W = 8;
+const FACT_W = 9, ID_W = 8;
+/** A packed call record's bytes, and a draw's (its minute of day first): the one reader (nightly-tasks.ts) reads them as stored. */
+export const CALL_W = 29, DRAW_W = 31;
 
 /** The brackets of one hold, in BRACKET_MENU order — a facts row's layout. */
 export const bracketsOfHold = (holdH: number): Bracket[] => BRACKET_MENU.filter((b) => b.holdH === holdH);
@@ -99,7 +101,7 @@ export function decodeDraws(b: Uint8Array): DrawRec[] {
   return out;
 }
 
-export const decodePart = (r: RawPart): Part => ({
+const decodePart = (r: RawPart): Part => ({
   coin: r.coin, dayMs: r.dayMs, part: r.part, runId: r.runId, callIds: decodeIds(r.callIds), calls: decodeCalls(r.calls), drawsFrom: r.drawsFrom, draws: decodeDraws(r.draws),
 });
 const encodePart = (p: Part): RawPart => ({
