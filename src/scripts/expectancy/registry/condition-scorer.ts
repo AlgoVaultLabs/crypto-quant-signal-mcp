@@ -12,7 +12,8 @@
 // The conditions: every live incumbent (registry-live.ts `liveIncumbents`) and the challengers in aoe_conditions.
 // The database run is the INCREMENTAL nightly (registry-nightly.ts, AOE-CONDITION-NIGHTLY-W1): rows streamed in pages,
 // facts and records stored in migration 062's tables and read back, Bybit paced by one token bucket and cached by day
-// (nightly-archive.ts); a --dry-run writes to an in-memory overlay only. --calls-file stays on registry-live.ts `liveRun`
+// (nightly-archive.ts); a --dry-run writes to an in-memory overlay only. Power and score run in NIGHTLY_WORKERS worker
+// processes (nightly-pool.ts), each under its own --max-old-space-size=WORKER_HEAP_MB; one that dies fails the night. --calls-file stays on registry-live.ts `liveRun`
 // (the oracle the nightly is proven byte-equal to), dry run only, with no database.
 // One CONDITION_SCORER_VERDICT=WROTE|SEALED|INDETERMINATE line; exit 0 only on WROTE (registry-live.ts `liveTokenOf`).
 // Anything thrown (a connect error, a stored challenger the registry now refuses, an unparsable file) is INDETERMINATE,
@@ -28,6 +29,7 @@ import { LIVE_FROM_MS } from './registry-spec.js';
 import { liveArchiveSource } from './registry-archive.js';
 import { liveRowPages, readChallengers, writePlan, type Db } from './registry-db.js';
 import { nightlyIo } from './nightly-archive.js';
+import { NIGHTLY_WORKERS, processPool } from './nightly-pool.js';
 import { overlayStore, pgStore } from './nightly-store.js';
 import { nightlyRun } from './registry-nightly.js';
 import { liveIncumbents, liveRun, liveSelfTest, type LiveRow, type Rho } from './registry-live.js';
@@ -88,14 +90,16 @@ async function run(argv: readonly string[]): Promise<number> {
   const io = nightlyIo(cache);
   // nowMs 0: T6's loader caches no Bybit month of its own; nightly-archive.ts caches Bybit by day.
   const archive = liveArchiveSource(cache, 0, io);
+  const pool = processPool(NIGHTLY_WORKERS);
   try {
     const r = await nightlyRun({
       nowMs, rows: liveRowPages({ query: async (sql, params) => (await rowsConn.query(sql, [...params])).rows }, Math.floor(LIVE_FROM_MS / 1000)),
       conditions, archive, io, rho, R,
-      store: dryRun ? overlayStore(pgStore(db)) : pgStore(db), write: dryRun ? null : (p) => writePlan(db, p), log: (l) => console.log(l),
+      store: dryRun ? overlayStore(pgStore(db)) : pgStore(db), write: dryRun ? null : (p) => writePlan(db, p), log: (l) => console.log(l), pool,
     });
     return r.code;
   } finally {
+    await pool.close();
     await archive.close();
     await rowsConn.end().catch(() => undefined);
   }

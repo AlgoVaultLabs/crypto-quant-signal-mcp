@@ -28,6 +28,8 @@ export interface FactsKey { venue: string; tf: string; side: TradeSide; holdMin:
 export interface GroupKey { venue: string; tf: string; side: TradeSide; bracket: string }
 export interface Part { coin: string; dayMs: number; part: number; runId: string; callIds: number[]; calls: Rec[]; drawsFrom: number; draws: DrawRec[] }
 export interface Stock { coin: string; dayMs: number; part: number; callIds: number[]; drawsTo: number }
+/** A stored part as its packed bytes (the codec below): what the score's worker processes are handed and decode. */
+export interface RawPart { coin: string; dayMs: number; part: number; runId: string; callIds: Uint8Array; calls: Uint8Array; drawsFrom: number; draws: Uint8Array }
 
 /** The one store interface: Postgres (pgStore, migration 062) in production, memory in the fixtures and a dry run. */
 export interface NightlyStore {
@@ -37,6 +39,8 @@ export interface NightlyStore {
   /** What a group holds, without its records: per stored part, its calls and how far its stratum's draws reach. */
   stock(g: GroupKey): Promise<Stock[]>;
   parts(g: GroupKey): Promise<Part[]>;
+  /** `parts`, still packed (coin, day, part order): the main process never decodes a group's records. */
+  rawParts(g: GroupKey): Promise<RawPart[]>;
   putParts(g: GroupKey, parts: readonly Part[]): Promise<number>;
 }
 
@@ -95,6 +99,13 @@ export function decodeDraws(b: Uint8Array): DrawRec[] {
   return out;
 }
 
+export const decodePart = (r: RawPart): Part => ({
+  coin: r.coin, dayMs: r.dayMs, part: r.part, runId: r.runId, callIds: decodeIds(r.callIds), calls: decodeCalls(r.calls), drawsFrom: r.drawsFrom, draws: decodeDraws(r.draws),
+});
+const encodePart = (p: Part): RawPart => ({
+  coin: p.coin, dayMs: p.dayMs, part: p.part, runId: p.runId, callIds: encodeIds(p.callIds), calls: encodeCalls(p.calls), drawsFrom: p.drawsFrom, draws: encodeDraws(p.draws),
+});
+
 // ── memory (the fixtures, and a dry run's writes) ──────────────────────────────────────────────────────────────────
 const fk = (k: FactsKey): string => `${k.venue}|${k.tf}|${k.side}|${k.holdMin}`;
 const gk = (g: GroupKey): string => `${g.venue}|${g.tf}|${g.side}|${g.bracket}`;
@@ -105,6 +116,8 @@ export interface MemoryStore extends NightlyStore { readonly factRows: Map<strin
 export function memoryStore(): MemoryStore {
   const factRows = new Map<string, Map<number, Uint8Array>>(), partRows = new Map<string, Map<string, Part>>();
   const copy = (p: Part): Part => ({ ...p, callIds: [...p.callIds], calls: p.calls.map((r) => ({ ...r })), draws: p.draws.map((r) => ({ ...r })) });
+  const parts = async (g: GroupKey): Promise<Part[]> =>
+    [...(partRows.get(gk(g))?.values() ?? [])].sort((a, b) => (a.coin < b.coin ? -1 : a.coin > b.coin ? 1 : a.dayMs - b.dayMs || a.part - b.part)).map(copy);
   return {
     factRows, partRows,
     async facts(k) { return new Map([...(factRows.get(fk(k)) ?? new Map<number, Uint8Array>())].map(([id, b]) => [id, b.slice()] as const)); },
@@ -115,7 +128,8 @@ export function memoryStore(): MemoryStore {
       return rows.length;
     },
     async stock(g) { return [...(partRows.get(gk(g))?.values() ?? [])].map((p) => ({ coin: p.coin, dayMs: p.dayMs, part: p.part, callIds: [...p.callIds], drawsTo: p.drawsFrom + p.draws.length })); },
-    async parts(g) { return [...(partRows.get(gk(g))?.values() ?? [])].sort((a, b) => (a.coin < b.coin ? -1 : a.coin > b.coin ? 1 : a.dayMs - b.dayMs || a.part - b.part)).map(copy); },
+    parts,
+    async rawParts(g) { return (await parts(g)).map(encodePart); },
     async putParts(g, parts) {
       const m = partRows.get(gk(g)) ?? new Map<string, Part>();
       for (const p of parts) { if (m.has(pk(p))) throw new Error(`records ${gk(g)} ${pk(p)}: stored already (insert only)`); m.set(pk(p), copy(p)); }
@@ -133,6 +147,7 @@ export function overlayStore(base: NightlyStore): NightlyStore {
     putFacts: (k, runId, rows) => mem.putFacts(k, runId, rows),
     async stock(g) { return [...(await base.stock(g)), ...(await mem.stock(g))]; },
     async parts(g) { return [...(await base.parts(g)), ...(await mem.parts(g))]; },
+    async rawParts(g) { return [...(await base.rawParts(g)), ...(await mem.rawParts(g))]; },
     putParts: (g, parts) => mem.putParts(g, parts),
   };
 }
@@ -160,6 +175,14 @@ const GROUP_WHERE = 'venue = $1 AND timeframe = $2 AND traded_side = $3 AND brac
 
 /** The 062 tables through the app's query handle; `toBytes` adapts a driver's bytea parameter type. */
 export function pgStore(db: Db, toBytes: (b: Uint8Array) => unknown = (b) => Buffer.from(b.buffer, b.byteOffset, b.byteLength)): NightlyStore {
+  const rawParts = async (g: GroupKey): Promise<RawPart[]> => {
+    const rows = await db.query<Record<string, unknown>>(
+      `SELECT coin, day_ms, part, run_id, call_ids, calls, draws_from, draws FROM aoe_condition_records WHERE ${GROUP_WHERE} ORDER BY coin, day_ms, part`, [g.venue, g.tf, g.side, g.bracket]);
+    return rows.map((r) => ({
+      coin: String(r.coin), dayMs: Number(r.day_ms), part: Number(r.part), runId: String(r.run_id), callIds: bytesOf(r.call_ids),
+      calls: bytesOf(r.calls), drawsFrom: Number(r.draws_from), draws: bytesOf(r.draws),
+    }));
+  };
   return {
     async facts(k) {
       const rows = await db.query<{ call_id: unknown; facts: unknown }>(
@@ -171,14 +194,8 @@ export function pgStore(db: Db, toBytes: (b: Uint8Array) => unknown = (b) => Buf
       const rows = await db.query<Record<string, unknown>>(`SELECT coin, day_ms, part, call_ids, draws_to FROM aoe_condition_records WHERE ${GROUP_WHERE}`, [g.venue, g.tf, g.side, g.bracket]);
       return rows.map((r) => ({ coin: String(r.coin), dayMs: Number(r.day_ms), part: Number(r.part), callIds: decodeIds(bytesOf(r.call_ids)), drawsTo: Number(r.draws_to) }));
     },
-    async parts(g) {
-      const rows = await db.query<Record<string, unknown>>(
-        `SELECT coin, day_ms, part, run_id, call_ids, calls, draws_from, draws FROM aoe_condition_records WHERE ${GROUP_WHERE} ORDER BY coin, day_ms, part`, [g.venue, g.tf, g.side, g.bracket]);
-      return rows.map((r) => ({
-        coin: String(r.coin), dayMs: Number(r.day_ms), part: Number(r.part), runId: String(r.run_id), callIds: decodeIds(bytesOf(r.call_ids)),
-        calls: decodeCalls(bytesOf(r.calls)), drawsFrom: Number(r.draws_from), draws: decodeDraws(bytesOf(r.draws)),
-      }));
-    },
+    async parts(g) { return (await rawParts(g)).map(decodePart); },
+    rawParts,
     putParts: (g, parts) => insertRows(db, 'aoe_condition_records', PART_COLS, parts.map((p) => {
       if (p.callIds.length !== p.calls.length) throw new Error(`records ${gk(g)} ${pk(p)}: ${p.callIds.length} ids for ${p.calls.length} records`);
       return [g.venue, g.tf, g.side, g.bracket, p.coin, p.dayMs, p.part, p.runId, toBytes(encodeIds(p.callIds)), toBytes(encodeCalls(p.calls)), p.drawsFrom, p.drawsFrom + p.draws.length, toBytes(encodeDraws(p.draws))];

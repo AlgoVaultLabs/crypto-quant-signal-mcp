@@ -17,9 +17,10 @@
 //                         settlements per coin, over 2027-11-10 .. 2028-01-04
 //   serve DIR PORT        the venues over HTTP, LATENCY_MS per request, publication by the caller's emulated clock (?at=)
 //   night NOW CACHE PORT  one nightly run exactly as condition-scorer.ts wires it (one cursor connection for the rows, the
-//                         pg pool config of performance-db.ts for the store and the score rows), its archive through
+//                         pg pool config of performance-db.ts for the store and the score rows, NIGHTLY_WORKERS worker
+//                         processes; SYNTH_WORKERS=0 runs the tasks in this process), its archive through
 //                         nightly-archive.ts against `serve`, the emulated clock starting at NOW; prints the token and
-//                         {wall, maxRSS, heap peak}
+//                         {wall, maxRSS, heap peak} of this process and of each worker
 //   smoke                 a small world end to end on PGlite in one process (development check, not a measurement)
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -38,6 +39,7 @@ import { liveArchiveSource } from '../../../src/scripts/expectancy/registry/regi
 import { liveRowPages, writePlan, type Db } from '../../../src/scripts/expectancy/registry/registry-db.js';
 import { liveIncumbents, type Rho } from '../../../src/scripts/expectancy/registry/registry-live.js';
 import { nightlyRun } from '../../../src/scripts/expectancy/registry/registry-nightly.js';
+import { NIGHTLY_WORKERS, inlinePool, processPool, type NightlyPool, type WorkerStats } from '../../../src/scripts/expectancy/registry/nightly-pool.js';
 import { rng, syntheticCoin } from '../expectancy-ceiling/synthetic-coin.js';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
@@ -305,7 +307,7 @@ function serve(dir: string, port: number): http.Server {
 }
 
 // ── one night ──
-export async function night(o: { nowMs: number; cache: string; port: number; db: Db; rowsDb: Db; log?: (l: string) => void }): Promise<{ line: string; code: number; wallS: number; maxRssKb: number; heapPeakMb: number }> {
+export async function night(o: { nowMs: number; cache: string; port: number; db: Db; rowsDb: Db; log?: (l: string) => void; workers?: number }): Promise<{ line: string; code: number; wallS: number; maxRssKb: number; heapPeakMb: number; workers: WorkerStats[] }> {
   const t0 = Date.now(), base = o.nowMs;
   const clock: Clock = { now: () => base + (Date.now() - t0), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
   const getJson: GetJson = async (url) => {
@@ -345,11 +347,22 @@ export async function night(o: { nowMs: number; cache: string; port: number; db:
       putFacts: T('putFacts', (k, run, rows) => st.putFacts(k, run, rows), ([k], r) => `${k.venue}|${k.tf}|${k.side}|${k.holdMin} n=${r}`),
       stock: T('stock', (g) => st.stock(g), ([g], r) => `${gk(g)} n=${r.length}`),
       parts: T('parts', (g) => st.parts(g), ([g], r) => `${gk(g)} n=${r.length}`),
+      rawParts: T('rawParts', (g) => st.rawParts(g), ([g], r) => `${gk(g)} n=${r.length} bytes=${r.reduce((n, p) => n + p.callIds.length + p.calls.length + p.draws.length, 0)}`),
       putParts: T('putParts', (g, ps) => st.putParts(g, ps), ([g], r) => `${gk(g)} n=${r}`),
     };
     const pf = io.prefetch.bind(io), ld = archive.load.bind(archive);
     io.prefetch = T('prefetch', (w) => pf(w), ([w]) => `coins=${w.length}`);
     archive.load = T('load', (v: string, c: string, f: number, e: number) => ld(v, c, f, e), ([v, c]) => `${v}|${c}`);
+  }
+  const w = o.workers ?? NIGHTLY_WORKERS, wpool: NightlyPool = w > 0 ? processPool(w) : inlinePool();
+  let pool = wpool;
+  if (traceLine !== null) {
+    const tl = traceLine, run = wpool.run.bind(wpool) as (t: { kind: string; day?: Float64Array; ids?: Float64Array; parts?: unknown[] }) => Promise<unknown>;
+    pool = { ...wpool, init: wpool.init.bind(wpool), stats: wpool.stats.bind(wpool), close: wpool.close.bind(wpool), run: (async (t: { kind: string; day?: Float64Array; ids?: Float64Array; parts?: unknown[] }) => {
+      const s0 = Date.now(), r = await run(t);
+      tl(`${s0 - t0}\t${t.kind}\t${Date.now() - s0}\t${Math.round(process.memoryUsage().heapUsed / 2 ** 20)}\tn=${t.kind === 'power' ? t.day!.length : t.ids!.length}${t.kind === 'score' ? ` parts=${t.parts!.length}` : ''}\n`);
+      return r;
+    }) as NightlyPool['run'] };
   }
   let heapPeak = 0;
   const tick = setInterval(() => { heapPeak = Math.max(heapPeak, process.memoryUsage().heapUsed); }, 500);
@@ -357,10 +370,11 @@ export async function night(o: { nowMs: number; cache: string; port: number; db:
   try {
     const r = await nightlyRun({
       nowMs: o.nowMs, rows: liveRowPages(o.rowsDb, Math.floor(S0 / 1000)), conditions: liveIncumbents(DECISION_GRID.map((g) => g.tf), BRACKET_MENU.map((b) => b.id)),
-      archive, io, rho, R: REGISTERED!, trades: process.env.SYNTH_TRADES === 'all' ? 'all' : 'none', store, write: async (p) => { const s0 = Date.now(), r = await writePlan(o.db, p); traceLine?.(`${s0 - t0}\twrite\t${Date.now() - s0}\t${Math.round(process.memoryUsage().heapUsed / 2 ** 20)}\tscores=${r.scores}\n`); return r; }, log: o.log ?? ((l) => console.log(l)),
+      archive, io, rho, R: REGISTERED!, trades: process.env.SYNTH_TRADES === 'all' ? 'all' : 'none', store, pool, write: async (p) => { const s0 = Date.now(), r = await writePlan(o.db, p); traceLine?.(`${s0 - t0}\twrite\t${Date.now() - s0}\t${Math.round(process.memoryUsage().heapUsed / 2 ** 20)}\tscores=${r.scores}\n`); return r; }, log: o.log ?? ((l) => console.log(l)),
     });
-    return { line: r.line, code: r.code, wallS: (Date.now() - t0) / 1000, maxRssKb: process.resourceUsage().maxRSS, heapPeakMb: Math.round(heapPeak / 2 ** 20) };
-  } finally { clearInterval(tick); await archive.close(); }
+    const wallS = (Date.now() - t0) / 1000, workers = await wpool.stats().catch(() => []);
+    return { line: r.line, code: r.code, wallS, maxRssKb: process.resourceUsage().maxRSS, heapPeakMb: Math.round(heapPeak / 2 ** 20), workers };
+  } finally { clearInterval(tick); await wpool.close(); await archive.close(); }
 }
 
 const SIGNALS_DDL = `CREATE TABLE IF NOT EXISTS signals (id BIGINT PRIMARY KEY, created_at BIGINT NOT NULL, coin TEXT NOT NULL, signal TEXT NOT NULL,
@@ -382,8 +396,8 @@ async function main(argv: string[]): Promise<void> {
     const stats = async (reset: boolean): Promise<unknown> => (await fetch(`http://127.0.0.1:${argv[3]}/stats${reset ? '?reset=1' : ''}`)).json();
     await stats(true);
     try {
-      const r = await night({ nowMs: Number(argv[1]), cache: argv[2], port: Number(argv[3]), db: { query: async (s, p) => (await pool.query(s, [...p])).rows }, rowsDb: { query: async (s, p) => (await client.query(s, [...p])).rows } });
-      console.log(`SYNTH_NIGHT ${JSON.stringify({ code: r.code, wallS: r.wallS, maxRssKb: r.maxRssKb, heapPeakMb: r.heapPeakMb, venue: await stats(false) })}`);
+      const r = await night({ nowMs: Number(argv[1]), cache: argv[2], port: Number(argv[3]), db: { query: async (s, p) => (await pool.query(s, [...p])).rows }, rowsDb: { query: async (s, p) => (await client.query(s, [...p])).rows }, workers: num('SYNTH_WORKERS', NIGHTLY_WORKERS) });
+      console.log(`SYNTH_NIGHT ${JSON.stringify({ code: r.code, wallS: r.wallS, maxRssKb: r.maxRssKb, heapPeakMb: r.heapPeakMb, workers: r.workers, venue: await stats(false) })}`);
     } finally { await client.end(); await pool.end(); }
     return;
   }

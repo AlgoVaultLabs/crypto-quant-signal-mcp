@@ -4,7 +4,7 @@
 // fresh each night, the incremental scorer once on an empty store at the last night (a), and the incremental scorer
 // night by night on one store (b) — and every night's plan (score rows byte for byte, every powered window's trade rows)
 // must be the oracle's. The mutant table (spec CH1) names the test each mutant turns red.
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,9 @@ import { BYBIT_LIMIT, nightlyIo, tokenBucket } from '../../src/scripts/expectanc
 import { decodeCalls, decodeDraws, encodeCalls, encodeDraws, encodeFacts, factOf, memoryStore, overlayStore, pgStore, type MemoryStore, type NightlyStore } from '../../src/scripts/expectancy/registry/nightly-store.js';
 import { liveArchiveSource } from '../../src/scripts/expectancy/registry/registry-archive.js';
 import { liveRun, type LiveResult, type WritePlan, type Written } from '../../src/scripts/expectancy/registry/registry-live.js';
-import { nightlyRun, windowOf, type NightlyResult } from '../../src/scripts/expectancy/registry/registry-nightly.js';
+import { nightlyRun, type NightlyResult } from '../../src/scripts/expectancy/registry/registry-nightly.js';
+import { powerTaskOf, windowOf } from '../../src/scripts/expectancy/registry/nightly-tasks.js';
+import { WORKER_HEAP_MB, WorkerFailure, inlinePool, processPool, type NightlyPool } from '../../src/scripts/expectancy/registry/nightly-pool.js';
 import { eraStepper, erasOf } from '../../src/scripts/expectancy/registry/registry-score.js';
 import { LIVE_SEAL_UNTIL_MS } from '../../src/scripts/expectancy/registry/registry-spec.js';
 import { fetchBybitMonth } from '../../src/scripts/expectancy/bench/bench-bybit.js';
@@ -38,14 +40,14 @@ async function oracleNight(o: WorldOpts, nightMs: number): Promise<LiveResult> {
 }
 interface T12 { store: NightlyStore; root: string; binance: string[]; bybit: string[] }
 const t12Of = (store: NightlyStore = memoryStore()): T12 => ({ store, root: tmp('t12-n-'), binance: [], bybit: [] });
-async function t12Night(o: WorldOpts, nightMs: number, s: T12, more: { trades?: 'none' | 'all'; write?: null; store?: NightlyStore } = {}): Promise<NightlyResult> {
+async function t12Night(o: WorldOpts, nightMs: number, s: T12, more: { trades?: 'none' | 'all'; write?: null; store?: NightlyStore; pool?: NightlyPool } = {}): Promise<NightlyResult> {
   const clock = fakeClock(nightMs);
   const io = nightlyIo(s.root, { clock, getJson: bybitRestAt(clock, { ...o, nightMs }, s.bybit), fetchOne: binanceAt(nightMs, o, s.binance) });
   const archive = liveArchiveSource(s.root, 0, io);
   try {
     return await nightlyRun({
       nowMs: nightMs, rows: pagesOf(rowsAt(worldRows(o), nightMs)), conditions: CONDITIONS, archive, io, rho: RHO, R,
-      store: more.store ?? s.store, write: more.write === null ? null : fakeWrite, log: () => undefined, trades: more.trades ?? 'all',
+      store: more.store ?? s.store, write: more.write === null ? null : fakeWrite, log: () => undefined, trades: more.trades ?? 'all', pool: more.pool,
     });
   } finally { await archive.close(); }
 }
@@ -71,17 +73,22 @@ const CASES: Array<[string, WorldOpts]> = [
   ['a new rule_config_id mid-fixture (a new era)', { era: true }],
   ['the cache wiped between nights', {}],
 ];
-describe('AC1.2 three-way parity: the oracle, (a) one run on an empty store, (b) night by night', () => {
+describe('AC1.2 three-way parity at W = 2 worker processes: the oracle, (a) one run on an empty store, (b) night by night', () => {
+  // Ruling Q6 → A: the parity runs through the real pool — 2 child processes, the tasks and results crossing the
+  // process boundary — so the bytes compared are the bytes the nightly writes.
+  let W2: NightlyPool;
+  beforeAll(async () => { W2 = processPool(2); }, 60_000);
+  afterAll(async () => { await W2.close(); }, 60_000);
   for (const [name, o] of CASES) {
     it(name, async () => {
       const b = t12Of(), wipe = name.startsWith('the cache wiped');
       const nights: Array<{ o: LiveResult; t: NightlyResult }> = [];
       for (const n of NIGHTS) {
         if (wipe) rmSync(b.root, { recursive: true, force: true });
-        nights.push({ o: await oracleNight(o, n), t: await t12Night(o, n, b) });
+        nights.push({ o: await oracleNight(o, n), t: await t12Night(o, n, b, { pool: W2 }) });
       }
       for (const { o: or, t } of nights) expectSamePlan(t, or);
-      const a = await t12Night(o, NIGHTS[3], t12Of());
+      const a = await t12Night(o, NIGHTS[3], t12Of(), { pool: W2 });
       expectSamePlan(a, nights[3].o);
       // The fixture exercises what it names: READ windows with trades, and the case's own mark.
       const last = nights[3].o.plan;
@@ -103,6 +110,81 @@ describe('AC1.2 three-way parity: the oracle, (a) one run on an empty store, (b)
       }
     }, 300_000);
   }
+});
+
+// ══ ruling Q6 → A: the pool (mutants 22, 23) ══════════════════════════════════════════════════════════════════════
+describe('the pool: W = 2 worker processes, each under heap 1024; results kept by task; a worker that dies fails the night', () => {
+  it('mutant 23: the rows do not depend on which task finishes first — tasks finishing in a permuted order give the oracle\'s plan', async () => {
+    const permuted = (): NightlyPool => inlinePool({ size: 2, delay: (n) => [9, 0, 4, 13, 1, 7, 2][n % 7] });
+    for (const o of [{}, { era: true }] as WorldOpts[]) {
+      const b = t12Of();
+      for (const n of NIGHTS) expectSamePlan(await t12Night(o, n, b, { pool: permuted() }), await oracleNight(o, n));
+    }
+  }, 300_000);
+
+  it('mutant 22: a worker that dies fails the whole night — one INDETERMINATE line, exit 3, no score row written', async () => {
+    const dying = (at: 'power' | 'score'): NightlyPool => {
+      const p = inlinePool();
+      let dead = false;
+      const run = (t: { kind: string }): Promise<unknown> => {
+        if (dead || t.kind === at) { dead = true; return Promise.reject(new WorkerFailure('worker 4242 exited (code none, signal SIGKILL) during a task')); }
+        return p.run(t as never);
+      };
+      return { ...p, run: run as NightlyPool['run'] };
+    };
+    for (const at of ['power', 'score'] as const) {
+      const s = t12Of(), clock = fakeClock(NIGHTS[3]), lines: string[] = [], written: WritePlan[] = [];
+      const io = nightlyIo(s.root, { clock, getJson: bybitRestAt(clock, { nightMs: NIGHTS[3] }), fetchOne: binanceAt(NIGHTS[3], {}) });
+      const archive = liveArchiveSource(s.root, 0, io);
+      try {
+        const r = await nightlyRun({
+          nowMs: NIGHTS[3], rows: pagesOf(rowsAt(worldRows(), NIGHTS[3])), conditions: CONDITIONS, archive, io, rho: RHO, R, store: s.store,
+          write: async (p) => { written.push(p); return fakeWrite(p); }, log: (l) => lines.push(l), pool: dying(at),
+        });
+        expect(r.code).toBe(3);
+        expect(r.line).toMatch(/^CONDITION_SCORER_VERDICT=INDETERMINATE — a worker process failed, so nothing is written — worker 4242 exited/);
+        expect(lines.filter((l) => l.startsWith('CONDITION_SCORER_VERDICT=')).length).toBe(1);
+        expect(written).toEqual([]);
+        expect(r.plan.items).toEqual([]);
+      } finally { await archive.close(); }
+    }
+  }, 120_000);
+
+  it('every worker is a child process under --max-old-space-size=1024, and reports its own peaks', async () => {
+    const pool = processPool(2);
+    try {
+      await pool.init({ R, rho: RHO });
+      const st = await pool.stats();
+      expect(st.length).toBe(2);
+      expect(new Set(st.map((x) => x.pid)).size).toBe(2);
+      for (const x of st) {
+        expect(x.pid).not.toBe(process.pid);
+        expect(x.execArgv).toContain(`--max-old-space-size=${WORKER_HEAP_MB}`);
+        // V8's limit is the old space (the flag) plus the young generation's semispaces; a default child's is ~2–4 GB.
+        expect(x.heapLimitMb).toBeGreaterThanOrEqual(1024);
+        expect(x.heapLimitMb).toBeLessThan(1300);
+        expect(x.maxRssKb).toBeGreaterThan(0);
+      }
+      expect(WORKER_HEAP_MB).toBe(1024);
+    } finally { await pool.close(); }
+  }, { timeout: 120_000 });
+
+  it('a worker that runs out of heap, or is killed, fails the task in flight and every later one with WorkerFailure', async () => {
+    const big = Array.from({ length: 400_000 }, (_, i) => [20_000 + (i % 300), C.aLong.bracket.stop, `C${i % 50}`] as [number, number, string]);
+    const small = processPool(1, { heapMb: 96 });
+    try {
+      await small.init({ R, rho: RHO });
+      await expect(small.run(powerTaskOf(C.aLong, big))).rejects.toBeInstanceOf(WorkerFailure);
+      await expect(small.run(powerTaskOf(C.aLong, big.slice(0, 10)))).rejects.toBeInstanceOf(WorkerFailure);
+    } finally { await small.close(); }
+    const killed = processPool(1);
+    try {
+      await killed.init({ R, rho: RHO });
+      const [{ pid }] = await killed.stats();
+      process.kill(pid, 'SIGKILL');
+      await expect(killed.run(powerTaskOf(C.aLong, big.slice(0, 10)))).rejects.toBeInstanceOf(WorkerFailure);
+    } finally { await killed.close(); }
+  }, { timeout: 180_000 });
 });
 
 // ══ design items 1, 3, 5, 7: incremental, eras, bounded, unchanged (mutants 1–3, 5–9) ══════════════════════════════
@@ -202,6 +284,7 @@ describe('design item 7: the seals and the token (mutant 9)', () => {
     const store: NightlyStore = {
       facts: async () => { touched.push('facts'); return new Map(); }, putFacts: async () => { touched.push('putFacts'); return 0; },
       stock: async () => { touched.push('stock'); return []; }, parts: async () => { touched.push('parts'); return []; }, putParts: async () => { touched.push('putParts'); return 0; },
+      rawParts: async () => { touched.push('rawParts'); return []; },
     };
     const nowMs = LIVE_SEAL_UNTIL_MS - MIN;
     const r = await nightlyRun({
