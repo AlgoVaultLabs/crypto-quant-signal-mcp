@@ -18,7 +18,8 @@
 // one window per task; each result is matched to its window, never to the order tasks finish, so the rows do not
 // depend on it. A worker that dies fails the night: one INDETERMINATE line, exit 3, nothing written by the score step.
 // One coin's archive in memory at a time (pass 1, pass 2), one group's packed records (score); pass 1's and the power
-// gate's maps are released before pass 2. Loads ask the oracle's end
+// gate's maps are released before pass 2, and what pass 2 must write waits in a packed worklist (nightly-worklist.ts;
+// ruling Q8 → B), so the main process carries no object high-water mark into the score phase. Loads ask the oracle's end
 // (registry-live.ts: the coin's last call day + a day + the longest hold, at most now) from the earliest day with work.
 // Unchanged: the seals, the 62-day unpublished bound, a failed load scoring none of that coin's conditions (no row),
 // insert-only, and CONDITION_SCORER_VERDICT's truth table (registry-live.ts `liveTokenOf`); the tail adds new_records,
@@ -35,6 +36,7 @@ import type { IoCounters } from './nightly-archive.js';
 import { WorkerFailure, inlinePool, type NightlyPool } from './nightly-pool.js';
 import { bracketsOfHold, encodeFacts, factOf, type FactsKey, type GroupKey, type NightlyStore, type Part, type RawPart, type Rec, type DrawRec } from './nightly-store.js';
 import { powerTaskOf, scoreTaskOf, type ScoreOut } from './nightly-tasks.js';
+import { Worklist } from './nightly-worklist.js';
 import {
   LOOKBACK_MS, MAX_HOLD_MS, UNPUBLISHED_AFTER_MS, liveTokenOf, parentsFirst, scoreBaseOf, sealedReasonOf, writesOf,
   type ArchiveSource, type LiveCounts, type LiveRow, type Loaded, type Rho, type ScoreRow, type TradeRow, type WritePlan, type Written,
@@ -69,13 +71,12 @@ export interface NightlyDeps {
 export interface NightlyCounts extends LiveCounts { newFacts: number; newRecords: number; readBack: number }
 export interface NightlyResult { code: number; line: string; counts: NightlyCounts; plan: WritePlan }
 
-export interface NightlyCall { id: number; ms: number; day: number; venue: string; coin: string; ck: string; tf: string; side: TradeSide; confidence: number; regime: string | null; era: string }
+export interface NightlyCall { ix: number; id: number; ms: number; day: number; venue: string; coin: string; ck: string; tf: string; side: TradeSide; confidence: number; regime: string | null; era: string }
 interface Win {
   era: string | null; newest: boolean; calls: NightlyCall[];
   status: 'UNDERPOWERED' | 'POWERED' | 'INDETERMINATE'; reason: string; multiple: number | null; pending: number; drops: Record<string, number>;
 }
 interface Work { cond: Condition; seal: Seal | null; windows: Win[]; error: string | null; fk: string; coins: Set<string> }
-interface Missing { g: GroupKey; gk: string; dayMs: number; calls: NightlyCall[]; drawsFrom: number; drawsTo: number; part: number; conds: number[] }
 
 const dayOf = (ms: number): number => Math.floor(ms / DAY_MS) * DAY_MS;
 /** Pass 2's write batch, in records (a call's or a draw's): ~45 MB of decoded records at most. */
@@ -118,7 +119,7 @@ export async function nightlyRun(d: NightlyDeps): Promise<NightlyResult> {
       if (r.signal !== 'BUY' && r.signal !== 'SELL') { badSignal ??= `signal ${JSON.stringify(r.signal)} on row ${r.id} is none of BUY, SELL, HOLD`; continue; }
       if (!LIVE_VENUES.includes(r.exchange)) { counts.noSource[r.exchange] = (counts.noSource[r.exchange] ?? 0) + 1; continue; }
       const ms = r.createdAt * 1000, venue = I(r.exchange), coin = I(r.coin);
-      calls.push({ id: r.id, ms, day: dayOf(ms), venue, coin, ck: I(`${venue}|${coin}`), tf: I(r.timeframe), side: r.signal === 'BUY' ? 'long' : 'short', confidence: r.confidence, regime: r.regime === null ? null : I(r.regime), era: I(era) });
+      calls.push({ ix: calls.length, id: r.id, ms, day: dayOf(ms), venue, coin, ck: I(`${venue}|${coin}`), tf: I(r.timeframe), side: r.signal === 'BUY' ? 'long' : 'short', confidence: r.confidence, regime: r.regime === null ? null : I(r.regime), era: I(era) });
     }
   }
   if (badSignal !== null) return refuse(badSignal);
@@ -221,7 +222,7 @@ export async function nightlyRun(d: NightlyDeps): Promise<NightlyResult> {
 
     // 7. power, per facts key, one window per task — then what each powered window needs that the store lacks. The next
     // key's facts are read and its power tasks queued while this key's needs are worked out.
-    const missing = new Map<string, Missing[]>();
+    const missing = new Worklist();
     const poweredCoins = new Map<Work, Set<string>>();
     const eligibleOf = (have: Map<number, Uint8Array>, fk: string, bi: number, win: Pick<Win, 'calls'>, tally: Pick<Win, 'pending' | 'drops'> | null): Array<[string, NightlyCall[]]> => {
       const out: Array<[string, NightlyCall[]]> = [];
@@ -303,9 +304,7 @@ export async function nightlyRun(d: NightlyDeps): Promise<NightlyResult> {
           const st = stock.get(k) ?? { ids: new Set<number>(), drawsTo: 0, part: -1 };
           const lack = [...e.calls.values()].filter((c) => !st.ids.has(c.id)).sort((a, b) => a.ms - b.ms || a.id - b.id);
           if (lack.length === 0 && e.draws <= st.drawsTo) continue;
-          const a = missing.get(e.ck) ?? [];
-          a.push({ g: e.g, gk, dayMs: e.dayMs, calls: lack, drawsFrom: st.drawsTo, drawsTo: Math.max(st.drawsTo, e.draws), part: st.part + 1, conds: [...e.conds] });
-          missing.set(e.ck, a);
+          missing.add(e.ck, e.g, gk, e.dayMs, lack.map((c) => c.ix), st.drawsTo, Math.max(st.drawsTo, e.draws), st.part + 1, [...e.conds]);
         }
       }
     }
@@ -324,9 +323,8 @@ export async function nightlyRun(d: NightlyDeps): Promise<NightlyResult> {
       out.clear();
       buffered = 0;
     };
-    for (const ck of [...missing.keys()].sort()) {
-      const ms = missing.get(ck)!.filter((x) => x.conds.some((ci) => work[ci].error === null));
-      missing.delete(ck);
+    for (const ck of missing.coins()) {
+      const ms = missing.take(ck).filter((x) => x.conds.some((ci) => work[ci].error === null));
       if (ms.length === 0) continue;
       const got = await loadOf(ck, fromOf(ms.map((x) => x.dayMs)));
       const end1 = pass1End.get(ck);
@@ -343,8 +341,8 @@ export async function nightlyRun(d: NightlyDeps): Promise<NightlyResult> {
         const br = bracketById(x.g.bracket)!, side = x.g.side, tf = x.g.tf, coin = cd.coin;
         try {
           const callRecs: Rec[] = [];
-          for (const c of x.calls) {
-            const mm = Math.floor((c.ms - t0) / MIN_MS);
+          for (const ix of x.calls) {
+            const c = calls[ix], mm = Math.floor((c.ms - t0) / MIN_MS);
             if (c.day + DAY_MS + br.holdH * 3_600_000 > endMs || dropOf(src, br, mm, side) !== null) throw new Error(`${ck}: a call eligible in pass 1 dropped in pass 2`);
             callRecs.push(recFrom(recOf(src, br, side, tf, 0, mm)));
           }
@@ -360,7 +358,7 @@ export async function nightlyRun(d: NightlyDeps): Promise<NightlyResult> {
             }
           }
           const e = byGroup.get(x.gk) ?? { g: x.g, parts: [] };
-          e.parts.push({ coin, dayMs: x.dayMs, part: x.part, runId, callIds: x.calls.map((c) => c.id), calls: callRecs, drawsFrom: x.drawsFrom, draws: drawRecs });
+          e.parts.push({ coin, dayMs: x.dayMs, part: x.part, runId, callIds: x.calls.map((ix) => calls[ix].id), calls: callRecs, drawsFrom: x.drawsFrom, draws: drawRecs });
           byGroup.set(x.gk, e);
         } catch (err) {
           const why = err instanceof Error ? err.message : String(err);
