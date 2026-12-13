@@ -264,6 +264,17 @@ describe('design item 6: Bybit through one token bucket, cached by day; rows ide
     } finally { globalThis.fetch = real; }
   });
 
+  it('a Bybit request that throws (a reset socket) is retried through the bucket, and counted', async () => {
+    const clock = fakeClock(NIGHTS[0]), rest = bybitRestAt(clock, { nightMs: NIGHTS[0] });
+    let thrown = 0;
+    const io = nightlyIo(tmp('t12-x-'), { clock, getJson: async (url) => { if (thrown < 2) { thrown++; throw new TypeError('fetch failed'); } return rest(url); } });
+    io.setFloor(Date.UTC(2027, 1, 9));
+    const rows = await io.fetchBybitMonth('funding', 'CCCUSDT', Date.UTC(2027, 1, 1));
+    expect(rows.length).toBeGreaterThan(0);
+    expect(thrown).toBe(2);
+    expect(io.counters.bybitRequests).toBe(3);
+  });
+
   it('the current day is cached only to its closed edge; the next run asks only the range not yet cached', async () => {
     const root = tmp('t12-d-'), asked: string[] = [], clock = fakeClock(NIGHTS[0]);
     const io = nightlyIo(root, { clock, getJson: bybitRestAt(clock, { nightMs: NIGHTS[0] }, asked) });

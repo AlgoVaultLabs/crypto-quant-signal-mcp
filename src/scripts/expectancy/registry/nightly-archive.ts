@@ -89,7 +89,14 @@ export function nightlyIo(root: string, o: { clock?: Clock; getJson?: GetJson; f
     for (let attempt = 0; ; attempt++) {
       await bucket.take();
       counters.bybitRequests++;
-      const r = await get(url);
+      let r: { status: number; text: string };
+      // A request that never got an answer (a reset, a closed keep-alive socket) is retried like a 5xx: one blip must
+      // not cost the night every condition of that coin.
+      try { r = await get(url); } catch (e) {
+        if (attempt >= 6) throw new Error(`bybit request failed after ${attempt} retries: ${e instanceof Error ? e.message : String(e)}: ${url}`);
+        await clock.sleep(1000 * 2 ** attempt);
+        continue;
+      }
       counters.fetchedBytes += Buffer.byteLength(r.text);
       if (r.status === 429 || r.status === 403 || r.status >= 500) {
         if (attempt >= 6) throw new Error(`bybit ${r.status} after ${attempt} retries: ${url}`);
