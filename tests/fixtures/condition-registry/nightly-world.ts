@@ -52,7 +52,7 @@ export const CH = {
 };
 export const CONDITIONS = [C.aLong, C.aLong4h, C.bShort, C.cLong, C.cLong72, CH.cFloor, CH.aRegime];
 
-export interface WorldOpts { era?: boolean; lateMonth?: boolean; fail?: { coin: string; nightMs: number } }
+export interface WorldOpts { era?: boolean; lateMonth?: boolean; fail?: { coin: string; nightMs: number }; /** Bybit's REST publishes a settlement this long after it. */ fundingLateMs?: number }
 /** The emitted arm. verdict_rule_version alternates 2 and 3 on CCC under one rule_config_id (a row stamp, one era);
  *  `era`: from 2027-02-08T12:00Z the rows carry a new rule_config_id. */
 export function worldRows(o: WorldOpts = {}): LiveRow[] {
@@ -153,7 +153,7 @@ export function bybitRestAt(clock: Clock, o: WorldOpts & { nightMs: number }, as
     } else if (cd !== undefined && u.pathname === '/v5/market/funding/history') {
       for (let k = cd.funding.ms.length - 1; k >= 0 && list.length < q('limit'); k--) {
         const t = cd.funding.ms[k];
-        if (t >= q('startTime') && t <= q('endTime') && t <= now) list.push({ symbol: sym, fundingRate: String(cd.funding.rate[k]), fundingRateTimestamp: String(t) });
+        if (t >= q('startTime') && t <= q('endTime') && t + (o.fundingLateMs ?? 0) <= now) list.push({ symbol: sym, fundingRate: String(cd.funding.rate[k]), fundingRateTimestamp: String(t) });
       }
     }
     return { status: 200, text: JSON.stringify({ retCode: 0, retMsg: 'OK', result: { list } }) };

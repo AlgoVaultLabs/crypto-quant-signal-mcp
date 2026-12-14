@@ -7,8 +7,10 @@
 //   BYBIT    the venue's public REST, paged backward exactly as bench-bybit.ts `fetchBybitMonth` pages a month (pinned
 //            row for row by the fixtures), over a RANGE: closed 1 m bars and settled funding are cached per UTC day
 //            under `<root>/bybit-days/`, a day's file recording how far it is complete, so the current month is fetched
-//            only for the range not yet cached (P9) and a complete day never again. Every request — retries included —
-//            first takes a token from ONE bucket that paces it at ≤ 20 % of the venue's published per-IP limit.
+//            only for the range not yet cached (P9) and a complete day never again. A bar counts as complete 2 min after
+//            it closes; funding only up to the last settlement one funding interval old (`fundingCachedTo`). Every
+//            request — retries included — first takes a token from ONE bucket that paces it at ≤ 20 % of the venue's
+//            published per-IP limit.
 // The loader is handed `nowMs = 0`, so it caches no Bybit month of its own: this file owns that cache.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,8 +28,23 @@ import type { ArchiveIo } from './registry-archive.js';
 export const BYBIT_LIMIT = Object.freeze({ requests: 600, windowS: 5, share: 0.2, ratePerS: 20, burst: 20, url: 'https://bybit-exchange.github.io/docs/v5/rate-limit', fetched: '2026-12-11' });
 const PREFETCH_JOBS = 8;
 const KLINE_PAGE = 1000, FUND_PAGE = 200;
-/** A bar or settlement is cached only this long after it closed: the venue may publish the last one late. */
+/** A bar is cached only this long after it closed: the venue may publish the last one late. */
 const SETTLE_GRACE_MS = 2 * MIN_MS;
+/** A settlement may be published later than a bar (review-1 finding 1): a funding day is cached only up to the last
+ *  settlement at least one funding interval old, and never one under this. */
+const FUNDING_GRACE_MIN_MS = 3_600_000;
+
+/**
+ * How far a funding day may be cached at `at`: just past the last known settlement at least one funding interval old
+ * (the gap between the last two settlements known at `at`, at least FUNDING_GRACE_MIN_MS; a day while fewer than two
+ * are known). A settlement the venue had not yet published is then still uncached, and the next run asks for it again.
+ */
+function fundingCachedTo(settlements: readonly number[], at: number): number {
+  const known = settlements.filter((t) => t <= at).sort((a, b) => a - b);
+  const interval = known.length >= 2 ? known[known.length - 1] - known[known.length - 2] : DAY_MS;
+  const old = known.filter((t) => t <= at - Math.max(FUNDING_GRACE_MIN_MS, interval));
+  return old.length === 0 ? -Infinity : old[old.length - 1] + 1;
+}
 
 export interface Clock { now(): number; sleep(ms: number): Promise<void> }
 export const realClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
@@ -144,7 +161,9 @@ export function nightlyIo(root: string, o: { clock?: Clock; getJson?: GetJson; f
       while (j + 1 < days.length && days[j + 1].file.upTo === days[j + 1].day) j++;
       const lo = days[i].file.upTo, hi = Math.min(days[j].day + DAY_MS, toMs) - 1, at = clock.now();
       for (const r of await pagedRange(kind, sym, lo, hi)) fresh.set(Number(r[0]), r);
-      const closed = Math.floor((at - SETTLE_GRACE_MS) / MIN_MS) * MIN_MS;
+      const closed = kind === 'kline'
+        ? Math.floor((at - SETTLE_GRACE_MS) / MIN_MS) * MIN_MS
+        : fundingCachedTo([...days.flatMap((x) => x.file.rows.map((r) => Number(r[0]))), ...fresh.keys()], at);
       for (let k = i; k <= j; k++) {
         const { day, f, file } = days[k];
         const upTo = Math.min(day + DAY_MS, closed, hi + 1);

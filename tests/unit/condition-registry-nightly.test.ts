@@ -20,7 +20,7 @@ import { eraStepper, erasOf } from '../../src/scripts/expectancy/registry/regist
 import { LIVE_SEAL_UNTIL_MS } from '../../src/scripts/expectancy/registry/registry-spec.js';
 import { fetchBybitMonth } from '../../src/scripts/expectancy/bench/bench-bybit.js';
 import type { Db } from '../../src/scripts/expectancy/registry/registry-db.js';
-import { DAY, MIN } from '../fixtures/condition-registry/fixtures.js';
+import { DAY, HOUR, MIN } from '../fixtures/condition-registry/fixtures.js';
 import {
   C, CH, CONDITIONS, NIGHTS, R, RHO, binanceAt, bybitMonthAt, bybitRestAt, fakeClock, pagesOf, rowsAt, worldRows, type WorldOpts,
 } from '../fixtures/condition-registry/nightly-world.js';
@@ -227,9 +227,15 @@ describe('design item 1: a night simulates only what the store lacks, and reads 
       const end = period.length === 7 ? Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 1) + 2 * DAY : Date.parse(`${period}T00:00:00Z`) + DAY + 6 * 3_600_000;
       expect(end).toBeGreaterThan(NIGHTS[1]);
     }
-    // Bybit: every request starts inside the last ten minutes before the night (the cached days are never asked).
+    // Bybit: every kline request starts inside the last ten minutes before the night; every funding request at the
+    // last settlement at least one funding interval (8 h here) old, so inside the last two intervals (the cached days
+    // are never asked).
     expect(s.bybit.length).toBeGreaterThan(0);
-    for (const k of s.bybit) expect(Number(k.split('|')[2])).toBeGreaterThanOrEqual(NIGHTS[1] - 10 * MIN);
+    for (const k of s.bybit) {
+      const from = Number(k.split('|')[2]);
+      if (k.startsWith('/v5/market/kline|')) expect(from).toBeGreaterThanOrEqual(NIGHTS[1] - 10 * MIN);
+      else { expect(from).toBeGreaterThan(NIGHTS[1] - 16 * HOUR); expect(from).toBeLessThanOrEqual(NIGHTS[1] - 8 * HOUR + 1); }
+    }
     expect(r.line).toMatch(/ bybit_requests=\d+ fetched_bytes=\d+ run=/);
   }, 120_000);
 
@@ -356,6 +362,22 @@ describe('design item 6: Bybit through one token bucket, cached by day; rows ide
     expect(rows.length).toBeGreaterThan(0);
     expect(thrown).toBe(2);
     expect(io.counters.bybitRequests).toBe(3);
+  });
+
+  it('review-1 finding 1: a settlement Bybit publishes late is fetched by the next night — a funding day is cached only up to a settlement one interval old; klines keep 2 min', async () => {
+    const root = tmp('t12-late-'), T = Date.UTC(2027, 1, 10, 8), clock = fakeClock(T + 3 * MIN), mm = Date.UTC(2027, 1, 1);
+    const io = nightlyIo(root, { clock, getJson: bybitRestAt(clock, { nightMs: T, fundingLateMs: 5 * MIN }) });
+    io.setFloor(Date.UTC(2027, 1, 9));
+    const has = (rows: string[][]): boolean => rows.some((r) => Number(r[0]) === T);
+    expect(has(await io.fetchBybitMonth('funding', 'CCCUSDT', mm))).toBe(false);
+    await io.fetchBybitMonth('kline', 'CCCUSDT', mm);
+    const kday = JSON.parse(readFileSync(join(root, 'bybit-days', 'kline', 'CCCUSDT', '2027-02-10.json'), 'utf8')) as { upTo: number };
+    expect(kday.upTo).toBe(T + MIN);
+    clock.set(NIGHTS[1]);
+    const next = await io.fetchBybitMonth('funding', 'CCCUSDT', mm);
+    expect(has(next)).toBe(true);
+    const venue = (await bybitMonthAt(NIGHTS[1], {})('funding', 'CCCUSDT', mm)).filter((r) => Number(r[0]) >= Date.UTC(2027, 1, 9));
+    expect(next).toEqual(venue);
   });
 
   it('the current day is cached only to its closed edge; the next run asks only the range not yet cached', async () => {
