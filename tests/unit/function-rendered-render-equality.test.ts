@@ -382,7 +382,7 @@ describe('/signup (getSignupPageHtml) — the server renders the same document',
     expect(fingerprint(d)).toMatchInlineSnapshot(`
       {
         "chars": 1757,
-        "dom": "ef87c17ed323c529",
+        "dom": "528230653cbc399c",
         "text": "bd852bbce1dc7eb9",
       }
     `);
@@ -580,19 +580,19 @@ describe('/welcome (getWelcomePageHtml) — renders the same document', () => {
     expect(states).toMatchInlineSnapshot(`
       {
         "email": {
-          "chars": 2490,
-          "dom": "e739c77b0090d252",
-          "text": "2f80455f486bae36",
+          "chars": 2560,
+          "dom": "1410d3e0cf2e2109",
+          "text": "68e7655b012b0e29",
         },
         "load": {
-          "chars": 2423,
-          "dom": "606d21b123b200f8",
-          "text": "04b0acee0ecc6a64",
+          "chars": 2493,
+          "dom": "1f81d3eb907d1efc",
+          "text": "ec216b83ba52656e",
         },
         "startFree": {
-          "chars": 2527,
-          "dom": "c5e3c3a10f1734ad",
-          "text": "67b1ff1f47fe0f92",
+          "chars": 2597,
+          "dom": "054b0ed700552280",
+          "text": "e9e7726d4ba6517a",
         },
       }
     `);
@@ -710,7 +710,7 @@ describe('referral pages (referral-pages.ts) — the server renders the same doc
         },
         "join": {
           "chars": 934,
-          "dom": "2456eb13101768a0",
+          "dom": "a06393ad3311fadc",
           "text": "f07fbbebaed2c472",
         },
         "landing": {
