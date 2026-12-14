@@ -26,7 +26,8 @@ export interface EvolveRegistered {
   readonly fitVenue: string;
   /** At most this many challengers queued a round (T7's maxChallengers). */
   readonly maxQueued: number;
-  /** The reading families, each a Holm family of this many tests. */
+  /** The reading families, each a Holm family of at most this many tests: a split with no arm-0 record on one side is
+   *  UNDEFINED, not a test, and leaves its family (review-1 F2); an UNREADABLE test stays in it. */
   readonly families: Readonly<{ side: number; input: number; regime: number }>;
   /** T16's rebound registry bench output (`bench-BINANCE.json` of the BINANCE-reg run), under the bench cache root:
    *  the frame's input, read by its bytes. */

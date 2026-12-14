@@ -17,10 +17,15 @@
 // E and its parent's E over its UTC days, and the round (evolve-round.ts). Nothing after T_DIAG_END is read.
 // Outputs under `out` (a fresh dir): round.json (the record, figures included: it goes to the vault, never the repo)
 // and queue.json (figure-free: the frame map and the queue). Both are byte-equal across runs at one HEAD.
+// Memory (review-1 F1; the projection is in the vault evidence): run under node --expose-gc (evolve-run.ts refuses a
+// round without it) and the registration's heap cap. One coin's skeleton is held at a time (each file re-read in the
+// loop and checked against its sha from the up-front check); the windows are kept as data only once the loop ends; a
+// record file is read whole only by leanEval, arm 0 is streamed (`arm0Of`), and each file is dropped once scored; a
+// parent's arm-0 Trades are built after its challengers' evals, never beside them.
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalJson, readPreflight, registrationShaOf, settingsOf, sha256Hex, skeletonFilesSha, skeletonShaRefusal, type Exec } from '../bench/bench-pass.js';
-import { SIDES, coinCtx, dayPool, readSkeleton, skeletonLines, skeletonSha, type CoinSkeleton } from '../bench/bench-read.js';
+import { SIDES, coinCtx, dayPool, skeletonDir, skeletonLines, skeletonSha, type CoinSkeleton } from '../bench/bench-read.js';
 import { stratumKey } from '../bench/bench-random.js';
 import { T_DIAG_END_MS, type Registered } from '../bench/bench-spec.js';
 import { tfBars, type TfBars } from '../bench/bench-window.js';
@@ -31,7 +36,7 @@ import { REGIME_SLOT } from '../ceiling/ceiling-spec.js';
 import { netE, type Trade } from '../expectancy.js';
 import { cellOf, costBasisOf, tradedSide, type Condition } from '../registry/registry-spec.js';
 import { XREC, conditionRecsOfCoin, tradesOfRecs, type CoinRecs, type RegistryCall } from '../registry/registry-trades.js';
-import { armOrder, leanEval, readRecs } from '../registry/registry-lean.js';
+import { REC_BYTES, armOrder, leanEval } from '../registry/registry-lean.js';
 import type { DiagData } from './evolve-diag.js';
 import { cellIncumbentOf, type FrameRow, type GateCell } from './evolve-frame.js';
 import { evolveRound, evolveTokenOf, proposalsOf, type PreScore, type RoundCellIn, type RoundResult } from './evolve-round.js';
@@ -119,14 +124,38 @@ export function parityRefusal(mine: Record<string, unknown>, frame: Record<strin
   return null;
 }
 
-/** A condition's arm-0 Trades in canonical order (registry-lean.ts `armOrder`), from its record file. */
-function arm0Of(file: string, c: Condition, coins: readonly string[], slippagePct: number): { trades: Trade[]; lastMs: number } {
-  if (!fs.existsSync(file)) return { trades: [], lastMs: -Infinity };
-  const recs = readRecs([file]), o = armOrder(recs, 0), g = new Float64Array(o.length * XREC);
-  let lastMs = -Infinity;
-  for (let i = 0; i < recs.length; i += XREC) lastMs = Math.max(lastMs, recs[i + 7]);
-  o.forEach((i, j) => g.set(recs.subarray(i * XREC, i * XREC + XREC), j * XREC));
-  return { trades: tradesOfRecs(g, 0, c, coins, slippagePct).trades, lastMs };
+/** `fn` over the record file `file`, `chunkRecs` records at a time (one chunk buffer, reused). */
+function eachChunk(file: string, chunkRecs: number, fn: (chunk: Float64Array, k: number) => void): void {
+  const size = fs.statSync(file).size;
+  if (size % REC_BYTES !== 0) throw new Error(`evolve: ${file} holds ${size} bytes, not whole records of ${REC_BYTES}`);
+  const n = size / REC_BYTES, chunk = new Float64Array(chunkRecs * XREC), u8 = new Uint8Array(chunk.buffer);
+  const fd = fs.openSync(file, 'r');
+  try {
+    for (let at = 0; at < n; at += chunkRecs) {
+      const k = Math.min(chunkRecs, n - at), want = k * REC_BYTES;
+      for (let got = 0; got < want;) {
+        const r = fs.readSync(fd, u8, got, want - got, at * REC_BYTES + got);
+        if (r === 0) throw new Error(`evolve: ${file} ended early`);
+        got += r;
+      }
+      fn(chunk, k);
+    }
+  } finally { fs.closeSync(fd); }
+}
+
+/** A condition's arm-0 Trades in canonical order (registry-lean.ts `armOrder`), from its record file, streamed: only
+ *  arm 0 is ever held (counted in one pass, gathered in a second; `held` is how many records were); `lastMs` is the
+ *  latest exit over both arms. */
+export function arm0Of(file: string, c: Condition, coins: readonly string[], slippagePct: number, chunkRecs = 1 << 16): { trades: Trade[]; lastMs: number; held: number } {
+  if (!fs.existsSync(file)) return { trades: [], lastMs: -Infinity, held: 0 };
+  let n0 = 0, lastMs = -Infinity;
+  eachChunk(file, chunkRecs, (ch, k) => { for (let i = 0; i < k * XREC; i += XREC) { if (ch[i] === 0) n0++; if (ch[i + 7] > lastMs) lastMs = ch[i + 7]; } });
+  const recs = new Float64Array(n0 * XREC);
+  let j = 0;
+  eachChunk(file, chunkRecs, (ch, k) => { for (let i = 0; i < k * XREC; i += XREC) if (ch[i] === 0) { recs.set(ch.subarray(i, i + XREC), j); j += XREC; } });
+  const o = armOrder(recs, 0), g = new Float64Array(o.length * XREC);
+  o.forEach((i, at) => g.set(recs.subarray(i * XREC, i * XREC + XREC), at * XREC));
+  return { trades: tradesOfRecs(g, 0, c, coins, slippagePct).trades, lastMs, held: recs.length / XREC };
 }
 const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
 
@@ -159,11 +188,9 @@ export function evolvePass(o: PassOpts, d: PassDeps): { code: number; result?: R
   const pbuf = fs.readFileSync(panelFile), psha = sha256Hex(pbuf);
   if (psha !== R.inputs[venue]?.panel) return ind(`panel ${panelFile}: sha256 ${psha} ≠ registered ${R.inputs[venue]?.panel}`);
   const coins = pbuf.toString('utf8').split('\n').map((l) => l.split('|')[0].trim()).filter(Boolean);
-  const got = coins.map((c) => readSkeleton(o.skeletonRun, c));
-  const missing = coins.filter((_, i) => got[i] === null);
-  if (missing.length > 0) return ind(`skeleton ${o.skeletonRun}: ${missing.length} panel coin(s) have no per-coin file (first: ${missing.slice(0, 3).join(', ')})`);
-  const sks = got as CoinSkeleton[];
-  const skr = skeletonShaRefusal(venue, skeletonSha(skeletonLines(sks)), sks.length, R);
+  const sk = skeletonCheck(o.skeletonRun, coins);
+  if (sk.missing.length > 0) return ind(`skeleton ${o.skeletonRun}: ${sk.missing.length} panel coin(s) have no per-coin file (first: ${sk.missing.slice(0, 3).join(', ')})`);
+  const skr = skeletonShaRefusal(venue, sk.sha, coins.length, R);
   if (skr !== null) return ind(skr);
   const filesSha = skeletonFilesSha(o.skeletonRun, coins);
   if (filesSha !== frame.stamp?.inputs?.skeleton) return ind(`skeleton ${o.skeletonRun}: its per-coin files hash to ${filesSha}, not the skeleton the frame's stamp names (${String(frame.stamp?.inputs?.skeleton)})`);
@@ -174,7 +201,7 @@ export function evolvePass(o: PassOpts, d: PassDeps): { code: number; result?: R
   fs.mkdirSync(work, { recursive: true });
 
   try {
-    return runRound(o, d, { s, R, cells, coins, sks, frameRow, work, stamp: { head: pre.head, frame: fsha, skeleton: filesSha, panel: psha } });
+    return runRound(o, d, { s, R, cells, coins, fileSha: sk.fileSha, frameRow, work, stamp: { head: pre.head, frame: fsha, skeleton: filesSha, panel: psha } });
   } catch (e) {
     return ind(`a thrown error: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
@@ -182,21 +209,41 @@ export function evolvePass(o: PassOpts, d: PassDeps): { code: number; result?: R
   }
 }
 
+/** The skeleton's sha over every panel coin's file, each parsed and dropped in turn, and each file's own sha. */
+function skeletonCheck(run: string, coins: readonly string[]): { missing: string[]; sha: string; fileSha: Map<string, string> } {
+  const missing: string[] = [], lines: string[] = [], fileSha = new Map<string, string>();
+  for (const c of coins) {
+    const f = path.join(skeletonDir(run), `${c}.json`);
+    if (!fs.existsSync(f)) { missing.push(c); continue; }
+    const buf = fs.readFileSync(f);
+    fileSha.set(c, sha256Hex(buf));
+    for (const l of skeletonLines([JSON.parse(buf.toString('utf8')) as CoinSkeleton])) lines.push(l);
+  }
+  return { missing, sha: missing.length > 0 ? '' : skeletonSha(lines.sort()), fileSha };
+}
+
+/** One coin's skeleton, read again in the loop: its bytes must be the ones checked before the pass began. */
+function coinSkeleton(run: string, coin: string, want: string | undefined): CoinSkeleton {
+  const buf = fs.readFileSync(path.join(skeletonDir(run), `${coin}.json`)), got = sha256Hex(buf);
+  if (got !== want) throw new Error(`skeleton ${coin}.json: sha256 ${got} ≠ ${String(want)} at its check`);
+  return JSON.parse(buf.toString('utf8')) as CoinSkeleton;
+}
+
 interface Ctx {
-  s: NonNullable<ReturnType<typeof settingsOf>['settings']>; R: Registered; cells: GateCell[]; coins: string[]; sks: CoinSkeleton[];
+  s: NonNullable<ReturnType<typeof settingsOf>['settings']>; R: Registered; cells: GateCell[]; coins: string[]; fileSha: Map<string, string>;
   frameRow: Map<string, Record<string, unknown>>; work: string; stamp: Record<string, string>;
 }
 
 function runRound(o: PassOpts, d: PassDeps, x: Ctx): { code: number; result?: RoundResult } {
   const ind = (why: string): { code: number } => { const t = evolveTokenOf({ verdict: 'INDETERMINATE', reason: why, round: o.round, cells: [], queue: [] }); d.log(t.line); return { code: t.code }; };
-  const { s, cells, coins, sks, work } = x, venue = d.E.fitVenue;
+  const { s, cells, coins, work } = x, venue = d.E.fitVenue;
   const planOf = new Map(cells.map((c) => [c.incumbent.id, [c.incumbent, ...proposalsOf(c.incumbent, 'side').queueable.map((p) => p.c), ...proposalsOf(c.incumbent, 'input').queueable.map((p) => p.c)]]));
   const admitted = new Map<string, number>(), drops = new Map<string, Record<string, number>>();
   const windows = new Map(cells.map((c) => [c.incumbent.id, new WindowBuilder(c.incumbent, s.m)]));
   const fileOf = (c: Condition): string => path.join(work, `${c.id}.bin`);
 
   coins.forEach((coin, ci) => {
-    const sk = sks[ci];
+    const sk = coinSkeleton(o.skeletonRun, coin, x.fileSha.get(coin));
     const mine = cells.filter((c) => (sk.tfs[c.tf]?.calls.length ?? 0) > 0);
     if (mine.length === 0) return;
     const cd = d.loadCoin(venue, coin);
@@ -229,7 +276,11 @@ function runRound(o: PassOpts, d: PassDeps, x: Ctx): { code: number; result?: Ro
     }
   });
 
+  // the windows as data only: each builder (and its stratum map) is unreachable from here
+  const windowOf = new Map([...windows].map(([id, w]) => [id, w.data]));
+  windows.clear();
   const opts = versusOptsOf(s), scratch = path.join(work, 'random.scratch');
+  const drop = (c: Condition): void => fs.rmSync(fileOf(c), { force: true });
   const evalOf = (c: Condition): { records: number } & Record<string, unknown> => {
     const f = fileOf(c);
     const e = leanEval(fs.existsSync(f) ? [f] : [], c, coins, s.slippagePct, opts, scratch) as unknown as { records: number } & Record<string, unknown>;
@@ -243,20 +294,27 @@ function runRound(o: PassOpts, d: PassDeps, x: Ctx): { code: number; result?: Ro
     const why = parityRefusal(benchRowOf(c, admitted.get(c.id) ?? 0, evalOf(c), drops.get(c.id) ?? {}, s.slippagePct), x.frameRow.get(c.id));
     if (why !== null) return ind(`parity with T16's read: ${why}`);
   }
-  // the challengers' pre-scores
+  // the challengers' pre-scores, cell by cell: each challenger's eval and arm 0, its file dropped; then the parent's
+  // arm 0 for the same-days comparison, its file dropped
   const roundCells: RoundCellIn[] = cells.map((cell) => {
-    const parent = cell.incumbent, pa = arm0Of(fileOf(parent), parent, coins, s.slippagePct);
-    const prescores: PreScore[] = planOf.get(parent.id)!.slice(1).map((c) => {
+    const parent = cell.incumbent;
+    const pre = planOf.get(parent.id)!.slice(1).map((c) => {
       const e = evalOf(c), a = arm0Of(fileOf(c), c, coins, s.slippagePct);
-      const days = a.trades.map((t) => dayOf(t.entryMs));
-      const firstDay = days.length ? Math.min(...days) : null, lastDay = days.length ? Math.max(...days) : null;
-      const inRange = firstDay === null ? [] : pa.trades.filter((t) => dayOf(t.entryMs) >= firstDay && dayOf(t.entryMs) <= lastDay!);
+      drop(c);
+      let firstDay: number | null = null, lastDay: number | null = null;
+      for (const t of a.trades) { const day = dayOf(t.entryMs); if (firstDay === null || day < firstDay) firstDay = day; if (lastDay === null || day > lastDay) lastDay = day; }
       return {
         conditionId: c.id, status: String(e.status), reason: String(e.reason), lbDeltaE: Number(e.lbDeltaE), deltaE: Number(e.deltaE), e: Number(e.e), records: e.records,
-        armE: netE(a.trades).e, parentE: netE(inRange).e, firstDay, lastDay, lastMs: a.lastMs === -Infinity ? 0 : a.lastMs,
+        armE: netE(a.trades).e, firstDay, lastDay, lastMs: a.lastMs === -Infinity ? 0 : a.lastMs,
       };
     });
-    return { cell, data: windows.get(parent.id)!.data, prescores };
+    const pa = arm0Of(fileOf(parent), parent, coins, s.slippagePct).trades;
+    drop(parent);
+    const prescores: PreScore[] = pre.map((p) => {
+      const inRange = p.firstDay === null ? [] : pa.filter((t) => dayOf(t.entryMs) >= p.firstDay! && dayOf(t.entryMs) <= p.lastDay!);
+      return { ...p, parentE: netE(inRange).e };
+    });
+    return { cell, data: windowOf.get(parent.id)!, prescores };
   });
   const result = (d.round ?? evolveRound)({ round: o.round, nowMs: d.nowMs, cells: roundCells, pending: o.pending }, { E: d.E, diag: { B: s.B, seed: bootSeedOf(s.seed), minNEff: s.minNEff, minDays: s.minDays } });
   const tok = evolveTokenOf(result);

@@ -1,6 +1,6 @@
 # AOE-CONDITION-EVOLVE-W1 — pre-registration: diagnose and evolve. One serving condition's bench window is diagnosed, and at most three one-dial challengers are queued for the gate's forward windows
 
-**Write-time clock (live `date -u`):** first written `2026-12-14T18:36:06Z` (epoch `1797273366`), before any round.
+**Write-time clock (live `date -u`):** first written `2026-12-14T18:36:06Z` (epoch `1797273366`), before any round; amended `2026-12-14T19:23:52Z` (epoch `1797276232`) by review-1's rulings (§8), still before any round and before landing.
 
 **Owner:** `AOE-CONDITION-EVOLVE-W1` (ARC-AOE-AUTOTUNE T8).
 
@@ -47,8 +47,9 @@ For each BINANCE gate cell (venue, timeframe, served side), the diagnoser reads 
 
 - This file and the module land on `origin/main` before the round's first bench read.
 - At the time of writing, the module has run only on synthetic inputs: `evolve-self-test.ts` windows (one synthetic coin, its outcomes drawn from a fixed seed) and the fixture world of `tests/fixtures/condition-evolve/` (two synthetic coins, T6's registry bench run on them for a fixture frame). It has read no bench record of the real corpus.
-- The round runs on aoe-1, at a landed SHA, twice, in fresh output dirs:
-  `node --import tsx src/scripts/expectancy/evolve/evolve-run.ts round --round 1 --frame <T16's bench-BINANCE.json> --skeleton-run <T16's run> --out <dir>`.
+- The round runs on aoe-1, at a landed SHA, twice, in fresh output dirs, in T14's container (`docker run --rm --cpus=2 --memory=3500m --memory-swap=3500m --oom-score-adj=1000 node:24`):
+  `node --expose-gc --max-old-space-size=2100 --import tsx src/scripts/expectancy/evolve/evolve-run.ts round --round 1 --frame <T16's bench-BINANCE.json> --skeleton-run <T16's run> --out <dir>`.
+- The heap cap comes from the memory projection in the vault evidence (the largest frame cell's file, T14's container terms and T12's measured peaks). A round without `--expose-gc` refuses before it reads anything (INDETERMINATE, exit 3), as the registry's lean eval refuses (`bench-pass.ts leanEvalRefusal`).
 - It prints one `EVOLVE_ROUND_VERDICT=RECORDED|INDETERMINATE` line, last, and exits 0 only on RECORDED, 3 otherwise. Anything thrown is INDETERMINATE, exit 3. The two runs' outputs must be byte-equal.
 - The landed commit's timestamp and each run's `date -u` are recorded together in the vault round record.
 
@@ -62,6 +63,7 @@ For each BINANCE gate cell (venue, timeframe, served side), the diagnoser reads 
 | E4 | T4's bench read and T6's registry results (E, ΔE and bounds per cell) | not opened by this wave; the round reads its own replay of T16's records | vault |
 | E5 | CH1's synthetic windows, the fixture world and the mutant table | not seen (synthetic coins and seeded outcomes, no corpus bar) | `tests/unit/condition-evolve.test.ts`; vault evidence |
 | E6 | any live window (a trade entered after T_DIAG_END) | none is read: the generator refuses any record past T_DIAG_END (§3) | — |
+| E7 | T16's skeleton, per (timeframe, side): its calls, strata, UTC days in each part, and calls and UTC days on each side of 57, 62, 67 and 72 | cardinality — probed for the support table (below) and the family sizes (§4.2) from each call's minute, side and confidence only; no outcome, label or score was read | vault, `audits/AOE-CONDITION-EVOLVE-W1-evidence.md` |
 
 **Earlier studies on these calls:** T4 (the bench), T5 (the ceiling and its component map), T6 and T16 (the registry bench), T7 (the gate's rules). None diagnosed a serving condition or proposed a challenger; they are inherited context, not inputs to this design.
 
@@ -78,12 +80,12 @@ For each BINANCE gate cell (venue, timeframe, served side), the diagnoser reads 
 
 ### 4.1 The frame: one incumbent per gate cell
 
-A BINANCE gate cell's incumbent is its registry incumbent at the frame bracket: the bracket whose incumbent has the highest LB(E) on T16's read, READ rows only. Ties go to point E, then to BRACKET_MENU order. A (timeframe, side) with no READ incumbent has no gate cell. `evolve-frame.ts cellIncumbentOf` is the one derivation: T10 projects each round's cells from it. A 1d incumbent's row is never READ (T6's `scoreOf` marks it NOT_IDENTIFIABLE), so 1d has no gate cell by construction.
+A BINANCE gate cell's incumbent is its registry incumbent at the frame bracket: the bracket whose incumbent has the highest LB(E) on T16's read, READ rows only. Ties go to point E, then to BRACKET_MENU order. A (timeframe, side) with no READ incumbent has no gate cell. `evolve-frame.ts cellIncumbentOf` is the one derivation: T10 projects each round's cells from it. A 1d incumbent's row is never READ (T6's `scoreOf` marks it NOT_IDENTIFIABLE), so 1d has no gate cell by construction, and the frame (E1) holds no 1d row at all.
 
 ### 4.2 The diagnoser
 
 - **The engine.** Per UTC day, over the day's strata (UTC day, venue, coin, side) in key order: Σ n·mean(cell), Σ n, Σ n·mean(random), Σ n, with n the stratum's scored cell trades (T1's columns). A statistic is a function of those sums. Bounds come from a day-cluster bootstrap with T4's B and boot seed (`ceiling-pass.ts bootSeedOf(REGISTERED.seed)`), as nearest-rank percentiles, one-sided at α.
-- **Subsets and their null.** A subset of a window's calls (a part, a confidence split, a label) takes, in each stratum, the first m·n_sub draws of the stratum's random stream. n_sub is the subset's arm-0 records there, `both` included. This is exactly the random arm a floor challenger draws, since a stream's draws do not depend on how many are taken. The complement takes the rest. So each subset is compared with the mix-matched null on its own rows, and the null's delta is zero by construction under equal distributions. A test whose subset scores nothing, has a stratum with no scored null, or is below T4's floors is UNREADABLE, named.
+- **Subsets and their null.** A subset of a window's calls (a part, a confidence split, a label) takes, in each stratum, the first m·n_sub draws of the stratum's random stream. n_sub is the subset's arm-0 records there, `both` included. This is exactly the random arm a floor challenger draws, since a stream's draws do not depend on how many are taken. The complement takes the rest. So each subset is compared with the mix-matched null on its own rows, and the null's delta is zero by construction under equal distributions. A test whose subset scores nothing, has a stratum with no scored null, or is below T4's floors is UNREADABLE, named. A split with no arm-0 record on one side is UNDEFINED (below).
 - **State.**
   1. UNDERPOWERED first: the late part or the early part below T4's floors (minDays UTC days, then ADS-1's n_eff ≥ minNEff).
   2. DEGRADING: UB(ΔE_late − ΔE_early) < 0, resampled inside each part. The record carries the bound.
@@ -93,7 +95,9 @@ A BINANCE gate cell's incumbent is its registry incumbent at the frame bracket: 
   - payoff side (1 test): UB(ΔE) < 0 holds the side (dial sideRule). Otherwise UB(E) < 0 holds the bracket and fees (dials shape, hold).
   - input (4 tests, one per other FLOORS value f): LB(ΔE_{confidence ≥ f} − ΔE_{confidence < f}) > 0 holds the input (dial floor). The reading also names the COMPONENTS entry whose decides-bit covers the most losing calls (scored, net R < 0); ties go to COMPONENTS order. That name is descriptive, never a test.
   - regime (4 tests, one per label L): LB(ΔE_L − ΔE_rest) > 0 holds the regime (dial regime). A call with no label is in the rest. It is SEALED, every test named and none read, when `sealOf` seals a regime filter on the window: a row from 2026-11-01 while the clock is before 2027-06-16. The bench window ends 2026-09-26, so a bench round reads it.
-  - An UNREADABLE test counts in its family's size and never holds. A family with no READ test is UNREADABLE.
+  - An UNREADABLE test counts in its family's size and never holds. A split with no arm-0 record on one side (no call at a confidence on that side of f, or no call with label L, or none without it) is UNDEFINED: it is not a test, it is named, and it leaves its family. A family with no READ test is UNREADABLE.
+  - Why UNDEFINED leaves and UNREADABLE stays: whether a side holds a record is a fact of the calls' confidence and label, known before any outcome (E7), so dropping it cannot depend on a result; the floors (n_eff needs the net R's ICC) can, so a test below them keeps its place.
+  - On T16's skeleton (E7), the input family is 2 tests (67 and 72) on the 1m, 5m, 2h, 4h, 8h and 12h short cells, where no call sits below 62, and 4 on the other fourteen cells. The regime family's size is fixed by the same rule at the round, because labels come from the served pass re-run at each call, not from the skeleton.
 - **Attribution.** The first reading that holds, in the order side, input, regime, bracket.
 
 ### 4.3 The generator
@@ -126,7 +130,7 @@ The undo, before T12's first WRITE night only, is by the owner role: in one tran
 
 ### 4.6 Determinism and the token
 
-- The round's outputs are a function of its inputs' bytes and HEAD. Cells are processed in cell-key order, pre-scores by condition id, and sums in stratum-key order over sorted values. No clock value or path is written. Two runs are byte-equal.
+- The round's outputs are a function of its inputs' bytes and HEAD. Cells are processed in cell-key order, pre-scores by condition id, and each day's sums in stratum-key order. A stratum's mean is T1's distribution mean: Σ value · (count/n) over its distinct values in ascending order, so two equal distributions give the same mean bit for bit, and ΔE is exactly 0 when the cell's and the null's are equal. No clock value or path is written. Two runs are byte-equal.
 - `EVOLVE_ROUND_VERDICT=RECORDED|INDETERMINATE`, exit 0 | 3.
 - RECORDED with 0 queued must name why. One that names nothing is INDETERMINATE.
 - Its two-way self-test (`evolve-run.ts self-test`, `EVOLVE_SELFTEST=PASS|FAIL`) runs three synthetic rounds (one queues, one records an empty round with its reason, one refuses a pre-score past T_DIAG_END), the empty-round guard and the frame's tie order. It is proven able to fail by seams that break each.
@@ -140,7 +144,7 @@ The undo, before T12's first WRITE night only, is by the owner role: in one tran
 | windowEndMs | T_DIAG_END (`bench-spec.ts`), 2026-09-26T06:00:00Z | T4 |
 | fitVenue | BINANCE (`GATE_REGISTERED.fitVenue`) | T7 |
 | maxQueued | 3 (`GATE_REGISTERED.maxChallengers`) | T7 |
-| families | side 1, input 4, regime 4 | ruled 2026-12-15 |
+| families | at most: side 1, input 4, regime 4 (an UNDEFINED split leaves its family, §4.2) | ruled 2026-12-15; review-1 F2 |
 | frameRead | `bench-BINANCE.json` (T16, BINANCE-reg-1), sha256 `8ac83abd7da05c8996d8f1718f78a686bc5c3e149bf1d7244c300bea9f767b9c` | T16 |
 
 T4's B, seed, m, minNEff, minDays and slippage are read from `REGISTERED`, never restated.
@@ -150,12 +154,12 @@ T4's B, seed, m, minNEff, minDays and slippage are read from `REGISTERED`, never
 | check | evaluation point | support / cardinality fact (probed live) | verdict |
 |---|---|---|---|
 | the frame rule (§4.1) | the highest LB(E) among a (tf, side)'s READ incumbent rows | READ rows exist per (tf, side) on the frame; probe: the row statuses of `bench-BINANCE.json` (E1; counts in the vault) | inside — a (tf, side) without one has no cell, by rule |
-| UNDERPOWERED (§4.2) | T4's minDays and minNEff, on the early part and the late part | the bench spans 2020-01-01 to 2026-09-26, so both parts have calendar days to occupy; probe: the per-part day count, read at the round | floor — a part below it is UNDERPOWERED, named |
+| UNDERPOWERED (§4.2) | T4's minDays and minNEff, on the early part and the late part | probe (E7): the UTC days each (timeframe, side)'s calls occupy before and inside the last 182 days, from T16's skeleton alone (`ssh aoe-1 python3 - < probe_card.py`, the script verbatim in the vault evidence; minute, side and confidence of each call only) | inside — all 20 cells occupy at least minDays UTC days in both parts; minNEff needs the net R's ICC, so a part below it is UNDERPOWERED at the round, named |
 | DEGRADING (§4.2) | UB(ΔE_late − ΔE_early) against 0 | ΔE takes both signs per cell on the bench (a READ row is PASS or FAIL); the change is a difference of two such values | inside |
 | FAILING, the bracket reading (§4.2) | UB(E) against 0 | E is net R per trade after fees, both signs attainable at every bracket | inside |
 | the side reading (§4.2) | UB(ΔE) against 0 | the same-bracket random arm is drawn in every stratum the cell scores in (a READ row has a null in each) | inside |
-| the input reading (§4.2) | LB(ΔE_hi − ΔE_lo) against 0, at each of the four other FLOORS values | a split is defined only where calls sit on both sides of f; probe: confidence occupancy per cell above and below each floor, read at the round | inside where both sides are occupied — outside → replaced by UNREADABLE (named) where one side is empty or below the floors |
-| the regime reading (§4.2) | LB(ΔE_L − ΔE_rest) against 0, per label | the label comes from the served pass re-run at each call; probe: label occupancy per cell, read at the round | inside where L and the rest are occupied — outside → replaced by UNREADABLE (named) |
+| the input reading (§4.2) | LB(ΔE_hi − ΔE_lo) against 0, at each of the four other FLOORS values | probe (E7, the same command): calls and UTC days on each side of 57, 62, 67 and 72 per (timeframe, side) | inside at all four floors on 14 cells. 1m, 5m, 2h, 4h, 8h and 12h short: 57 and 62 outside (no call below either) → UNDEFINED, out of the family (family 2, §4.2); 67 and 72 inside. 1m short at 72: floor — its upper side spans fewer than minDays UTC days → UNREADABLE, named, in the family |
+| the regime reading (§4.2) | LB(ΔE_L − ΔE_rest) against 0, per label | the label comes from the served pass re-run at each call; the skeleton holds none, so label occupancy is counted at the round, before any test is read | inside where L and the rest are occupied — outside → UNDEFINED (named), out of the family; below the floors → UNREADABLE (named), in it |
 | the screen (§4.3) | the challenger's E against its parent's, over the challenger's first..last UTC day | both are netE over arm-0 trades of the same days; a floor challenger's trades are a subset of its parent's (pinned by test) | inside |
 | the rank (§4.3) | LB(ΔE) of each screened challenger | a READ pre-score carries a finite bound by construction | inside |
 
@@ -200,6 +204,11 @@ Rulings bound before landing (lead, 2026-12-15; `Prompt/AOE-CONDITION-EVOLVE-W1.
 - Q1 → A: parents are inserted with the challengers (§4.5).
 - Q2 → A: the registry's primitives are imported, never copied, and parity is required before ranking (§4.4).
 - The gap calls: α, FAILING's bound, the late window, the order of the state tests, and the subset null.
+
+Rulings bound after review-1 and before landing (lead, 2026-12-15; `Prompt/AOE-CONDITION-EVOLVE-W1.md`), applied before any bench record was read:
+- F1 (memory): the round refuses without `--expose-gc`, and §1's command carries the heap cap from the vault projection.
+- F2 (support): the probed skeleton cardinalities (E7) restate the UNDERPOWERED and input rows; an empty side is UNDEFINED and leaves its family (§4.2).
+- F3 (exact zero): strata are summed in key order, and a stratum's mean is T1's distribution mean (§4.6).
 
 ## 9. Owner, the rounds, and the inheritors (PROCEDURE §9)
 

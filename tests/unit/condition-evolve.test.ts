@@ -24,16 +24,19 @@ import {
 import { XREC, conditionRecsOfCoin, sortRecs, tradesOfRecs, type RegistryCall } from '../../src/scripts/expectancy/registry/registry-trades.js';
 import { diagnose, type DiagData, type DiagOpts } from '../../src/scripts/expectancy/evolve/evolve-diag.js';
 import { cellIncumbentOf, type FrameRow, type GateCell } from '../../src/scripts/expectancy/evolve/evolve-frame.js';
-import { evolvePass, parityRefusal } from '../../src/scripts/expectancy/evolve/evolve-pass.js';
+import { arm0Of, evolvePass, parityRefusal } from '../../src/scripts/expectancy/evolve/evolve-pass.js';
+import { main as evolveMain } from '../../src/scripts/expectancy/evolve/evolve-run.js';
 import { queueInsert, queuePlanOf, type RoundQueue } from '../../src/scripts/expectancy/evolve/evolve-queue.js';
 import { HELD_REASON, evolveRound, evolveTokenOf, proposalsOf, type PreScore, type RoundCellIn, type RoundIn, type RoundResult } from '../../src/scripts/expectancy/evolve/evolve-round.js';
 import { ST_OPTS, ST_PARENT, evolveSelfTest, stPrescores, stRounds, synthWindow } from '../../src/scripts/expectancy/evolve/evolve-self-test.js';
 import { EVOLVE_REGISTERED, roundRunIdOf } from '../../src/scripts/expectancy/evolve/evolve-spec.js';
+import { mulberry32 } from '../../src/scripts/regime-diag/rng.js';
 import { INC_ARM, THIN, roundOf } from '../fixtures/condition-gate/fixtures.js';
-import { COINS, coinOf, cleanup, gitAt, HEAD, passDeps, skOf, world, type World } from '../fixtures/condition-evolve/world.js';
+import { COINS, FX, coinOf, cleanup, gitAt, HEAD, passDeps, skOf, world, type World } from '../fixtures/condition-evolve/world.js';
 
 const ROOT = join(__dirname, '..', '..');
 const DAY = 86_400_000;
+const FX_SLIP = FX.slip;
 const NOW = Date.UTC(2026, 11, 15);
 const OPTS: DiagOpts = {
   alpha: 0.05, B: 400, seed: 99, minNEff: 50, minDays: 20, degradeDays: 182, windowEndMs: T_DIAG_END_MS, nowMs: NOW,
@@ -231,6 +234,49 @@ describe('design item 2: the diagnoser — state, three readings, attribution', 
     expect(diagnose(ST_PARENT, short, OPTS).refuse).toMatch(/draws for \d+ arm-0 records at m 2/);
   });
 
+  it('review-1 F2: a split with no arm-0 record on one side is UNDEFINED — not a test, out of its Holm family; an UNREADABLE test stays in it', () => {
+    // every call at confidence 64 or 75 (the short cells' shape on T16's skeleton): nothing below 57 or 62
+    const data = synthWindow({ ...FAILING_BY_INPUT, lo: { conf: 64, p: 0.15 }, hi: { conf: 75, p: 0.45 } });
+    data.calls.label.forEach((l, i) => { if (l === 3) data.calls.label[i] = 1; });
+    const d = diagnose(ST_PARENT, data, OPTS);
+    expect(['DEGRADING', 'FAILING']).toContain(d.state);
+    const input = d.readings[1], byId = new Map(input.tests.map((t) => [t.id, t]));
+    for (const f of [57, 62]) {
+      const t = byId.get(`floor ${f}`)!;
+      expect([t.status, t.bound, t.holmAlpha, t.holds]).toEqual(['UNDEFINED', null, null, false]);
+      expect(t.reason).toMatch(/no arm-0 record: the split is undefined on this window/);
+    }
+    for (const f of [67, 72]) expect(byId.get(`floor ${f}`)!.status).toBe('READ');
+    expect(Math.min(...input.tests.filter((t) => t.holmAlpha !== null).map((t) => t.holmAlpha!))).toBe(OPTS.alpha / 2);
+    expect(input.reason).toMatch(/ of 2 test\(s\) hold under Holm at α 0\.05 \(2 UNDEFINED, out of the family\)$/);
+    // a label no call carries is UNDEFINED too; the regime family is the other three
+    const regime = d.readings[2];
+    expect(regime.tests.map((t) => t.status)).toEqual(['READ', 'READ', 'READ', 'UNDEFINED']);
+    expect(Math.min(...regime.tests.filter((t) => t.holmAlpha !== null).map((t) => t.holmAlpha!))).toBe(OPTS.alpha / 3);
+    // a side that holds records but scores none (every one `both`) is UNREADABLE and stays in the family
+    const both = synthWindow({ ...FAILING_BY_INPUT, lo: { conf: 64, p: 0.15 }, hi: { conf: 75, p: 0.45 } });
+    both.calls.v.forEach((_, i) => { if (both.calls.conf[i] >= 72) both.calls.v[i] = NaN; });
+    const t2 = new Map(diagnose(ST_PARENT, both, OPTS).readings[1].tests.map((t) => [t.id, t]));
+    expect(t2.get('floor 72')!.status).toBe('UNREADABLE');
+    expect(t2.get('floor 67')!.status).toBe('UNREADABLE');
+    expect(t2.get('floor 57')!.status).toBe('UNDEFINED');
+    expect([t2.get('floor 67')!.holmAlpha, t2.get('floor 72')!.holmAlpha]).toEqual([OPTS.alpha / 2, OPTS.alpha / 2]);
+  });
+
+  it('review-1 F3: a window whose random arm has the cell\'s distribution in every stratum gives ΔE exactly 0 and UB(ΔE) ≥ 0 (T1\'s distributionMean, strata in key order)', () => {
+    const data = equalWindow(), d = diagnose(ST_PARENT, data, OPTS);
+    expect(d.refuse).toBeNull();
+    expect(d.state).toBe('FAILING');
+    expect(d.degrade!.point).toBe(0);
+    const side = d.readings[0].tests[0];
+    expect(side.bound!.point).toBe(0);
+    expect(side.bound!.ub).toBeGreaterThanOrEqual(0);
+    expect(side.holds).toBe(false);
+    // the strata in another creation order (five coins a day, listed the other way round) give the same diagnosis, bit for
+    // bit: a day's sum over three or more strata depends on their order, so only the key order makes it one value
+    expect(canonicalJson(diagnose(ST_PARENT, equalWindow(true), OPTS))).toBe(canonicalJson(d));
+  });
+
   it('the same window gives the same diagnosis whatever the order of its calls (sums in stratum-key order, values sorted)', () => {
     const a = synthWindow(FAILING_BY_INPUT), b = synthWindow(FAILING_BY_INPUT);
     const n = b.calls.v.length, idx = Array.from({ length: n }, (_, i) => n - 1 - i);
@@ -238,6 +284,30 @@ describe('design item 2: the diagnoser — state, three readings, attribution', 
     expect(canonicalJson(diagnose(ST_PARENT, b, OPTS))).toBe(canonicalJson(diagnose(ST_PARENT, a, OPTS)));
   });
 });
+
+/** A window whose random arm in every stratum is the stratum's own cell values, each m times, shuffled — equal
+ *  distributions with values whose sums round differently by count (review-1 F3). `flip` lists the coins the other way. */
+function equalWindow(flip = false): DiagData {
+  const VALS = [1.37, -0.83, 0.111, -0.4567], P = [0.2, 0.6, 0.8, 1], m = 9, ALL = ['AAA', 'GGG', 'MMM', 'TTT', 'ZZZ'];
+  const coins = flip ? [...ALL].reverse() : ALL;
+  const rnd = mulberry32(31), endDay = Math.floor(T_DIAG_END_MS / DAY);
+  const data: DiagData = { calls: { stratum: [], v: [], conf: [], label: [], mask: [] }, strata: { key: [], day: [], random: [] }, m, lastMs: T_DIAG_END_MS - DAY, lastRowMs: T_DIAG_END_MS - DAY };
+  const per = new Map<string, { vs: number[]; draws: number[] }>();
+  for (let day = endDay - 299; day <= endDay; day++) for (const [ci, coin] of ALL.entries()) {
+    const vs: number[] = [];
+    for (let i = 0; i < 4 + 3 * ci; i++) { const u = rnd(); vs.push(VALS[P.findIndex((p) => u < p)]); }
+    const draws = vs.flatMap((v) => Array.from({ length: m }, () => v));
+    for (let i = draws.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [draws[i], draws[j]] = [draws[j], draws[i]]; }
+    per.set(JSON.stringify([day, 'BINANCE', coin, 'long']), { vs, draws });
+  }
+  for (let day = endDay - 299; day <= endDay; day++) for (const coin of coins) {
+    const key = JSON.stringify([day, 'BINANCE', coin, 'long']), { vs, draws } = per.get(key)!, s = data.strata.key.length;
+    data.strata.key.push(key); data.strata.day.push(day);
+    data.strata.random.push([...draws]);
+    vs.forEach((v, i) => { data.calls.stratum.push(s); data.calls.v.push(v); data.calls.conf.push(55 + 5 * (i % 5)); data.calls.label.push(i % 4); data.calls.mask.push(1 << (i % 3)); });
+  }
+  return data;
+}
 
 // ══ design item 3: the generator ══════════════════════════════════════════════════════════════════════════════════
 describe('design item 3: proposals are one dial from the serving condition, from the attributed dial only', () => {
@@ -369,6 +439,16 @@ describe('design item 5: EVOLVE_ROUND_VERDICT=RECORDED|INDETERMINATE and its two
     expect(evolveTokenOf({ verdict: 'INDETERMINATE', reason: 'x', round: 1, cells: [], queue: [] })).toEqual({ line: 'EVOLVE_ROUND_VERDICT=INDETERMINATE — x', code: 3 });
   });
 
+  it('review-1 F1: a round refuses INDETERMINATE (exit 3) without node --expose-gc, before reading anything — the lean eval\'s memory fit counts on its collections', () => {
+    const args = ['round', '--round', '1', '--frame', '/nonexistent/frame.json', '--skeleton-run', '/nonexistent/run', '--out', '/nonexistent/out'];
+    const lines: string[] = [];
+    expect(evolveMain(args, (l) => lines.push(l), undefined)).toBe(3);
+    expect(lines).toEqual(['EVOLVE_ROUND_VERDICT=INDETERMINATE — a round needs node --expose-gc (NODE_OPTIONS or the node command line): the lean eval\'s memory fit counts on its collections (bench-pass.ts leanEvalRefusal)']);
+    const with_: string[] = [];
+    expect(evolveMain(['round', '--round', '1'], (l) => with_.push(l), () => undefined)).toBe(3);
+    expect(with_[0]).toMatch(/--frame FILE, --skeleton-run DIR and --out DIR are required/);
+  });
+
   it('the self-test passes on the real logic, every line PASS', () => {
     const t = evolveSelfTest();
     expect(t.lines.every((l) => l.startsWith('PASS'))).toBe(true);
@@ -450,15 +530,53 @@ describe('AC1.2: a queued challenger is inserted with its parent, rebuilt by rea
 describe('the pass: T6\'s primitives on the bench, every frame incumbent equal to the frame\'s row before anything is ranked', () => {
   let w: World;
   let seen: RoundIn | undefined;
+  let workAtRound: string[] = [];
   let lines1: string[] = [], lines2: string[] = [];
   beforeAll(async () => {
     w = await world();
-    const d1 = passDeps(w, { round: (i, o) => { seen = i; return evolveRound(i, o); } }), d2 = passDeps(w);
+    const d1 = passDeps(w, { round: (i, o) => { seen = i; workAtRound = readdirSync(join(w.root, 'out1', 'work')); return evolveRound(i, o); } }), d2 = passDeps(w);
     expect(evolvePass({ round: 1, frame: w.frame, skeletonRun: w.run, out: join(w.root, 'out1'), pending: [] }, d1).code).toBe(0);
     expect(evolvePass({ round: 1, frame: w.frame, skeletonRun: w.run, out: join(w.root, 'out2'), pending: [] }, d2).code).toBe(0);
     lines1 = d1.lines; lines2 = d2.lines;
   }, 300_000);
   afterAll(() => cleanup(w));
+
+  it('review-1 F1: every condition\'s record file is dropped once it is scored — none is left when the round runs', () => {
+    expect(seen).toBeDefined();
+    expect(workAtRound.filter((f) => f.endsWith('.bin'))).toEqual([]);
+  });
+
+  it('review-1 F1: arm0Of streams a record file and holds arm 0 only — the same Trades as the whole-file path, at any chunk size; its lastMs covers both arms', () => {
+    const inc = incumbentOf('BINANCE', '1h', 'short', 'S2@24h'), all: number[] = [];
+    COINS.forEach((coin, ci) => {
+      const sk = skOf(coin), ctx = coinCtx(coinOf(coin), sk, false), t = sk.tfs['1h'];
+      const calls: RegistryCall[] = t.calls.map(([m, si, conf]) => ({ key: `${coin}|${m}`, m, side: SIDES[si], confidence: conf, regime: null }));
+      for (const x of conditionRecsOfCoin(inc, calls, { c: ctx, coinIdx: ci, endMs: T_DIAG_END_MS, pool: (tf, m) => dayPool(ctx, tf, m, new Set(t.refused)) }, { m: w.R.m, seed: w.R.seed }).recs) all.push(x);
+    });
+    const recs = Float64Array.from(all), f = join(w.root, 'arm0.bin');
+    writeFileSync(f, Buffer.from(recs.buffer));
+    const want = tradesOfRecs(sortRecs(recs, recs.length / XREC > 0 ? Array.from({ length: recs.length / XREC }, (_, i) => String(i)) : []).recs, 0, inc, COINS, FX_SLIP).trades;
+    let maxExit = -Infinity, n0 = 0;
+    for (let i = 0; i < recs.length; i += XREC) { maxExit = Math.max(maxExit, recs[i + 7]); if (recs[i] === 0) n0++; }
+    expect(want.length).toBeGreaterThan(0);
+    for (const chunk of [1, 3, 1 << 16]) {
+      const a = arm0Of(f, inc, COINS, FX_SLIP, chunk);
+      expect(a.trades).toEqual(want);
+      expect(a.lastMs).toBe(maxExit);
+      expect(a.held).toBe(n0);
+    }
+    expect(n0).toBeLessThan(recs.length / XREC);
+    expect(arm0Of(join(w.root, 'no-such.bin'), inc, COINS, FX_SLIP)).toEqual({ trades: [], lastMs: -Infinity, held: 0 });
+  });
+
+  it('review-1 F1: a skeleton file changed after its check refuses the round — the loop reads each coin\'s file again and holds one at a time', () => {
+    const run3 = join(w.root, 'run-swapped');
+    cpSync(w.run, run3, { recursive: true });
+    const f = join(skeletonDir(run3), `${COINS[1]}.json`);
+    const d = passDeps(w, { loadCoin: (_v, coin) => { if (coin === COINS[0]) writeFileSync(f, `${readFileSync(f, 'utf8')}\n`); return coinOf(coin); } });
+    expect(evolvePass({ round: 1, frame: w.frame, skeletonRun: run3, out: join(w.root, 'out-swapped'), pending: [] }, d).code).toBe(3);
+    expect(d.lines[d.lines.length - 1]).toMatch(new RegExp(`^EVOLVE_ROUND_VERDICT=INDETERMINATE — a thrown error: skeleton ${COINS[1]}\\.json: sha256 \\w+ ≠ \\w+ at its check`));
+  });
 
   it('RECORDED; two runs byte-equal; the work dir removed; queue.json is figure-free', () => {
     expect(lines1[lines1.length - 1]).toMatch(/^EVOLVE_ROUND_VERDICT=RECORDED — round=1 cells=1 queued=/);
