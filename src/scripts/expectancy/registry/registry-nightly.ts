@@ -343,7 +343,8 @@ export async function nightlyRun(d: NightlyDeps): Promise<NightlyResult> {
           // Every work item, its calls' records or only its draws, needs the stratum's whole hold inside this archive
           // (review-1 finding 2): past its end the draws' eligibility changes, and a stored part is never rewritten.
           const need = x.dayMs + DAY_MS + br.holdH * 3_600_000;
-          if (need > endMs) throw new Error(`${ck}: the stratum of ${new Date(x.dayMs).toISOString().slice(0, 10)} (${x.gk}) needs the archive to ${new Date(need).toISOString()}; pass 2's ends at ${new Date(endMs).toISOString()}`);
+          // endMs is −Infinity when pass 1's load held no data (review-2 finding 2): the message names it as such.
+          if (need > endMs) throw new Error(`${ck}: the stratum of ${new Date(x.dayMs).toISOString().slice(0, 10)} (${x.gk}) needs the archive to ${new Date(need).toISOString()}; pass 2's ends at ${Number.isFinite(endMs) ? new Date(endMs).toISOString() : String(endMs)}`);
           const callRecs: Rec[] = [];
           for (const ix of x.calls) {
             const c = calls[ix], mm = Math.floor((c.ms - t0) / MIN_MS);

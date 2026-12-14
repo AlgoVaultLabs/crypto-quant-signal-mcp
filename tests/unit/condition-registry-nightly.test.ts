@@ -269,6 +269,33 @@ describe('design item 1: a night simulates only what the store lacks, and reads 
     expect([...parts.keys()]).toEqual(before);
   }, 120_000);
 
+  it('review-2 finding 2: pass 1\'s load of a coin held no data and pass 2\'s does — the line still names the stratum', async () => {
+    const s = t12Of();
+    await t12Night({}, NIGHTS[1], s);
+    const parts = (s.store as MemoryStore).partRows.get('BYBIT|5m|long|S2@0.5h')!;
+    [...parts.values()].find((p) => p.dayMs === Date.UTC(2027, 1, 10) && p.calls.length > 0 && p.draws.length > 0)!.draws = [];
+    const before = [...parts.keys()];
+    const clock = fakeClock(NIGHTS[2]), io = nightlyIo(s.root, { clock, getJson: bybitRestAt(clock, { nightMs: NIGHTS[2] }), fetchOne: binanceAt(NIGHTS[2], {}) });
+    const inner = liveArchiveSource(s.root, 0, io), loads: string[] = [];
+    // The coin's first load (pass 1's, for its new calls) holds no data from its t0; the next (pass 2's) has data.
+    const archive = {
+      load: async (venue: string, coin: string, fromMs: number, wantEndMs: number) => {
+        loads.push(`${venue}|${coin}`);
+        if (venue === 'BYBIT' && coin === 'CCC' && loads.filter((x) => x === 'BYBIT|CCC').length === 1) return { cd: null, availEndMs: -Infinity, why: 'no 1 m bar from its t0' };
+        return inner.load(venue, coin, fromMs, wantEndMs);
+      },
+    };
+    let r: NightlyResult;
+    try {
+      r = await nightlyRun({ nowMs: NIGHTS[2], rows: pagesOf(rowsAt(worldRows({}), NIGHTS[2])), conditions: CONDITIONS, archive, io, rho: RHO, R, store: s.store, write: fakeWrite, log: () => undefined, trades: 'all' });
+    } finally { await inner.close(); }
+    expect(loads.filter((x) => x === 'BYBIT|CCC').length).toBe(2);
+    expect(r.code).toBe(3);
+    expect(r.line).toMatch(/BYBIT\|CCC: the stratum of \d{4}-\d{2}-\d{2} \(BYBIT\|[^)]+\) needs the archive to [^;]+; pass 2's ends at -Infinity/);
+    expect(r.line).not.toMatch(/Invalid time value/);
+    expect([...parts.keys()]).toEqual(before);
+  }, 120_000);
+
   it('mutant 7: a failed coin load writes no row for any condition that coin touches, and the run is INDETERMINATE', async () => {
     const o = { fail: { coin: 'CCC', nightMs: NIGHTS[0] } }, written: WritePlan[] = [];
     const s = t12Of(), clock = fakeClock(NIGHTS[0]);
