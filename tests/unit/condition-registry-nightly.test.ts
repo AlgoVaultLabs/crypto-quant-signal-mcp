@@ -228,13 +228,12 @@ describe('design item 1: a night simulates only what the store lacks, and reads 
       expect(end).toBeGreaterThan(NIGHTS[1]);
     }
     // Bybit: every kline request starts inside the last ten minutes before the night; every funding request at the
-    // last settlement at least one funding interval (8 h here) old, so inside the last two intervals (the cached days
-    // are never asked).
+    // funding edge, one funding interval (8 h here) before the first run's clock (the cached days are never asked).
     expect(s.bybit.length).toBeGreaterThan(0);
     for (const k of s.bybit) {
       const from = Number(k.split('|')[2]);
       if (k.startsWith('/v5/market/kline|')) expect(from).toBeGreaterThanOrEqual(NIGHTS[1] - 10 * MIN);
-      else { expect(from).toBeGreaterThan(NIGHTS[1] - 16 * HOUR); expect(from).toBeLessThanOrEqual(NIGHTS[1] - 8 * HOUR + 1); }
+      else { expect(from).toBeGreaterThanOrEqual(NIGHTS[1] - 8 * HOUR); expect(from).toBeLessThan(NIGHTS[1] - 8 * HOUR + 10 * MIN); }
     }
     expect(r.line).toMatch(/ bybit_requests=\d+ fetched_bytes=\d+ run=/);
   }, 120_000);
@@ -387,7 +386,7 @@ describe('design item 6: Bybit through one token bucket, cached by day; rows ide
     expect(io.counters.bybitRequests).toBe(3);
   });
 
-  it('review-1 finding 1: a settlement Bybit publishes late is fetched by the next night — a funding day is cached only up to a settlement one interval old; klines keep 2 min', async () => {
+  it('review-1 finding 1: a settlement Bybit publishes late is fetched by the next night — a funding day is cached only to one funding interval before the clock; klines keep 2 min', async () => {
     const root = tmp('t12-late-'), T = Date.UTC(2027, 1, 10, 8), clock = fakeClock(T + 3 * MIN), mm = Date.UTC(2027, 1, 1);
     const io = nightlyIo(root, { clock, getJson: bybitRestAt(clock, { nightMs: T, fundingLateMs: 5 * MIN }) });
     io.setFloor(Date.UTC(2027, 1, 9));
@@ -401,6 +400,21 @@ describe('design item 6: Bybit through one token bucket, cached by day; rows ide
     expect(has(next)).toBe(true);
     const venue = (await bybitMonthAt(NIGHTS[1], {})('funding', 'CCCUSDT', mm)).filter((r) => Number(r[0]) >= Date.UTC(2027, 1, 9));
     expect(next).toEqual(venue);
+  });
+
+  it('review-2 finding 1: a past month fetched month-bounded is complete — its last funding day is never fetched again', async () => {
+    const root = tmp('t12-mb-'), asked: string[] = [], jan = Date.UTC(2027, 0, 1), per: number[] = [];
+    for (const n of NIGHTS) {
+      const clock = fakeClock(n), io = nightlyIo(root, { clock, getJson: bybitRestAt(clock, { nightMs: n }, asked) });
+      io.setFloor(jan);
+      asked.length = 0;
+      expect(await io.fetchBybitMonth('funding', 'CCCUSDT', jan)).toEqual(await bybitMonthAt(n, {})('funding', 'CCCUSDT', jan));
+      per.push(asked.length);
+    }
+    expect(per[0]).toBeGreaterThan(0);
+    expect(per.slice(1)).toEqual([0, 0, 0]);
+    const day = JSON.parse(readFileSync(join(root, 'bybit-days', 'funding', 'CCCUSDT', '2027-01-31.json'), 'utf8')) as { upTo: number };
+    expect(day.upTo).toBe(Date.UTC(2027, 1, 1));
   });
 
   it('the current day is cached only to its closed edge; the next run asks only the range not yet cached', async () => {
