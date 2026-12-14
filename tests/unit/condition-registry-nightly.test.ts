@@ -19,6 +19,7 @@ import { WORKER_HEAP_MB, WorkerFailure, inlinePool, processPool, type NightlyPoo
 import { eraStepper, erasOf } from '../../src/scripts/expectancy/registry/registry-score.js';
 import { LIVE_SEAL_UNTIL_MS } from '../../src/scripts/expectancy/registry/registry-spec.js';
 import { fetchBybitMonth } from '../../src/scripts/expectancy/bench/bench-bybit.js';
+import { FUNDING_MAX_GAP_MS } from '../../src/scripts/expectancy/bench/bench-sim.js';
 import type { Db } from '../../src/scripts/expectancy/registry/registry-db.js';
 import { DAY, HOUR, MIN } from '../fixtures/condition-registry/fixtures.js';
 import {
@@ -228,12 +229,12 @@ describe('design item 1: a night simulates only what the store lacks, and reads 
       expect(end).toBeGreaterThan(NIGHTS[1]);
     }
     // Bybit: every kline request starts inside the last ten minutes before the night; every funding request at the
-    // funding edge, one funding interval (8 h here) before the first run's clock (the cached days are never asked).
+    // funding edge, max(8 h + 1 min, interval) before the first run's clock (the cached days are never asked).
     expect(s.bybit.length).toBeGreaterThan(0);
     for (const k of s.bybit) {
       const from = Number(k.split('|')[2]);
       if (k.startsWith('/v5/market/kline|')) expect(from).toBeGreaterThanOrEqual(NIGHTS[1] - 10 * MIN);
-      else { expect(from).toBeGreaterThanOrEqual(NIGHTS[1] - 8 * HOUR); expect(from).toBeLessThan(NIGHTS[1] - 8 * HOUR + 10 * MIN); }
+      else { expect(from).toBeGreaterThanOrEqual(NIGHTS[1] - FUNDING_MAX_GAP_MS); expect(from).toBeLessThan(NIGHTS[1] - FUNDING_MAX_GAP_MS + 10 * MIN); }
     }
     expect(r.line).toMatch(/ bybit_requests=\d+ fetched_bytes=\d+ run=/);
   }, 120_000);
@@ -442,6 +443,32 @@ describe('design item 6: Bybit through one token bucket, cached by day; rows ide
     expect(per.slice(1)).toEqual([0, 0, 0]);
     const day = JSON.parse(readFileSync(join(root, 'bybit-days', 'funding', 'CCCUSDT', '2027-01-31.json'), 'utf8')) as { upTo: number };
     expect(day.upTo).toBe(Date.UTC(2027, 1, 1));
+  });
+
+  it('review-3 finding 1: Bybit lengthens a funding interval (1 h → 8 h) and shows the first 8 h settlement late — the next night fetches it', async () => {
+    const D = Date.UTC(2027, 1, 10), first8h = D + 8 * HOUR, mm = Date.UTC(2027, 1, 1);
+    const settle: number[] = [];
+    for (let t = D - DAY; t <= D; t += HOUR) settle.push(t);
+    for (let t = first8h; t <= D + 2 * DAY; t += 8 * HOUR) settle.push(t);
+    const shownAt = (t: number): number => (t === first8h ? D + 10 * HOUR : t);   // 08:00 first shown at 10:00
+    const clock = fakeClock(D + 9 * HOUR + 30 * MIN);
+    const rest = async (url: string) => {
+      const u = new URL(url), q = (k: string): number => Number(u.searchParams.get(k)), list: unknown[] = [];
+      for (let k = settle.length - 1; k >= 0 && list.length < q('limit'); k--) {
+        const t = settle[k];
+        if (t >= q('startTime') && t <= q('endTime') && shownAt(t) <= clock.now()) list.push({ symbol: 'XUSDT', fundingRate: String(t / 1e15), fundingRateTimestamp: String(t) });
+      }
+      return { status: 200, text: JSON.stringify({ retCode: 0, retMsg: 'OK', result: { list } }) };
+    };
+    const root = tmp('t12-iv-'), io = nightlyIo(root, { clock, getJson: rest });
+    io.setFloor(D - DAY);
+    const at930 = (await io.fetchBybitMonth('funding', 'XUSDT', mm)).map((r) => Number(r[0]));
+    expect(at930).not.toContain(first8h);
+    clock.set(D + DAY + 10 * HOUR + 15 * MIN);
+    const next = await io.fetchBybitMonth('funding', 'XUSDT', mm);
+    expect(next.map((r) => Number(r[0]))).toEqual(settle.filter((t) => t >= D - DAY && t < clock.now()));
+    const day = JSON.parse(readFileSync(join(root, 'bybit-days', 'funding', 'XUSDT', '2027-02-10.json'), 'utf8')) as { upTo: number; rows: string[][] };
+    expect(day.rows.map((r) => Number(r[0]))).toContain(first8h);
   });
 
   it('the current day is cached only to its closed edge; the next run asks only the range not yet cached', async () => {
