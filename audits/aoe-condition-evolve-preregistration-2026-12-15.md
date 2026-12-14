@@ -49,7 +49,8 @@ For each BINANCE gate cell (venue, timeframe, served side), the diagnoser reads 
 - At the time of writing, the module has run only on synthetic inputs: `evolve-self-test.ts` windows (one synthetic coin, its outcomes drawn from a fixed seed) and the fixture world of `tests/fixtures/condition-evolve/` (two synthetic coins, T6's registry bench run on them for a fixture frame). It has read no bench record of the real corpus.
 - The round runs on aoe-1, at a landed SHA, twice, in fresh output dirs, in T14's container (`docker run --rm --cpus=2 --memory=3500m --memory-swap=3500m --oom-score-adj=1000 node:24`):
   `node --expose-gc --max-old-space-size=2100 --import tsx src/scripts/expectancy/evolve/evolve-run.ts round --round 1 --frame <T16's bench-BINANCE.json> --skeleton-run <T16's run> --out <dir>`.
-- The heap cap comes from the memory projection in the vault evidence (the largest frame cell's file, T14's container terms and T12's measured peaks). A round without `--expose-gc` refuses before it reads anything (INDETERMINATE, exit 3), as the registry's lean eval refuses (`bench-pass.ts leanEvalRefusal`).
+- The heap cap comes from the memory projection in the vault evidence (the largest frame cell's file, T14's container terms, T12's measured peaks and host MemAvailable). A round without `--expose-gc` refuses before it reads anything (INDETERMINATE, exit 3), as the registry's lean eval refuses (`bench-pass.ts leanEvalRefusal`).
+- Before each run, host MemAvailable (`/proc/meminfo`) is read and recorded in the vault evidence. Below the projection's reachable bound + 150 MiB, the run does not start (HALT).
 - It prints one `EVOLVE_ROUND_VERDICT=RECORDED|INDETERMINATE` line, last, and exits 0 only on RECORDED, 3 otherwise. Anything thrown is INDETERMINATE, exit 3. The two runs' outputs must be byte-equal.
 - The landed commit's timestamp and each run's `date -u` are recorded together in the vault round record.
 
@@ -57,7 +58,7 @@ For each BINANCE gate cell (venue, timeframe, served side), the diagnoser reads 
 
 | # | figure | class | where it lives |
 |---|---|---|---|
-| E1 | T16's frame file: its sha256, its stamp, its row count, each row's status, and its record and admitted counts (totals, and the largest per timeframe and side) | cardinality — probed for the memory and disk plan; its E, LB(E) and every other score field were not looked at, and the frame rule (§4.1) was fixed before any of them is read | vault, `audits/AOE-CONDITION-EVOLVE-W1-evidence.md` |
+| E1 | T16's frame file: its sha256, its stamp, its row count, each row's status, and its record, admitted and nRandom counts (totals, and the largest per timeframe and side) | cardinality — probed for the memory and disk plan. nRandom is the scored random-arm count (it leaves out path-ambiguous `both` trades), read only for the file-size projection. Its E, LB(E) and every other score field were not looked at, and the frame rule (§4.1) was fixed before any of them is read | vault, `audits/AOE-CONDITION-EVOLVE-W1-evidence.md` |
 | E2 | T5's read: the component map rows of the 12h long cells | seen — not a test input (the input reading names a component from this round's own calls, §4.2) | vault, `audits/AOE-EXPECTANCY-CEILING-W1-results.md` |
 | E3 | T12's run timings on aoe-1 (skeleton and bench pass wall times, disk) | operational — not an outcome | vault, T12's evidence |
 | E4 | T4's bench read and T6's registry results (E, ΔE and bounds per cell) | not opened by this wave; the round reads its own replay of T16's records | vault |
