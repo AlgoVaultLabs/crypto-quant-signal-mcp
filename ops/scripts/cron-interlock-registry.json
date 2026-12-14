@@ -1752,14 +1752,15 @@
       "container": "crypto-quant-signal-mcp-mcp-server-1",
       "process_pattern": "dist/scripts/expectancy/registry/condition-scorer",
       "class": "safe-to-kill",
-      "reason": "Insert-only by construction: every write is INSERT ... ON CONFLICT DO NOTHING into migration 060's insert-only tables (aoe_conditions, aoe_condition_trades, aoe_condition_scores), so a killed run loses no stored row and its rerun writes only what the killed run left unscored. Before 2027-01-24T10:00Z every run is SEALED and writes nothing. The deploy and the reboot do nothing; the row exists because the wrapper is committed and can be run by hand before its cron line exists (AOE-CONDITION-REGISTRY-W1, ruling Q4 = A).",
-      "max_runtime_s": 172,
-      "runtime_instrument": "AOE-CONDITION-REGISTRY-W1 CH2 dress rehearsal inside crypto-quant-signal-mcp-mcp-server-1, 2026-12-05 12:20-12:24Z: wall_ms of the BINANCE leg (--calls-file, 200 calls, --dry-run, --max-old-space-size=1024), printed by a node -r preload; n=1, because no scheduled run exists before this row. T12 re-measures when it installs the line.",
+      "reason": "Insert-only by construction. A db-mode run writes migration 060's insert-only tables (aoe_conditions, aoe_condition_scores) with INSERT ... ON CONFLICT DO NOTHING, and migration 062's insert-only nightly store (aoe_condition_facts, aoe_condition_records) with plain INSERTs of whole rows, each row complete on its own: a killed run loses no stored row, and its rerun reads every stored row back and simulates and writes only what the killed run left missing (a record set it lacks is a new part, never a rewrite). Until 2027-01-24T10:00Z a db-mode run is SEALED by the clock: it loads no archive, prints CONDITION_SCORER_VERDICT=SEALED, exits 3 and writes nothing. A --calls-file run is dry-run only: it opens no database and writes nothing. The run's 2 worker processes (dist/scripts/expectancy/registry/nightly-worker.js) are its own children over IPC and exit when it does, so the process_pattern names the run. The deploy and the reboot do nothing until a cron line exists; the row exists because the wrapper is committed and can be run by hand before its cron line exists (AOE-CONDITION-REGISTRY-W1, ruling Q4 = A). AOE-CONDITION-NIGHTLY-W1 CH3 installs the line.",
+      "max_runtime_s": 2351,
+      "max_runtime_is_lower_bound": true,
+      "runtime_instrument": "AOE-CONDITION-NIGHTLY-W1 CH1 (ruling Q8 = B), aoe-1, 2026-12-13 04:07-05:22Z, head 0dc56d49: tests/fixtures/condition-registry/nightly-synth.ts night on a synthetic projected year's month turn, postgres:16 (16.16, scratch), node:24 + tsx, the main process and its W = 2 worker processes each under --max-old-space-size=1024; wall from the host around docker run. The slower of two month-turn nights: post-recreate (empty archive cache) 2,351 s; steady (the previous night's cache) 2,071 s. A lower bound: the wall grows with the era's age (vault evidence), and signal-1 runs compiled dist/ on node:24.24.0-alpine3.24.",
       "cron_lines": 0,
       "cron": "not scheduled - T12 installs the line",
       "catchup_cmd": null,
       "source": "repo",
-      "verified_at": "2026-12-05"
+      "verified_at": "2026-12-13"
     }
   ],
   "exclusions": [

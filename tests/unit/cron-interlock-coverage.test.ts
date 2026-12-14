@@ -262,6 +262,28 @@ describe('the registry is complete, classified, and carries its instruments', ()
     }
   });
 
+  it('AOE-CONDITION-NIGHTLY-W1 — the condition-scorer row: SEALED by the clock, --calls-file dry-run only, a measured lower bound', () => {
+    // T6 review-4's LOW: the row's 172 s came from a 200-call --calls-file dry run, and its reason named only 060's
+    // tables. The nightly scorer also writes 062's store, and its runtime is a synthetic projected year's slower
+    // month-turn night at W = 2 worker processes (rulings Q6 → A, Q8 → B).
+    const r = rows.find((x) => x.id === 'condition-scorer') as Record<string, unknown> | undefined;
+    expect(r).toBeDefined();
+    expect(r!.class).toBe('safe-to-kill');
+    const reason = String(r!.reason);
+    expect(reason).toMatch(/a db-mode run is SEALED by the clock/);
+    expect(reason).toMatch(/a --calls-file run is dry-run only: it opens no database/i);
+    for (const t of ['aoe_conditions', 'aoe_condition_scores', 'aoe_condition_facts', 'aoe_condition_records']) expect(reason).toContain(t);
+    expect(r!.max_runtime_is_lower_bound).toBe(true);
+    expect(Number.isInteger(r!.max_runtime_s)).toBe(true);
+    // the wall budget for one night is 45 min (re-ruled 2026-12-13, Q6 → A): a row above it would record a budget the
+    // wave did not meet
+    expect(r!.max_runtime_s as number).toBeLessThanOrEqual(2700);
+    const inst = String(r!.runtime_instrument);
+    // ruling Q8 → B: the instrument names aoe-1, W = 2, the measured head and both nights
+    for (const s of ['nightly-synth.ts', 'aoe-1', 'W = 2', 'head 0dc56d49', 'postgres:16', '--max-old-space-size=1024', 'post-recreate', 'steady']) expect(inst).toContain(s);
+    expect(inst).not.toMatch(/dress rehearsal/);
+  });
+
   it('_inventory_reboot_debt: every REBOOT host carries an explicit block, signal-1 carries none, count = ids', () => {
     const debt = doc._inventory_reboot_debt;
     const rebootHosts = Object.entries(doc._disruption_events).filter(([k, v]) => !k.startsWith('_') && (v as string[]).includes('reboot')).map(([k]) => k);
