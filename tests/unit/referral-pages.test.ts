@@ -297,7 +297,8 @@ describe('renderJoinPage — REFERRAL-WEB-FIX-W1 (the referee landing / #1 bug f
 
   it('shows the paid plans with ABSOLUTE api links (/signup is api-canonical, not apex-proxied)', () => {
     expect(valid).toContain('class="plans"');
-    expect(valid).toContain('href="https://api.algovault.com/signup?plan=starter"');
+    // PRICING-PREPAID-FIRST-W1: the monthly checkout link names its period (`&amp;interval=month`).
+    expect(valid).toContain('href="https://api.algovault.com/signup?plan=starter&amp;interval=month"');
     expect(valid).not.toContain('href="/signup?plan=');           // never apex-relative (would 404)
   });
 
