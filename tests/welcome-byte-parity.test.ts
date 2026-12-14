@@ -52,6 +52,18 @@
  * line with exactly one inserted `<p>` (W3) between the card's paragraph and its Connect button. Line
  * count unchanged; no CSS rule added; the six keyless snapshots did not move. (W1 replaces the button only
  * for a reveal carrying a sign-in token, which no fixture here passes.)
+ *
+ * SNAPSHOT MAINTENANCE — PRICING-PREPAID-FIRST-W1 (CH2, 2026-12-14): regenerated for T3, the
+ * six-month-first upgrade button. The diff was verified BEFORE regenerating and touches ONLY the
+ * organic paywall's link lines: in each of the five organic snapshots the upgrade button gains
+ * `interval=6month&` ahead of its unchanged UTM tail and reads "Upgrade to Starter — $39.90 for 6
+ * months", ONE line is inserted under it (the effective rate, the saving, and the monthly checkout
+ * link carrying the same tail with `interval=month`), and "See Pro / Enterprise →" now links to
+ * `/signup` plus the same UTM query instead of a Pro checkout. No CSS rule added; the post-checkout
+ * and pending snapshots did not move. ADDED: `organic · lead=month (latent) · with utm`, captured
+ * after verifying it differs from the pre-wave organic bytes in exactly two hrefs (the button's
+ * `interval=month&` and the Pro / Enterprise link) — the monthly-first rendering a flip of
+ * LEAD_BILLING_INTERVAL would serve.
  */
 import { describe, expect, it } from 'vitest';
 import { getWelcomePageHtml } from '../src/lib/welcome-page.js';
@@ -75,6 +87,9 @@ describe('welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact
   });
   it('organic · newSignup on · with utm', () => {
     expect(getWelcomePageHtml(null, null, null, { newSignupEnabled: true, oauthProviders: OAUTH_BOTH, utmSource: 'lobehub', utmCampaign: 'launch' })).toMatchSnapshot();
+  });
+  it('organic · lead=month (latent) · with utm', () => {
+    expect(getWelcomePageHtml(null, null, null, { newSignupEnabled: true, oauthProviders: OAUTH_BOTH, utmSource: 'lobehub', utmCampaign: 'launch', leadInterval: 'month' })).toMatchSnapshot();
   });
   it('post-checkout · key + tier + email', () => {
     expect(getWelcomePageHtml('av_live_070707070707070707070707', 'starter', 'buyer@example.com', { newSignupEnabled: true, oauthProviders: OAUTH_BOTH })).toMatchSnapshot();

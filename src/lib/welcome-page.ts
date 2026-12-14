@@ -13,10 +13,17 @@
 import { renderSigninComponent } from './signin-component.js';
 import {
   PLANS,
+  PREPAY_6MONTH_MONTHS,
+  LEAD_BILLING_INTERVAL,
   planPriceLabel,
+  planPrepayPriceLabel,
+  planPrepayMonthlyEquivalent,
+  planPrepaySavingsPct,
   freeCallsLabel,
   freeDailyCallsLabel,
+  type BillingInterval,
 } from './plans.js';
+import { paidCheckoutHref } from './paid-links.js';
 // FOOTER-CONTACT-AND-UNIVERSAL-COVERAGE-W1: brand footer from the one SoT.
 import { renderBrandFooter } from './footer-content.js';
 import { WELCOME_SUBTITLE, welcomeUpgradeLine } from './conversion-copy.js';
@@ -86,6 +93,33 @@ export interface WelcomePageOptions {
    * button. Set by `getWelcomeRevealHtml` from the reveal arm only; every other arm renders without it.
    */
   tgSigninToken?: string | null;
+  /**
+   * PRICING-PREPAID-FIRST-W1: the paid period the organic upgrade block leads with. Unset (every
+   * production caller) means `plans.ts` `LEAD_BILLING_INTERVAL`, the one setting; a test passes it
+   * to render the other order. Read by the organic arm only.
+   */
+  leadInterval?: BillingInterval;
+}
+
+/**
+ * PRICING-PREPAID-FIRST-W1 (T3) — the organic upgrade block's checkout links, led by `lead`.
+ *
+ * `query` is the UTM tail exactly as this page always wrote it, and it stays a raw `&`-joined string
+ * (its values pass `sanitizeUtm`), so the tail is byte for byte what it was. Both hrefs come from
+ * `paidCheckoutHref` and name their period. An exhaustive switch: a new `BillingInterval` nobody
+ * wrote welcome copy for is a `tsc` error, never another period's copy. Every figure is a
+ * `plans.ts` label helper.
+ */
+function organicUpgradeLinks(lead: BillingInterval, query: string): string {
+  const href = (interval: BillingInterval): string => paidCheckoutHref('', 'starter', interval, query);
+  const months = PREPAY_6MONTH_MONTHS;
+  switch (lead) {
+    case '6month':
+      return `<a class="paywall-btn paywall-upgrade" href="${href('6month')}">Upgrade to ${PLANS.starter.label} — ${planPrepayPriceLabel('starter', months)} for ${months} months</a>
+         <p class="paywall-fineprint" style="margin-top:0">${planPrepayMonthlyEquivalent('starter', months)}/mo effective · Save ${planPrepaySavingsPct('starter', months)}% · <a href="${href('month')}">or ${planPriceLabel('starter')}/mo billed monthly</a></p>`;
+    case 'month':
+      return `<a class="paywall-btn paywall-upgrade" href="${href('month')}">Upgrade to ${PLANS.starter.label} — ${planPriceLabel('starter')}/mo</a>`;
+  }
 }
 
 // TG-SIGNIN-W1-R2 — §Copy W1 (Mr.1's ruling, 2026-11-16 09:08) and W3 (TG-SIGNIN-W1 §Copy), verbatim. W3 is
@@ -147,6 +181,11 @@ export function getWelcomePageHtml(
   // BOTH of these explanations live HERE and not in HTML comments inside the template: the
   // byte-parity suite caught the first version shipping these paragraphs to every visitor. A note
   // for developers does not belong in bytes served to users.
+  //
+  // PRICING-PREPAID-FIRST-W1 (T3): the upgrade links lead with the `LEAD_BILLING_INTERVAL` period
+  // (`organicUpgradeLinks`). "See Pro / Enterprise →" goes to the PRICING PAGE — `/signup` with no
+  // plan renders the plan picker — carrying this page's UTM query. It used to open a Pro monthly
+  // checkout session directly, for a visitor who had only asked to compare plans.
   const paywallCta = isOrganicVisit
     ? `<div class="paywall-cta">
          <div class="paywall-headline">Free-tier MCP access — ${freeCallsLabel()} calls per month, up to ${freeDailyCallsLabel()} per day</div>
@@ -187,8 +226,8 @@ export function getWelcomePageHtml(
              <div id="signup-email-error" class="signup-email-error" aria-live="polite"></div>
            </form>
          </div>`}
-         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&utm_source=welcome_page${utmSource ? `_${utmSource}` : ''}${utmQuery}">Upgrade to ${PLANS.starter.label} — ${planPriceLabel('starter')}/mo</a>
-         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?plan=pro${utmQuery}">Need higher volume? See Pro / Enterprise →</a></p>
+         ${organicUpgradeLinks(opts.leadInterval ?? LEAD_BILLING_INTERVAL, `utm_source=welcome_page${utmSource ? `_${utmSource}` : ''}${utmQuery}`)}
+         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup${utmQuery ? `?${utmQuery.slice(1)}` : ''}">Need higher volume? See Pro / Enterprise →</a></p>
        </div>`
     : '';
 

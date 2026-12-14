@@ -1,5 +1,229 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact) > organic · lead=month (latent) · with utm 1`] = `
+"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Welcome to AlgoVault </title>
+<!-- ANALYTICS:START -->
+<!-- Privacy-friendly analytics by Plausible -->
+<script async src="/js/insights.js"></script>
+<script>
+  window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+  plausible.init({endpoint:"/pa/event"})
+</script>
+<!-- ANALYTICS:END -->
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  /* Sticky-footer shape (DESIGN-WELCOME-LAYOUT-AND-FOOTER-FLOW-W1). A centering flex ROW here
+     makes the brand footer a flex ITEM beside the card. Fix the container, never the footer.
+     Enforced by scripts/check-footer-body-flow.mjs, whose docblock carries the full rationale. */
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f1117; color: #e1e4e8; display: flex; flex-direction: column; min-height: 100vh; }
+  .page-main { flex: 1; display: flex; justify-content: center; align-items: center; width: 100%; padding: 24px; }
+  .container { max-width: 560px; width: 100%; text-align: center; }
+  h1 { font-size: 28px; margin-bottom: 8px; }
+  .subtitle { color: #8b949e; margin-bottom: 32px; font-size: 14px; }
+  .key-box { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; margin: 32px 0; text-align: left; }
+  .key-box .label { color: #8b949e; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+  .key-box code { display: block; background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 12px 16px; font-size: 16px; color: #3fb950; word-break: break-all; margin-bottom: 12px; }
+  .key-box button { background: #238636; color: #fff; border: none; padding: 8px 20px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+  .key-box button:hover { background: #2ea043; }
+  .pending { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; margin: 32px 0; color: #d29922; }
+  .tg-connect { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; margin: 32px 0; text-align: left; }
+  .tg-connect .label { color: #8b949e; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+  .tg-connect p { color: #c9d1d9; font-size: 13px; margin-bottom: 12px; }
+  .tg-connect .tg-btn { display: inline-block; background: #229ed9; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 14px; font-weight: 500; }
+  .tg-connect .tg-btn:hover { background: #1c8ec0; }
+  .claude-connect { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; margin: 32px 0; text-align: left; }
+  .claude-connect h2 { color: #8b949e; font-size: 12px; font-weight: 400; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+  .claude-connect p { color: #c9d1d9; font-size: 13px; margin-bottom: 8px; }
+  .claude-connect code { color: #3fb950; word-break: break-all; }
+  .usage { margin-top: 32px; text-align: left; }
+  .usage h2 { font-size: 16px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 16px; }
+  .usage pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 24px; font-size: 13px; overflow-x: auto; color: #c9d1d9; }
+  /* R2 vertical rhythm: values below (16/24/32) already occur in this file — the page's own
+     4px rhythm was re-used because Design.md defines no spacing scale. See status.md. */
+  .paywall-cta { background: #161b22; border: 1px solid #3fb950; border-radius: 12px; padding: 32px; margin: 32px 0; text-align: left; }
+  .paywall-headline { color: #3fb950; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; font-weight: 600; margin-bottom: 12px; }
+  .paywall-body { color: #c9d1d9; font-size: 14px; line-height: 1.5; margin-bottom: 24px; }
+  .paywall-btn { display: inline-block; background: #238636; color: #fff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-size: 15px; font-weight: 600; margin-bottom: 12px; }
+  .paywall-btn:hover { background: #2ea043; }
+  /* Separates the two primary CTAs so they read as sequential steps, not a doubled choice.
+     Scoped class: the in-panel OAuth buttons also carry .paywall-btn and must not shift. */
+  .paywall-upgrade { margin-top: 24px; }
+  .paywall-fineprint { color: #8b949e; font-size: 12px; margin-top: 16px; }
+  .paywall-fineprint a { color: #58a6ff; text-decoration: none; }
+  /* POWER-USER-OUTREACH-W1-V2 signup-email form */
+  .signup-email-form { background: #0d1117; border: 1px solid #21262d; border-radius: 8px; padding: 16px; margin: 0 0 24px; }
+  .signup-email-label { display: block; color: #8b949e; font-size: 12px; margin-bottom: 8px; }
+  .signup-email-row { display: flex; gap: 8px; margin-bottom: 12px; }
+  .signup-email-row input[type="email"] { flex: 1; background: #161b22; border: 1px solid #30363d; color: #c9d1d9; border-radius: 6px; padding: 8px 12px; font-size: 14px; }
+  .signup-email-row input[type="email"]:focus { outline: none; border-color: #3fb950; }
+  .signup-email-btn { background: #1f6feb; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
+  .signup-email-btn:hover { background: #388bfd; }
+  .signup-email-btn:disabled { background: #21262d; color: #6e7681; cursor: not-allowed; }
+  .signup-email-consent { display: flex; align-items: center; gap: 6px; color: #8b949e; font-size: 12px; cursor: pointer; }
+  .signup-email-consent input { margin: 0; }
+  .signup-email-error { color: #f85149; font-size: 12px; margin-top: 6px; min-height: 16px; }
+  .signup-email-success { color: #3fb950; font-size: 13px; padding: 12px 0; }
+</style>
+</head>
+<body>
+<main class="page-main">
+<div class="container">
+  <h1>Welcome to AlgoVault! &#x1f389;</h1>
+  <div class="subtitle">The Brain Layer for AI Trading Agents</div>
+  <div class="paywall-cta">
+         <div class="paywall-headline">Free-tier MCP access — 200 calls per month, up to 100 per day</div>
+         <p class="paywall-body">Upgrade to Starter for 10,000 calls a month (up to 1,000 a day) — Telegram alerts included.</p>
+         <p class="paywall-body" style="color:#8b949e">Sign in to keep your key, see your usage, and get a heads-up before you hit the cap.</p>
+         
+         <div class="startfree-block" style="margin:10px 0">
+           <button type="button" class="paywall-btn" style="background:#238636;width:100%;border:0;cursor:pointer" onclick="avStartFree(this)">⚡ Start free — no card, no email · get a live BTC signal now</button>
+           <div id="startfree-result" style="display:none;margin-top:10px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px;font-size:13px"></div>
+           <div style="display:flex;gap:8px;margin-top:10px"><a class="paywall-btn" style="flex:1;text-align:center;background:#21262d" href="/auth/github?next=/welcome">Continue with GitHub</a><a class="paywall-btn" style="flex:1;text-align:center;background:#21262d" href="/auth/google?next=/welcome">Continue with Google</a></div>
+           <div style="text-align:center;color:#8b949e;margin:12px 0;font-size:12px">— or get your key by email —</div>
+         </div>
+         <script>
+         function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
+         function avStartFree(btn){btn.disabled=true;btn.textContent='Getting your signal…';
+           fetch('/api/start-free',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+             .then(function(r){return r.json();}).then(function(d){
+               var el=document.getElementById('startfree-result');el.style.display='block';
+               if(!d.ok){el.textContent='Could not start — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';return;}
+               window.__avEphemeralKey=d.key;
+               var sig=d.signal?('BTC 1h: '+(d.signal.verdict||'—')+(d.signal.confidence!=null?(' · confidence '+d.signal.confidence):'')):'signal warming up';
+               el.innerHTML='<div style="color:#56d364;font-weight:600">'+escapeHtml(sig)+'</div><div style="margin-top:8px">Your free API key (100/mo, no card):</div><pre style="user-select:all;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;overflow:auto;margin:6px 0">'+escapeHtml(d.key)+'</pre><div style="color:#8b949e">Add an email below anytime to keep it + earn referrals.</div>';
+               btn.style.display='none';
+             }).catch(function(){var el=document.getElementById('startfree-result');el.style.display='block';el.textContent='Network error — use email below.';btn.disabled=false;btn.textContent='⚡ Start free — no card, no email';});
+         }
+         </script>
+         <div id="signup-email-block">
+           <form id="signup-email-form" class="signup-email-form" novalidate>
+             <label for="signup-email-input" class="signup-email-label">Get a free account — your API key + referral link, no card.</label>
+             <div class="signup-email-row">
+               <input type="email" id="signup-email-input" name="email" placeholder="you@example.com" autocomplete="email" required>
+               <button type="submit" class="signup-email-btn">Get my free key</button>
+             </div>
+             <label class="signup-email-consent">
+               <input type="checkbox" id="signup-email-consent" name="optin_consent">
+               <span>Also email me product updates (~1/month, optional).</span>
+             </label>
+             <div id="signup-email-error" class="signup-email-error" aria-live="polite"></div>
+           </form>
+         </div>
+         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&interval=month&utm_source=welcome_page_lobehub&utm_source=lobehub&utm_campaign=launch">Upgrade to Starter — $9.99/mo</a>
+         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?utm_source=lobehub&utm_campaign=launch">Need higher volume? See Pro / Enterprise →</a></p>
+       </div>
+  
+  
+  <div class="claude-connect">
+    <h2>Use AlgoVault in Claude</h2>
+    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
+    <p>When Claude asks, click Connect and sign in with this email.</p>
+    <p>Added AlgoVault before? Remove it and add it again this way.</p>
+    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+  </div>
+  <div class="claude-connect">
+    <h2>Use AlgoVault in ChatGPT</h2>
+    <p>In developer mode, add a custom MCP server: <code>https://api.algovault.com/mcp</code>, with OAuth.</p>
+    <p>Sign in with this email when ChatGPT asks.</p>
+    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+  </div>
+  <div class="usage">
+    <h2>Use your key in your client</h2>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Claude Desktop (config file)</p>
+    <pre>{
+  "mcpServers": {
+    "algovault": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://api.algovault.com/mcp",
+               "--header", "Authorization:\${AUTH_HEADER}",
+               "--header", "X-AlgoVault-Track-Token:chan-welcome"],
+      "env": { "AUTH_HEADER": "Bearer YOUR_API_KEY" }
+    }
+  }
+}</pre>
+    <p style="color:#8b949e;font-size:12px;margin-top:8px">Save the file, then quit and reopen Claude Desktop. It needs Node.js installed.</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Claude Code</p>
+    <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
+  --header "Authorization: Bearer YOUR_API_KEY" \\
+  --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <pre>{
+  "mcpServers": {
+    "algovault": {
+      "url": "https://api.algovault.com/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_API_KEY",
+        "X-AlgoVault-Track-Token": "chan-welcome"
+      }
+    }
+  }
+}</pre>
+    <p style="color:#8b949e;font-size:12px;margin-top:8px">Other clients: <a href="https://algovault.com/integrations" style="color:#58a6ff">https://algovault.com/integrations</a></p>
+    <p style="color:#8b949e;font-size:12px;margin-top:8px">Prefer raw HTTP/curl? One POST returns a verdict, no handshake needed. See the <a href="https://algovault.com/docs.html#testing-with-curl" style="color:#58a6ff">curl guide</a> in our docs. Supported exchanges: BINANCE (default), HL, BYBIT, OKX, BITGET. Need to find your key later? Visit <a href="/account" style="color:#58a6ff">/account</a>.</p>
+  </div>
+</div>
+</main>
+<script>
+  function escapeHtml(v){if(v===null||v===undefined)return '';var m={"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;"};return String(v).replace(/[&<>"']/g,function(c){return m[c];});}
+  // POWER-USER-OUTREACH-W1-V2 signup-email form handler. Inline so no extra
+  // network request; small payload; no framework dependency.
+  (function () {
+    var form = document.getElementById('signup-email-form');
+    if (!form) return;
+    var block = document.getElementById('signup-email-block');
+    var emailEl = document.getElementById('signup-email-input');
+    var consentEl = document.getElementById('signup-email-consent');
+    var errEl = document.getElementById('signup-email-error');
+    var btn = form.querySelector('button[type="submit"]');
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      errEl.textContent = '';
+      var email = (emailEl.value || '').trim();
+      if (!email || email.length > 254 || email.indexOf('@') < 1 || email.lastIndexOf('.') < email.indexOf('@')) {
+        errEl.textContent = 'Please enter a valid email.';
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Creating…';
+      fetch('/api/signup-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email, source: 'welcome-paywall', optin_consent: consentEl.checked, ephemeral_key: window.__avEphemeralKey || undefined })
+      })
+        .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'parse_error' }; }); })
+        .then(function (data) {
+          if (data && data.ok === true) {
+            block.innerHTML = '<p class="signup-email-success">✓ Your free account is ready — we emailed your API key + referral link to ' + escapeHtml(email) + '.</p>';
+          } else {
+            var code = (data && data.error) || 'send_failed';
+            var msg = code === 'invalid_email' ? 'Please enter a valid email.'
+                    : code === 'disposable_email' ? 'Please use a non-disposable email address.'
+                    : code === 'no_mx' ? 'That email domain cannot receive mail — please check it.'
+                    : 'Could not create your account. Try again or email admin@algovault.com.';
+            errEl.textContent = msg;
+            btn.disabled = false;
+            btn.textContent = 'Get my free key';
+          }
+        })
+        .catch(function () {
+          errEl.textContent = 'Network error. Try again.';
+          btn.disabled = false;
+          btn.textContent = 'Get my free key';
+        });
+    });
+  })();
+</script>
+<footer data-av-brand-footer="desktop" style="padding:44px 80px 56px;border-top:1px solid var(--line);background:oklch(0.13 0.012 265);display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:24px;font-size:13px;color:var(--fg-3)"><div style="display:flex;align-items:center;gap:10px"><img src="/logo.png" alt="AlgoVault" style="width:22px;height:22px;border-radius:6px;object-fit:contain;flex-shrink:0"/><span style="color:var(--fg-2)">Built by AlgoVault Labs</span></div><div style="display:flex;align-items:center;gap:28px;flex-wrap:wrap"><a href="https://algovault.com/" style="color:var(--fg-3);text-decoration:none">Home</a><a href="https://algovault.com/track-record" style="color:var(--fg-3);text-decoration:none">Track Record</a><a href="https://algovault.com/glossary" style="color:var(--fg-3);text-decoration:none">Glossary</a><a href="https://github.com/AlgoVaultLabs" target="_blank" rel="noopener noreferrer" style="color:var(--fg-3);text-decoration:none">GitHub</a><a href="https://x.com/AlgoVaultLabs" target="_blank" rel="noopener noreferrer" style="color:var(--fg-3);text-decoration:none">X / Twitter</a><a href="https://api.algovault.com/welcome" style="color:var(--fg-3);text-decoration:none">Signup</a><a href="https://algovault.com/referral" style="color:var(--fg-3);text-decoration:none">Refer &amp; Earn</a><a href="https://algovault.com/contact" style="color:var(--fg-3);text-decoration:none">Contact</a><a href="https://algovault.com/privacy" style="color:var(--fg-3);text-decoration:none">Privacy</a><a href="https://algovault.com/terms" style="color:var(--fg-3);text-decoration:none">Terms</a></div><div data-slot="social-proof-badges" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><a href="https://www.producthunt.com/products/algovault?utm_source=badge-follow&utm_medium=badge&utm_campaign=badge-algovault" target="_blank" rel="noopener noreferrer" style="display:inline-flex;border:1px solid var(--line);border-radius:4px;line-height:0"><img src="https://api.producthunt.com/widgets/embed-image/v1/follow.svg?product_id=1254662&theme=dark&size=small" alt="Algovault - On-chain-verified trade calls for AI agents | Product Hunt" style="width: 86px; height: 32px;" width="86" height="32" /></a></div></footer>
+</body>
+</html>"
+`;
+
 exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact) > organic · newSignup off · no oauth 1`] = `
 "<!DOCTYPE html>
 <html lang="en">
@@ -94,8 +318,9 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
              <div id="signup-email-error" class="signup-email-error" aria-live="polite"></div>
            </form>
          </div>
-         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&utm_source=welcome_page">Upgrade to Starter — $9.99/mo</a>
-         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?plan=pro">Need higher volume? See Pro / Enterprise →</a></p>
+         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&interval=6month&utm_source=welcome_page">Upgrade to Starter — $39.90 for 6 months</a>
+         <p class="paywall-fineprint" style="margin-top:0">$6.65/mo effective · Save 33% · <a href="/signup?plan=starter&interval=month&utm_source=welcome_page">or $9.99/mo billed monthly</a></p>
+         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup">Need higher volume? See Pro / Enterprise →</a></p>
        </div>
   
   
@@ -318,8 +543,9 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
              <div id="signup-email-error" class="signup-email-error" aria-live="polite"></div>
            </form>
          </div>
-         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&utm_source=welcome_page">Upgrade to Starter — $9.99/mo</a>
-         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?plan=pro">Need higher volume? See Pro / Enterprise →</a></p>
+         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&interval=6month&utm_source=welcome_page">Upgrade to Starter — $39.90 for 6 months</a>
+         <p class="paywall-fineprint" style="margin-top:0">$6.65/mo effective · Save 33% · <a href="/signup?plan=starter&interval=month&utm_source=welcome_page">or $9.99/mo billed monthly</a></p>
+         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup">Need higher volume? See Pro / Enterprise →</a></p>
        </div>
   
   
@@ -542,8 +768,9 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
              <div id="signup-email-error" class="signup-email-error" aria-live="polite"></div>
            </form>
          </div>
-         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&utm_source=welcome_page">Upgrade to Starter — $9.99/mo</a>
-         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?plan=pro">Need higher volume? See Pro / Enterprise →</a></p>
+         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&interval=6month&utm_source=welcome_page">Upgrade to Starter — $39.90 for 6 months</a>
+         <p class="paywall-fineprint" style="margin-top:0">$6.65/mo effective · Save 33% · <a href="/signup?plan=starter&interval=month&utm_source=welcome_page">or $9.99/mo billed monthly</a></p>
+         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup">Need higher volume? See Pro / Enterprise →</a></p>
        </div>
   
   
@@ -766,8 +993,9 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
              <div id="signup-email-error" class="signup-email-error" aria-live="polite"></div>
            </form>
          </div>
-         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&utm_source=welcome_page">Upgrade to Starter — $9.99/mo</a>
-         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?plan=pro">Need higher volume? See Pro / Enterprise →</a></p>
+         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&interval=6month&utm_source=welcome_page">Upgrade to Starter — $39.90 for 6 months</a>
+         <p class="paywall-fineprint" style="margin-top:0">$6.65/mo effective · Save 33% · <a href="/signup?plan=starter&interval=month&utm_source=welcome_page">or $9.99/mo billed monthly</a></p>
+         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup">Need higher volume? See Pro / Enterprise →</a></p>
        </div>
   
   
@@ -990,8 +1218,9 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
              <div id="signup-email-error" class="signup-email-error" aria-live="polite"></div>
            </form>
          </div>
-         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&utm_source=welcome_page_lobehub&utm_source=lobehub&utm_campaign=launch">Upgrade to Starter — $9.99/mo</a>
-         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?plan=pro&utm_source=lobehub&utm_campaign=launch">Need higher volume? See Pro / Enterprise →</a></p>
+         <a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&interval=6month&utm_source=welcome_page_lobehub&utm_source=lobehub&utm_campaign=launch">Upgrade to Starter — $39.90 for 6 months</a>
+         <p class="paywall-fineprint" style="margin-top:0">$6.65/mo effective · Save 33% · <a href="/signup?plan=starter&interval=month&utm_source=welcome_page_lobehub&utm_source=lobehub&utm_campaign=launch">or $9.99/mo billed monthly</a></p>
+         <p class="paywall-fineprint">Or stay on the free tier — your API key is auto-provisioned on every <code>/signup</code> click. <a href="/signup?utm_source=lobehub&utm_campaign=launch">Need higher volume? See Pro / Enterprise →</a></p>
        </div>
   
   

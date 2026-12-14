@@ -2,8 +2,9 @@
  * PRICING-PREPAID-FIRST-W1 — the gate for "one lead-period setting; every paid link names its period".
  *
  * `plans.ts` `LEAD_BILLING_INTERVAL` decides which paid period a surface offers first, and
- * `paid-links.ts` `paidCheckoutHref` builds every checkout link the pricing cards render. This file
- * renders the cards under BOTH leads and asserts three properties of what a buyer actually gets:
+ * `paid-links.ts` `paidCheckoutHref` builds every checkout link the pricing cards and the welcome
+ * page render. This file renders both surfaces under BOTH leads and asserts three properties of
+ * what a buyer actually gets:
  *
  *   (a) ORDER — each card's first paid button checks out the lead period.
  *   (b) NAMED — every `/signup?plan=` href carries `interval=<a BillingInterval>`. `/signup` bills
@@ -21,13 +22,19 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { renderPlanCards } from '../../src/lib/signup-flow.js';
+import { getWelcomePageHtml, type WelcomePageOptions } from '../../src/lib/welcome-page.js';
 import { paidCheckoutHref } from '../../src/lib/paid-links.js';
 import { buildPublicPlansBody } from '../../src/lib/plans-public-api.js';
 import {
+  PLANS,
   INTERVAL_MONTHS,
   LEAD_BILLING_INTERVAL,
+  PREPAY_6MONTH_MONTHS,
   paidIntervalOrder,
+  planPriceLabel,
   planPrepayPriceLabel,
+  planPrepayMonthlyEquivalent,
+  planPrepaySavingsPct,
   type BillingInterval,
   type PaidPlanId,
 } from '../../src/lib/plans.js';
@@ -178,6 +185,117 @@ describe.each(LEADS)('renderPlanCards — lead=%s', (lead) => {
   });
 });
 
+// ── the welcome page (CH2) ───────────────────────────────────────────────────────────────────
+
+/**
+ * Organic visits, each with the UTM tail and pricing-page link the page must write for it. The
+ * tails are the pre-wave tails, byte for byte: `utm_source=welcome_page`, its `_<utmSource>`
+ * suffix, then the visit's own UTM query.
+ */
+const ORGANIC: ReadonlyArray<{ name: string; opts: WelcomePageOptions; tail: string; pricing: string }> = [
+  { name: 'no utm', opts: {}, tail: 'utm_source=welcome_page', pricing: '/signup' },
+  {
+    name: 'utm source + campaign',
+    opts: { utmSource: 'lobehub', utmCampaign: 'launch' },
+    tail: 'utm_source=welcome_page_lobehub&utm_source=lobehub&utm_campaign=launch',
+    pricing: '/signup?utm_source=lobehub&utm_campaign=launch',
+  },
+  { name: 'utm source only', opts: { utmSource: 'x' }, tail: 'utm_source=welcome_page_x&utm_source=x', pricing: '/signup?utm_source=x' },
+  { name: 'utm campaign only', opts: { utmCampaign: 'launch' }, tail: 'utm_source=welcome_page&utm_campaign=launch', pricing: '/signup?utm_campaign=launch' },
+  { name: 'new signup + oauth', opts: { newSignupEnabled: true, oauthProviders: { google: true, github: true } }, tail: 'utm_source=welcome_page', pricing: '/signup' },
+  { name: 'unified sign-in', opts: { unifiedSignin: true, newSignupEnabled: true, oauthProviders: { google: true, github: true } }, tail: 'utm_source=welcome_page', pricing: '/signup' },
+];
+
+const welcome = (opts: WelcomePageOptions, lead: BillingInterval) => getWelcomePageHtml(null, null, null, { ...opts, leadInterval: lead });
+
+/** The "See Pro / Enterprise" anchor's href. */
+const pricingLinkHref = (html: string) =>
+  /<a href="([^"]*)">Need higher volume\? See Pro \/ Enterprise →<\/a>/.exec(html)?.[1];
+
+describe.each(LEADS)('welcome page, organic visit — lead=%s', (lead) => {
+  it.each(ORGANIC)('(a) the upgrade button checks out the lead — $name', ({ opts }) => {
+    const html = welcome(opts, lead);
+    checkLeadFirst(html, lead, 'welcome');
+    expect(checkoutLinks(html)[0].cls).toBe('paywall-btn paywall-upgrade');
+  });
+
+  it.each(ORGANIC)('(b) every /signup?plan= href names its period — $name', ({ opts }) => {
+    expect(checkAllNamed(welcome(opts, lead), 'welcome').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it.each(ORGANIC)('renders the lead\'s checkout links — the button and, at 6month, the monthly link under it — $name', ({ opts }) => {
+    expect(checkoutLinks(welcome(opts, lead)).map((l) => l.billed)).toEqual(lead === '6month' ? ['6month', 'month'] : ['month']);
+  });
+
+  it.each(ORGANIC)('(c) every price and period a label names is its link\'s — $name', ({ opts }) => {
+    const judged = checkLabelsTrue(checkoutLinks(welcome(opts, lead)), 'welcome');
+    expect(judged.prices).toBeGreaterThanOrEqual(1);
+    expect(judged.periods).toBeGreaterThanOrEqual(1);
+  });
+
+  it.each(ORGANIC)('keeps the UTM tail byte for byte, after the period — $name', ({ opts, tail }) => {
+    for (const l of checkoutLinks(welcome(opts, lead))) {
+      expect(l.href).toBe(`/signup?plan=starter&interval=${l.interval}&${tail}`);
+    }
+  });
+
+  it.each(ORGANIC)('"See Pro / Enterprise" opens the pricing page with the UTM query, never a checkout — $name', ({ opts, pricing }) => {
+    const href = pricingLinkHref(welcome(opts, lead));
+    expect(href).toBe(pricing);
+    expect(href).not.toContain('plan=');
+  });
+
+  it('defaults to the setting', () => {
+    for (const { opts } of ORGANIC) {
+      expect(getWelcomePageHtml(null, null, null, opts)).toBe(welcome(opts, LEAD_BILLING_INTERVAL));
+    }
+  });
+});
+
+describe('welcome page — the approved copy (Mr.1, 2026-12-14)', () => {
+  const M = PREPAY_6MONTH_MONTHS;
+  const text = (html: string) => html.replace(/<[^>]*>/g, '');
+
+  it('lead=6month: the button and the line under it, exactly', () => {
+    const html = welcome({}, '6month');
+    const [button, monthly] = checkoutLinks(html);
+    expect(button.label).toBe('Upgrade to Starter — $39.90 for 6 months');
+    expect(button.billed).toBe('6month');
+    expect(monthly.label).toBe('or $9.99/mo billed monthly');
+    expect(monthly.billed).toBe('month');
+    expect(text(html)).toContain('$6.65/mo effective · Save 33% · or $9.99/mo billed monthly');
+    // The approved strings are still what plans.ts computes — a price move fails here, so the copy
+    // goes back for approval rather than drifting from it.
+    expect(button.label).toBe(`Upgrade to ${PLANS.starter.label} — ${planPrepayPriceLabel('starter', M)} for ${M} months`);
+    expect(text(html)).toContain(
+      `${planPrepayMonthlyEquivalent('starter', M)}/mo effective · Save ${planPrepaySavingsPct('starter', M)}% · or ${planPriceLabel('starter')}/mo billed monthly`,
+    );
+    expect(text(html)).toContain('Need higher volume? See Pro / Enterprise →');
+  });
+
+  it('lead=month (latent): the pre-wave button, its href naming the period, and no line under it', () => {
+    const html = welcome({ utmSource: 'lobehub', utmCampaign: 'launch' }, 'month');
+    expect(html).toContain(
+      '<a class="paywall-btn paywall-upgrade" href="/signup?plan=starter&interval=month&utm_source=welcome_page_lobehub&utm_source=lobehub&utm_campaign=launch">Upgrade to Starter — $9.99/mo</a>',
+    );
+    expect(checkoutLinks(html).length).toBe(1);
+    expect(html).not.toContain('billed monthly');
+    expect(text(html)).toContain('Need higher volume? See Pro / Enterprise →');
+  });
+
+  it('the arms that are not an organic visit render no checkout link, under either lead', () => {
+    for (const lead of LEADS) {
+      for (const html of [
+        getWelcomePageHtml('av_live_070707070707070707070707', 'starter', 'buyer@example.com', { leadInterval: lead }),
+        getWelcomePageHtml(null, 'starter', 'buyer@example.com', { leadInterval: lead }),
+        getWelcomePageHtml(null, null, null, { keyAlreadyShown: true, leadInterval: lead }),
+      ]) {
+        expect(html).not.toContain('/signup?plan=');
+      }
+    }
+  });
+});
+
 // ── every checkout href comes from the builder ───────────────────────────────────────────────
 
 describe('every checkout href comes from paidCheckoutHref', () => {
@@ -209,6 +327,18 @@ describe('every checkout href comes from paidCheckoutHref', () => {
       const links = checkoutLinks(render('', lead));
       expect(links.length).toBe(4);
       for (const l of links) expect(l.href, l.href).toMatch(/&via=builder$/);
+    }
+  });
+
+  it('the welcome page, both leads', async () => {
+    await taggedCards(); // installs the tagging builder
+    const { getWelcomePageHtml: render } = await import('../../src/lib/welcome-page.js');
+    for (const lead of LEADS) {
+      for (const { opts } of ORGANIC) {
+        const links = checkoutLinks(render(null, null, null, { ...opts, leadInterval: lead }));
+        expect(links.length).toBeGreaterThanOrEqual(1);
+        for (const l of links) expect(l.href, l.href).toMatch(/&via=builder$/);
+      }
     }
   });
 
