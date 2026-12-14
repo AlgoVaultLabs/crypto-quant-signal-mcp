@@ -29,7 +29,8 @@ import { main as evolveMain } from '../../src/scripts/expectancy/evolve/evolve-r
 import { queueInsert, queuePlanOf, type RoundQueue } from '../../src/scripts/expectancy/evolve/evolve-queue.js';
 import { HELD_REASON, evolveRound, evolveTokenOf, proposalsOf, type PreScore, type RoundCellIn, type RoundIn, type RoundResult } from '../../src/scripts/expectancy/evolve/evolve-round.js';
 import { ST_OPTS, ST_PARENT, evolveSelfTest, stPrescores, stRounds, synthWindow } from '../../src/scripts/expectancy/evolve/evolve-self-test.js';
-import { EVOLVE_REGISTERED, roundRunIdOf } from '../../src/scripts/expectancy/evolve/evolve-spec.js';
+import { EVOLVE_REGISTERED, WAVE, roundRunIdOf } from '../../src/scripts/expectancy/evolve/evolve-spec.js';
+import { ROUND_QUEUES } from '../../src/scripts/expectancy/evolve/evolve-rounds.js';
 import { mulberry32 } from '../../src/scripts/regime-diag/rng.js';
 import { INC_ARM, THIN, roundOf } from '../fixtures/condition-gate/fixtures.js';
 import { COINS, FX, coinOf, cleanup, gitAt, HEAD, passDeps, skOf, world, type World } from '../fixtures/condition-evolve/world.js';
@@ -524,6 +525,23 @@ describe('AC1.2: a queued challenger is inserted with its parent, rebuilt by rea
       expect(g.verdict).not.toBe('INDETERMINATE');
     } finally { await pg.close(); }
   }, 60_000);
+});
+
+// ══ AC2: the recorded round, as code ═══════════════════════════════════════════════════════════════════════════════
+/** sha256 of each recorded round's queue.json (aoe-1, both runs byte-equal; vault round record). */
+const RECORDED_QUEUE_SHA: Readonly<Record<number, string>> = { 1: '4e0ba0a1a796c9b4480a1979a6f7e69593f79e8ee540f327eb5aa9d79be38f48' };
+
+describe('AC2: ROUND_QUEUES holds each recorded round byte for byte, and CH3 can insert it as it stands', () => {
+  it('round 1 is recorded; each entry is its queue.json byte for byte and passes queuePlanOf (parents = frame incumbents, each challenger one dial away)', () => {
+    expect(ROUND_QUEUES.map((q) => q.round)).toEqual([1]);
+    for (const q of ROUND_QUEUES) {
+      expect(sha256Hex(`${canonicalJson({ wave: WAVE, round: q.round, runId: q.runId, frame: q.frame, queue: q.queue })}\n`)).toBe(RECORDED_QUEUE_SHA[q.round]);
+      expect(q.runId).toBe(roundRunIdOf(q.round));
+      expect(q.queue.length).toBeLessThanOrEqual(EVOLVE_REGISTERED.maxQueued);
+      expect(new Set(q.frame.map((f) => f.venue))).toEqual(new Set([EVOLVE_REGISTERED.fitVenue]));
+      expect(queuePlanOf(q).refuse).toBeNull();
+    }
+  });
 });
 
 // ══ the pass on a fixture bench world ═════════════════════════════════════════════════════════════════════════════
