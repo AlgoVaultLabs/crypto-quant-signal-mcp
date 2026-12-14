@@ -12,8 +12,10 @@
     "_algovault",
     "free",
     "generated_at",
+    "lead_interval",
     "tiers"
   ],
+  "lead_interval_note": "PRICING-PREPAID-FIRST-W1 (2026-12-14) widened allowed_keys by exactly one key, lead_interval, amended IN PLACE (no new dated snapshot) because that wave's Writes named this file. It is the paid period AlgoVault's own pages offer first ('6month' or 'month'), projected from src/lib/plans.ts LEAD_BILLING_INTERVAL. captured_body is UNCHANGED: it is the served body with lead_interval removed and generated_at pinned, asserted by tests/plans-public-api.test.ts. ADDITIVE: every other key and value is identical, and the bot's ladder parser ignores unknown top-level keys.",
   "free_value_keys": [
     "daily_calls",
     "keyless",

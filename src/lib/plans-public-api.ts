@@ -49,6 +49,8 @@ import {
   resolveStepupMode,
   PREPAY_6MONTH_MONTHS,
   planPrepayTotalUsd,
+  LEAD_BILLING_INTERVAL,
+  type BillingInterval,
   type PaidPlanId,
 } from './plans.js';
 import { buildPublicCtaBlock, type PublicCtaBlock } from './public-cta.js';
@@ -218,6 +220,14 @@ export interface PublicKeylessFreeTier {
 export interface PublicPlansBody {
   readonly free: PublicFreeTier;
   readonly tiers: readonly PublicPlanTier[];
+  /**
+   * PRICING-PREPAID-FIRST-W1 — the paid period AlgoVault's own pages offer first (`'6month'` or
+   * `'month'`), projected from `plans.ts` `LEAD_BILLING_INTERVAL`, the one setting the pricing page
+   * and the welcome page render from. A consumer that lists the paid options leads with this one.
+   * ADDITIVE: it changes no other key or value, and a consumer that predates it (the bot's tolerant
+   * ladder parser) ignores it.
+   */
+  readonly lead_interval: BillingInterval;
   /** Render stamp — see the module docstring. NOT a producer-freshness signal. */
   readonly generated_at: string;
   readonly _algovault: PublicCtaBlock;
@@ -261,6 +271,7 @@ export function buildPublicPlansBody(now: Date = new Date()): PublicPlansBody {
         price_usd_6month: planPrepayTotalUsd(id, PREPAY_6MONTH_MONTHS),
       };
     }),
+    lead_interval: LEAD_BILLING_INTERVAL,
     generated_at: now.toISOString(),
     _algovault: buildPublicCtaBlock(),
   };

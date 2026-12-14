@@ -32,17 +32,19 @@ import {
 } from '../../src/lib/plans.js';
 
 describe('renderPlanCards — REFERRAL-WEB-FIX-W1 link-base contract', () => {
+  // PRICING-PREPAID-FIRST-W1: every checkout link now names its period, the monthly one included
+  // (`&amp;interval=month`) — a link without one bills monthly by default, whatever its label says.
   it('default base="" → RELATIVE links (keeps the api /signup inline block relative)', () => {
     const c = renderPlanCards();
-    expect(c).toContain('href="/signup?plan=starter"');
-    expect(c).toContain('href="/signup?plan=pro"');
+    expect(c).toContain('href="/signup?plan=starter&amp;interval=month"');
+    expect(c).toContain('href="/signup?plan=pro&amp;interval=month"');
     expect(c).not.toContain('https://'); // the relative variant carries no absolute URL
   });
 
   it('base set → ABSOLUTE api links (for the apex /join; /signup is api-canonical)', () => {
     const c = renderPlanCards('https://api.algovault.com');
-    expect(c).toContain('href="https://api.algovault.com/signup?plan=starter"');
-    expect(c).toContain('href="https://api.algovault.com/signup?plan=pro"');
+    expect(c).toContain('href="https://api.algovault.com/signup?plan=starter&amp;interval=month"');
+    expect(c).toContain('href="https://api.algovault.com/signup?plan=pro&amp;interval=month"');
     expect(c).toContain('href="https://api.algovault.com/signup?plan=starter&amp;interval=6month"');
   });
 
@@ -88,7 +90,7 @@ describe('renderPlanCards — prepay-first, six-month term (R-C)', () => {
     const c = renderPlanCards();
     for (const id of ['starter', 'pro'] as const) {
       expect(c).toContain(`or ${planPriceLabel(id)}/mo billed monthly`);
-      expect(c).toContain(`href="/signup?plan=${id}"`); // plain monthly checkout still reachable
+      expect(c).toContain(`href="/signup?plan=${id}&amp;interval=month"`); // plain monthly checkout still reachable
     }
   });
 

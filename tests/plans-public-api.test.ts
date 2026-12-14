@@ -33,7 +33,7 @@ let server: http.Server | null = null;
  * silently receive the perturbed ladder and its "the real value is 200" assertion would fail with
  * no hint as to why.
  */
-async function boot(perturb?: { monthly?: number; daily?: number; telegramMonthly?: number }): Promise<string> {
+async function boot(perturb?: { monthly?: number; daily?: number; telegramMonthly?: number; lead?: 'month' | '6month' }): Promise<string> {
   vi.doUnmock('../src/lib/plans.js');
   vi.resetModules();
 
@@ -45,6 +45,7 @@ async function boot(perturb?: { monthly?: number; daily?: number; telegramMonthl
         FREE_MONTHLY_CALLS: perturb.monthly ?? real.FREE_MONTHLY_CALLS,
         FREE_DAILY_CALLS: perturb.daily ?? real.FREE_DAILY_CALLS,
         FREE_TELEGRAM_MONTHLY_ALERTS: perturb.telegramMonthly ?? real.FREE_TELEGRAM_MONTHLY_ALERTS,
+        LEAD_BILLING_INTERVAL: perturb.lead ?? real.LEAD_BILLING_INTERVAL,
       };
     });
     vi.resetModules();
@@ -142,9 +143,11 @@ describe('free.telegram — the per-surface Telegram allowance (GROWTH-TG-FREE-A
 });
 
 describe('ALLOW-list — the response carries public fields and nothing else', () => {
-  it('top-level keys are exactly the four declared ones', async () => {
+  // PRICING-PREPAID-FIRST-W1 widened the set by exactly one key, `lead_interval` — reviewed, not
+  // discovered: a sixth key appearing unannounced still FAILS here.
+  it('top-level keys are exactly the five declared ones', async () => {
     const { body } = await getBody(await boot());
-    expect(Object.keys(body).sort()).toEqual(['_algovault', 'free', 'generated_at', 'tiers']);
+    expect(Object.keys(body).sort()).toEqual(['_algovault', 'free', 'generated_at', 'lead_interval', 'tiers']);
   });
 
   it('every tier carries exactly the six declared keys', async () => {
@@ -392,5 +395,45 @@ describe('the response is a PROJECTION of plans.ts, not a literal — proven abl
     expect(free.monthly_calls).toBe(200);
     expect(free.daily_calls).toBe(100);
     expect(free.telegram.monthly_alerts).toBe(100);
+  });
+});
+
+describe('lead_interval — the one lead-period setting, published (PRICING-PREPAID-FIRST-W1)', () => {
+  const CONTRACT = 'audits/api-plans-public-shape-snapshot-2026-10-12.json';
+  const contract = () =>
+    JSON.parse(fs.readFileSync(path.resolve(process.cwd(), CONTRACT), 'utf8')) as {
+      allowed_keys: string[];
+      captured_body: Record<string, unknown> & { generated_at: string };
+    };
+
+  it('serves plans.ts LEAD_BILLING_INTERVAL, which is 6month', async () => {
+    const { LEAD_BILLING_INTERVAL, INTERVAL_MONTHS } = await import('../src/lib/plans.js');
+    const { body } = await getBody(await boot());
+    expect(LEAD_BILLING_INTERVAL).toBe('6month');
+    expect(body.lead_interval).toBe(LEAD_BILLING_INTERVAL);
+    expect(Object.keys(INTERVAL_MONTHS)).toContain(body.lead_interval);
+  });
+
+  it('follows a perturbed LEAD_BILLING_INTERVAL — a projection, never a literal', async () => {
+    const { body } = await getBody(await boot({ lead: 'month' }));
+    expect(body.lead_interval).toBe('month');
+  });
+
+  it('is the ONLY change: without it, and with generated_at pinned, the body deep-equals the contract snapshot', async () => {
+    vi.stubEnv('STEPUP_MODE', 'off'); // the snapshot was captured with the keyless allowance off
+    try {
+      const { buildPublicPlansBody } = await import('../src/lib/plans-public-api.js');
+      const snap = contract();
+      const { lead_interval, ...rest } = buildPublicPlansBody(new Date(snap.captured_body.generated_at));
+      expect(lead_interval).toBe('6month');
+      expect(JSON.parse(JSON.stringify(rest))).toEqual(snap.captured_body);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the contract allow-list names exactly the served top-level keys', async () => {
+    const { body } = await getBody(await boot());
+    expect([...contract().allowed_keys].sort()).toEqual(Object.keys(body).sort());
   });
 });

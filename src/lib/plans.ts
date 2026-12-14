@@ -92,6 +92,20 @@ export const PLANS: Readonly<Record<PaidPlanId, PlanSpec>> = {
 };
 
 /**
+ * PRICING-PREPAID-FIRST-W1 — THE ONE SETTING for which paid period a paid surface LEADS with.
+ *
+ * `'6month'`: the pricing page cards and the welcome page offer the six-month prepay first and the
+ * monthly price second. `'month'` turns both back to monthly-first. Neither surface hard-codes an
+ * order any more: they take it from `paidIntervalOrder()` below and build every checkout link
+ * through `paidCheckoutHref()` (`paid-links.ts`), and `/api/plans/public` publishes this value as
+ * `lead_interval` so a machine consumer can read the same order instead of guessing it.
+ *
+ * Changing it is a pricing decision, not a refactor: it changes what a buyer is offered first. It
+ * orders the prices in `PLANS` above and never alters one.
+ */
+export const LEAD_BILLING_INTERVAL: BillingInterval = '6month';
+
+/**
  * Free-tier monthly call allowance. Operator-FROZEN at 200 (Mr.1, 2026-08-09, R-B amended).
  *
  * Raised 100 → 200 in the same deploy that made EVERY verdict chargeable (R-A). The cutover
@@ -372,6 +386,22 @@ export function planMonthlyRateUsd(id: PaidPlanId, interval: BillingInterval): n
  * and not a lookup with a default.
  */
 export const INTERVAL_MONTHS: Readonly<Record<BillingInterval, number>> = { month: 1, '6month': 6 };
+
+/**
+ * The paid billing periods in the order a paid surface offers them (PRICING-PREPAID-FIRST-W1):
+ * `lead` first, then every other `BillingInterval`, shortest term first.
+ *
+ * The members come from `INTERVAL_MONTHS`' KEYS, so a new interval joins every surface's order
+ * without a second list to update. The tail is sorted by months rather than left in object-key
+ * order: an order a buyer sees is never rented from iteration order. Pure; `lead` is injectable so
+ * a test can render either order without touching `LEAD_BILLING_INTERVAL`.
+ */
+export function paidIntervalOrder(lead: BillingInterval = LEAD_BILLING_INTERVAL): BillingInterval[] {
+  const rest = (Object.keys(INTERVAL_MONTHS) as BillingInterval[])
+    .filter((interval) => interval !== lead)
+    .sort((a, b) => INTERVAL_MONTHS[a] - INTERVAL_MONTHS[b]);
+  return [lead, ...rest];
+}
 
 /** Months in the six-month prepay term (R-C). Now also `INTERVAL_MONTHS['6month']`. */
 export const PREPAY_6MONTH_MONTHS = 6;
