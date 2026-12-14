@@ -247,6 +247,29 @@ describe('design item 1: a night simulates only what the store lacks, and reads 
     expect(n3.plan.items.find((i) => i.score.conditionId === C.cLong72.id)!.score).toEqual((await t12Night({}, NIGHTS[3], s)).plan.items.find((i) => i.score.conditionId === C.cLong72.id)!.score);
   }, 120_000);
 
+  it('review-1 finding 2: a draws-only extension on a night whose archive ends inside the stratum\'s hold errors its conditions and stores nothing', async () => {
+    const s = t12Of();
+    await t12Night({}, NIGHTS[1], s);
+    // Cut back the stored draw stream of a stratum that matured after NIGHTS[0] (2027-02-10; its 0.5 h hold ends
+    // 2027-02-11T00:30Z): its calls are all stored, so the next night extends its draws only.
+    const parts = (s.store as MemoryStore).partRows.get('BYBIT|5m|long|S2@0.5h')!;
+    const part = [...parts.values()].find((p) => p.dayMs === Date.UTC(2027, 1, 10) && p.calls.length > 0 && p.draws.length > 0)!;
+    part.draws = [];
+    const before = [...parts.keys()];
+    // The archive reaches only NIGHTS[0] — a wiped cache refetched from a venue serving less — so it ends inside that hold.
+    const clock = fakeClock(NIGHTS[0]), root = tmp('t12-short-');
+    const io = nightlyIo(root, { clock, getJson: bybitRestAt(clock, { nightMs: NIGHTS[0] }), fetchOne: binanceAt(NIGHTS[0], {}) });
+    const archive = liveArchiveSource(root, 0, io);
+    let r: NightlyResult;
+    try {
+      r = await nightlyRun({ nowMs: NIGHTS[1], rows: pagesOf(rowsAt(worldRows({}), NIGHTS[1])), conditions: CONDITIONS, archive, io, rho: RHO, R, store: s.store, write: fakeWrite, log: () => undefined, trades: 'all' });
+    } finally { await archive.close(); }
+    expect(r.code).toBe(3);
+    expect(r.line).toMatch(/BYBIT\|CCC: the stratum of 2027-02-10 \(BYBIT\|5m\|long\|S2@0\.5h\) needs the archive to 2027-02-11T00:30:00\.000Z/);
+    expect(r.plan.items.map((i) => i.score.conditionId)).not.toContain(C.cLong.id);
+    expect([...parts.keys()]).toEqual(before);
+  }, 120_000);
+
   it('mutant 7: a failed coin load writes no row for any condition that coin touches, and the run is INDETERMINATE', async () => {
     const o = { fail: { coin: 'CCC', nightMs: NIGHTS[0] } }, written: WritePlan[] = [];
     const s = t12Of(), clock = fakeClock(NIGHTS[0]);
