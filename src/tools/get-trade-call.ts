@@ -1326,7 +1326,7 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
     oiLookupFailed,
     prevDayPx: assetCtx.prevDayPx,
     priceChange,
-    ruleConfigId: rule.stamp.ruleConfigId,
+    ruleConfigId: rule.base.stamp.ruleConfigId, // the rule's own id, as the capture rows hold it: never a route's
   });
   const confidence = rule.served.confidence;
 
@@ -1639,10 +1639,15 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
         // only thing a throw here could lose is the capture itself, which the seam's own
         // fail-open already absorbs. Two nested try blocks would suggest an ordering hazard that
         // does not exist.
+        //
+        // AOE-ROUTER-W1 (ruling Q1): `signal` in this row is the side the current RULE chose, and the
+        // stamp is the rule's bare one, from the router's one result. Where a live route served the
+        // fade, the `signals` row above holds the served side and the routed id instead; everywhere
+        // else the two agree. The verdict-rule gate reads the live rule off this column.
         recordScorerInputCapture({
           decidedAt: Math.floor(Date.now() / 1000),
           signalHash: sigHash,
-          coin, signal: signal as 'BUY' | 'SELL', confidence, timeframe, exchange,
+          coin, signal: rule.base.served.signal as 'BUY' | 'SELL', confidence, timeframe, exchange,
           regime: regime ?? null,
           isBotInternal: license.tier === 'internal',
           parts: scorerParts,
@@ -1650,9 +1655,9 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
           // the cell key is (timeframe, regime) above; these are the decisive flag, the would-be
           // verdict, each variant's verdict, and the inputs that make the flag re-checkable from
           // stored parts (registration §3). All from this call's own locals.
-          stamp: rule.stamp,
+          stamp: rule.base.stamp,
           capture: {
-            ...rule.capture,
+            ...rule.base.capture,
             // AOE-RAW-INPUT-CAPTURE-W1: projected from the ONE raw derivation, so the emitted arm's
             // pre-existing columns and the new raw ones can never disagree.
             rsiValue: rawInputs.rsiValue,

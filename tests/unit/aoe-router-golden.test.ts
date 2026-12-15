@@ -12,15 +12,17 @@
  * frozen clock, so nothing hides behind the digest's rounding.
  *
  * Then the other way round, so the proof is not vacuous: with '1' and one route, exactly that cell's admitted calls
- * change, and the test says what each of them becomes.
+ * change, and the test says what each of them becomes. The `signals` row follows the route; its scorer capture keeps the
+ * rule's own call (ruling Q1), judged here by the verdict-rule gate's own predicate.
  *
  * The fixtures resolve against BASE's assignment, written out in base-assignment.ts, so a later verdict-rule switch moves nothing
  * here. Re-recording (`AOE_ROUTER_GOLDEN_RECORD=1`, the router off) is for a deliberate change of the engine or its
  * copy, never to follow a route or a switch.
  *
- * SPAWN BUDGET: none required — nothing here spawns a process.
+ * SPAWN BUDGET: one block starts python3, once, and declares its own timeout.
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -47,7 +49,7 @@ vi.mock('../../src/lib/hold-decision-capture.js', async (orig) => ({
 }));
 
 import { AOE_ROUTES, type AoeRoute } from '../../src/lib/aoe-route-assignment.js';
-import { AOE_ROUTER_ENV, _setRouterOverrideForTest } from '../../src/lib/aoe-router.js';
+import { AOE_ROUTER_ENV, _setRouterOverrideForTest, routeSuffixOf } from '../../src/lib/aoe-router.js';
 import { KILL_SWITCH_ENV, _setRegistryOverrideForTest, ruleConfigId } from '../../src/lib/verdict-rule-registry.js';
 import { RULE_VARIANT_SENTENCE } from '../../src/lib/verdict-factors.js';
 import { servedTimeframes } from '../../src/lib/tf-support.js';
@@ -56,6 +58,7 @@ import { CALLS, SHAPES, digestOf, freezeClock, runCall, type CallOutput, type Fi
 import { EVERY_CELL, FLOOR, R2H, routeOf } from '../fixtures/aoe-router/routes.js';
 
 const GOLDEN = join(__dirname, '..', 'fixtures', 'aoe-router', 'golden.json');
+const RULE_GATE = join(__dirname, '..', '..', 'ops', 'monitoring', 'verdict-rule-gate.py');
 const RECORD = process.env.AOE_ROUTER_GOLDEN_RECORD === '1';
 interface Golden { recorded_from: string; config_ids: { base: string; base_forced: string }; calls: Record<string, string> }
 
@@ -179,10 +182,8 @@ function expectFaded(base: CallOutput, got: CallOutput, route: AoeRoute, label: 
   expect(gotRow[5], `${label}: the hash is the served call's own`).not.toBe(row[5]);
   expect(gotRow[8], label).toEqual({ verdictRuleVersion: stamp.verdictRuleVersion, ruleConfigId: routedId });
   expect(gotRow.filter((_, i) => ![1, 5, 8].includes(i)), label).toEqual(row.filter((_, i) => ![1, 5, 8].includes(i)));
-  // Its sibling: the same changes, the capture untouched.
-  expect(only(got.scorerInputs), label).toEqual({
-    ...sibling, signal: now, signalHash: gotRow[5], stamp: gotRow[8], raw: { ...(sibling.raw as object), ruleConfigId: routedId },
-  });
+  // Its scorer capture: the rule's own call, as the unrouted run stored it, under the signals row's hash.
+  expect(only(got.scorerInputs), label).toEqual({ ...sibling, signalHash: gotRow[5] });
   expect([got.band, got.holdDecision, got.holdCount], label).toEqual([[], [], []]);
   // The response: the other side; its shape, confidence, price and regime as they were; never the config id.
   const b = base.response, g = got.response;
@@ -242,4 +243,43 @@ describe('AC1.2 — one route: exactly its cell\'s admitted calls fade', () => {
     expect(keysChanged(free, run).sort()).toEqual(want.map((c) => c.id).sort());
     for (const c of want) expectFaded(free.get(c.id)!, run.get(c.id)!, EVERY_CELL.find((r) => r.timeframe === c.timeframe && r.servedSide === sideOf(free.get(c.id)!))!, c.id);
   }, 60_000);
+});
+
+// ── ruling Q1: the capture row keeps the rule's own call ────────────────────────────────────────────
+
+/** `served_rule(served, verdict_m, verdict_f)` of the verdict-rule gate itself, over rows of those three columns. */
+function servedRule(rows: ReadonlyArray<readonly string[]>): string[] {
+  const r = spawnSync('python3', ['-B', '-c', [
+    'import importlib.util, json, sys',
+    's = importlib.util.spec_from_file_location("gate", sys.argv[1]); gate = importlib.util.module_from_spec(s); s.loader.exec_module(gate)',
+    'print(json.dumps([gate.served_rule(*r) for r in json.load(sys.stdin)]))',
+  ].join('\n'), RULE_GATE], { input: JSON.stringify(rows), encoding: 'utf8', timeout: 30_000 });
+  if (r.status !== 0) throw new Error(`python3: exit ${r.status}: ${r.stderr}`);
+  return JSON.parse(r.stdout) as string[];
+}
+
+describe('ruling Q1 — in a live route\'s cell the capture row keeps the rule\'s own call', () => {
+  it('M and F cells, both sides, decisive or not: the rule\'s side and bare id, beside a signals row with the fade and the routed id', { timeout: 60_000 }, async () => {
+    const calls = CALLS.filter((c) => c.venue === 'BINANCE' && c.shape.band === 'recorded');
+    const run = await runAll({ serve: '1', routes: EVERY_CELL }, calls);
+    const rows = calls.map((c) => {
+      const o = run.get(c.id)!, row = only(o.recordSignal), stored = row[8] as { verdictRuleVersion: number; ruleConfigId: string };
+      const cap = only(o.scorerInputs) as { signal: string; signalHash: string; stamp: unknown; raw: { ruleConfigId: string }; capture: { trendDecisive: boolean; verdictM: string; verdictF: string } };
+      const { verdictM, verdictF, trendDecisive } = cap.capture, side = stored.verdictRuleVersion === 3 ? verdictF : verdictM;
+      const route = EVERY_CELL.find((r) => r.timeframe === c.timeframe && r.servedSide === (side === 'BUY' ? 'long' : 'short'))!;
+      // The capture: the side the rule chose, its bare id.
+      expect([cap.signal, cap.stamp, cap.raw.ruleConfigId], c.id).toEqual([side, { verdictRuleVersion: stored.verdictRuleVersion, ruleConfigId: golden.config_ids.base }, golden.config_ids.base]);
+      // The signals row of the same hash: the fade, the routed id.
+      expect([row[1], row[5], stored.ruleConfigId], c.id).toEqual([side === 'BUY' ? 'SELL' : 'BUY', cap.signalHash, golden.config_ids.base + routeSuffixOf(route)]);
+      const cell = (BASE_ASSIGNMENT as Record<string, Record<string, string>>)[c.timeframe]?.[c.shape.regime] ?? 'M';
+      return { cell, side, decisive: trendDecisive, captured: [cap.signal, verdictM, verdictF], served: [String(row[1]), verdictM, verdictF] };
+    });
+    expect([...new Set(rows.map((r) => `${r.cell} ${r.decisive ? 'decisive' : 'plain'} ${r.side}`))].sort())
+      .toEqual(['F', 'M'].flatMap((v) => ['decisive', 'plain'].flatMap((d) => ['BUY', 'SELL'].map((s) => `${v} ${d} ${s}`))));
+    // The gate reads a cell's rule off its decisive rows. From the capture it names the rule; from the side served it
+    // would name the other one, in every routed cell.
+    const decisive = rows.filter((r) => r.decisive);
+    expect(servedRule(decisive.map((r) => r.captured))).toEqual(decisive.map((r) => r.cell));
+    expect(servedRule(decisive.map((r) => r.served))).toEqual(decisive.map((r) => (r.cell === 'F' ? 'M' : 'F')));
+  });
 });

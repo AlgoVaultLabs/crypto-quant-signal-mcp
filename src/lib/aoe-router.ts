@@ -17,10 +17,11 @@
  * `hold_decisions` such a call would be mislabelled, and the scorer would stop seeing it.
  *
  * ── THE STAMP, AND THE ONE DECODER ───────────────────────────────────────────────────────────
- * A routed call stores `rule_config_id` = its base id + `.aoe.<venue>.<timeframe>.<base side>.<condition id>`, so a
- * routed configuration is its own partition; `verdict_rule_version` stays the base rule's. `baseCallOf` turns such a row
- * back into the call the current rule would have served. Every registry reader goes through it: without it a routed
- * winner would be scored against a flipped copy of itself.
+ * A routed call's `signals` row stores the served side and `rule_config_id` = its base id +
+ * `.aoe.<venue>.<timeframe>.<base side>.<condition id>`, so a routed configuration is its own partition;
+ * `verdict_rule_version` stays the base rule's. `baseCallOf` turns such a row back into the call the current rule would
+ * have served. Every registry reader goes through it: without it a routed winner would be scored against a flipped copy
+ * of itself. Its `signal_scorer_inputs` row stores that call as it is (`base`), so it needs no decoder.
  *
  * ── A LEAF, KEPT LIGHT ───────────────────────────────────────────────────────────────────────
  * This module is on the path of every served call. It does not import registry-spec.ts, which loads the research
@@ -148,6 +149,9 @@ export function baseCallOf(row: StoredCall): StoredCall {
 // ── serving ──────────────────────────────────────────────────────────────────────────────────────
 
 export interface RoutedResolution extends VerdictRuleResolution {
+  /** The rule's own call, before any route: what the scorer capture stores. The gates that measure the rule read it
+   *  there, and would take a live route for a switched rule if that row held the served side. */
+  base: VerdictRuleResolution;
   /** What the response discloses: 'F' when the served side is the opposite of the engine's reading, 'H' when the rule
    *  held the call, undefined when the call is the reading itself. */
   disclosed: 'F' | 'H' | undefined;
@@ -162,6 +166,7 @@ export function applyRoute(cell: { venue: string; timeframe: string }, rule: Ver
   const served = routed ? fadeOf(rule.served) : rule.served;
   return {
     ...rule,
+    base: rule,
     served,
     stamp: routed ? { ...rule.stamp, ruleConfigId: rule.stamp.ruleConfigId + routeSuffixOf(route) } : rule.stamp,
     disclosed: served.signal === rule.capture.verdictM ? undefined : rule.variant === 'H' ? 'H' : 'F',

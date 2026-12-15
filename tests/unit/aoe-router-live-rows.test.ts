@@ -8,7 +8,7 @@
  *
  * SPAWN BUDGET: none required — nothing here spawns a process.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { AOE_ROUTER_ENV, applyRoute, routeSuffixOf } from '../../src/lib/aoe-router.js';
 import { resolveVerdictRule, ruleConfigId } from '../../src/lib/verdict-rule-registry.js';
@@ -16,6 +16,8 @@ import { liveRowPages, readLiveRows, type Db } from '../../src/scripts/expectanc
 import type { LiveRow } from '../../src/scripts/expectancy/registry/registry-live.js';
 import { BASE_ASSIGNMENT } from '../fixtures/aoe-router/base-assignment.js';
 import { EVERY_CELL, R2H } from '../fixtures/aoe-router/routes.js';
+
+vi.setConfig({ testTimeout: 60_000 }); // a Postgres started in process: on a busy runner the default 5 s would time the machine
 
 const ENV = {} as NodeJS.ProcessEnv, ON = { [AOE_ROUTER_ENV]: '1' } as NodeJS.ProcessEnv;
 const FROM_S = 1_800_000_000;

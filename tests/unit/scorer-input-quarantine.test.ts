@@ -188,12 +188,13 @@ const ALLOWLIST: ReadonlyMap<string, string> = new Map([
   [
     // ADDED 2026-12-15, AOE-ROUTER-W1 CH1 — in the SAME commit as the reader. The post-switch proof of the AOE routes
     // joins each signals row to its emitted-arm capture row to read which side the current rule had chosen (verdict_f
-    // under stamp 3, else verdict_m): the base side a route is keyed on. It reads those two decision columns and never a
-    // parts value; it runs from the Mac in ONE READ ONLY transaction as aoe_readonly and prints counts and a verdict
-    // token, never a row, never a public figure. Its --self-test pins the emitted SQL word for word. IF IT EVER SELECTS A
-    // PARTS VALUE, remove this row rather than widen it.
+    // under stamp 3, else verdict_m): the base side a route is keyed on. It also counts the captures whose own side or
+    // stamp is not that rule's (ruling Q1). It reads those decision columns and never a parts value; it runs from the Mac
+    // in ONE READ ONLY transaction as aoe_readonly and prints counts and a verdict token, never a row, never a public
+    // figure. Its --self-test pins the emitted SQL word for word. IF IT EVER SELECTS A PARTS VALUE, remove this row rather
+    // than widen it.
     'ops/scripts/aoe-route-switch-proof.sh',
-    'the post-switch proof of the AOE routes: reads the base side from the emitted arm capture by join; outputs counts and a verdict token only',
+    'the post-switch proof of the AOE routes: reads the side and stamp of the rule from the emitted arm capture; outputs counts and a verdict token only',
   ],
   [
     // ADDED 2026-12-04, AOE-RAW-INPUT-CAPTURE-W1 CH2 (ruling Q1 = A), in the SAME commit as the canary.

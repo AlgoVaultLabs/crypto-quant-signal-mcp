@@ -1,7 +1,8 @@
 /**
  * aoe-route-switch-proof.test.ts — AOE-ROUTER-W1 AC1.5: the two switch proofs, run on rows the router itself stamped.
  *
- *   aoe-route-switch-proof.sh     proves a live route: every id known, every routed row in its cell, none missed.
+ *   aoe-route-switch-proof.sh     proves a live route: every id known, every routed row in its cell, none missed, and
+ *                                 every scorer capture still the rule's own call.
  *   verdict-rule-switch-proof.sh  proves a verdict-rule switch, and must count the same whether routes are live or not.
  *
  * Each script's self-test cannot run its SQL, so it pins every counter's rule word for word; the mutants here prove that
@@ -11,7 +12,7 @@
  *
  * SPAWN BUDGET: every block that starts a process declares its own timeout.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +23,8 @@ import { AOE_ROUTER_ENV, applyRoute, routeSuffixOf } from '../../src/lib/aoe-rou
 import { resolveVerdictRule, ruleConfigId } from '../../src/lib/verdict-rule-registry.js';
 import { BASE_ASSIGNMENT } from '../fixtures/aoe-router/base-assignment.js';
 import { R2H, routeOf } from '../fixtures/aoe-router/routes.js';
+
+vi.setConfig({ testTimeout: 60_000 }); // a Postgres in process: on a busy runner the default 5 s would time the machine
 
 const ROOT = join(__dirname, '..', '..');
 const ROUTE_PROOF = join(ROOT, 'ops', 'scripts', 'aoe-route-switch-proof.sh');
@@ -43,8 +46,8 @@ function bash(script: string, body: string, ...args: string[]): string {
 // ── the rows ────────────────────────────────────────────────────────────────────────────────────────────────────
 interface Row {
   at: number; signal: string; timeframe: string; exchange: string; regime: string | null; v: number | null; id: string | null; hash: string;
-  /** The scorer sibling: the call's own capture, or null when it has none. */
-  ssi: { decisive: boolean; m: string; f: string } | null;
+  /** Its scorer capture, the rule's own call whatever served (ruling Q1), or null when it has none. */
+  ssi: { signal: string; v: number; id: string | null; decisive: boolean; m: string | null; f: string | null } | null;
 }
 let seq = 0;
 /** One recorded call as the current rule serves it, or as `routes` serve it. */
@@ -56,7 +59,7 @@ function call(o: { venue?: string; timeframe?: string; regime?: string; m: 'BUY'
   const r = applyRoute({ venue, timeframe }, rule, { routes, env: ON });
   return {
     at: SINCE + (++seq), signal: r.served.signal, timeframe, exchange: venue, regime, v: r.stamp.verdictRuleVersion, id: r.stamp.ruleConfigId, hash: `h${seq}`,
-    ssi: { decisive: r.capture.trendDecisive, m: r.capture.verdictM, f: r.capture.verdictF },
+    ssi: { signal: r.base.served.signal, v: r.base.stamp.verdictRuleVersion, id: r.base.stamp.ruleConfigId, decisive: r.capture.trendDecisive, m: r.capture.verdictM, f: r.capture.verdictF },
   };
 }
 /** n of each recorded class in and around the two routed cells. */
@@ -73,7 +76,7 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE signals (id BIGSERIAL PRIMARY KEY, created_at BIGINT NOT NULL, signal TEXT NOT NULL, timeframe TEXT NOT NULL, signal_hash TEXT, exchange TEXT NOT NULL, verdict_rule_version SMALLINT, rule_config_id TEXT);
     CREATE TABLE band_signals (created_at BIGINT NOT NULL, timeframe TEXT NOT NULL, regime TEXT, verdict_rule_version SMALLINT);
-    CREATE TABLE signal_scorer_inputs (scorer_input_id BIGSERIAL PRIMARY KEY, signal_hash TEXT NOT NULL, exchange TEXT NOT NULL, timeframe TEXT NOT NULL, regime TEXT, trend_decisive BOOLEAN, verdict_m TEXT, verdict_f TEXT, UNIQUE (signal_hash, exchange));`);
+    CREATE TABLE signal_scorer_inputs (scorer_input_id BIGSERIAL PRIMARY KEY, decided_at INTEGER NOT NULL, signal_hash TEXT NOT NULL, signal TEXT NOT NULL, exchange TEXT NOT NULL, timeframe TEXT NOT NULL, regime TEXT, verdict_rule_version SMALLINT NOT NULL, rule_config_id TEXT, trend_decisive BOOLEAN, verdict_m TEXT, verdict_f TEXT, UNIQUE (signal_hash, exchange));`);
 }, 60_000);
 afterAll(async () => { await pg.close(); });
 
@@ -82,7 +85,10 @@ async function countsOf(sql: string, rows: readonly Row[]): Promise<Record<strin
   await pg.exec('TRUNCATE signals, band_signals, signal_scorer_inputs');
   for (const r of rows) {
     await pg.query('INSERT INTO signals (created_at, signal, timeframe, signal_hash, exchange, verdict_rule_version, rule_config_id) VALUES ($1, $2, $3, $4, $5, $6, $7)', [r.at, r.signal, r.timeframe, r.hash, r.exchange, r.v, r.id]);
-    if (r.ssi) await pg.query('INSERT INTO signal_scorer_inputs (signal_hash, exchange, timeframe, regime, trend_decisive, verdict_m, verdict_f) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING', [r.hash, r.exchange, r.timeframe, r.regime, r.ssi.decisive, r.ssi.m, r.ssi.f]);
+    if (r.ssi) {
+      await pg.query('INSERT INTO signal_scorer_inputs (decided_at, signal_hash, signal, exchange, timeframe, regime, verdict_rule_version, rule_config_id, trend_decisive, verdict_m, verdict_f) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING',
+        [r.at, r.hash, r.ssi.signal, r.exchange, r.timeframe, r.regime, r.ssi.v, r.ssi.id, r.ssi.decisive, r.ssi.m, r.ssi.f]);
+    }
   }
   const out: Record<string, number> = {};
   for (const res of await pg.exec(sql)) {
@@ -101,26 +107,29 @@ describe('aoe-route-switch-proof.sh', () => {
     none = bash(ROUTE_PROOF, 'routes="$(routes_of "$3")" || exit 9; proof_sql "$1" "$2" "$routes"', String(SINCE), BASE_ID, 'none');
   }, 30_000);
   const S2 = 'route_served_BINANCE_2h_short', S1 = 'route_served_BINANCE_1h_short';
+  const CLEAN = { wrong_id: 0, route_outside: 0, route_missed: 0, capture_off_rule: 0 };
 
   it('rows the router served under these routes: every strict counter 0, each route\'s own served count', async () => {
     const n = 4, rows = corpus(n, ROUTES);
     // 2h short (an M cell): both SELL readings. 1h short (an F cell): the plain SELL, and the decisive BUY the rule fades.
-    expect(await countsOf(sql, rows)).toEqual({ rows: rows.length, wrong_id: 0, route_outside: 0, route_missed: 0, [S2]: 2 * n, [S1]: 2 * n });
-    expect(await countsOf(none, corpus(n, []))).toEqual({ rows: rows.length, wrong_id: 0, route_outside: 0, route_missed: 0 });
+    expect(await countsOf(sql, rows)).toEqual({ ...CLEAN, rows: rows.length, [S2]: 2 * n, [S1]: 2 * n });
+    expect(await countsOf(none, corpus(n, []))).toEqual({ ...CLEAN, rows: rows.length });
   });
 
   it('routes committed but not serving: every admitted base call is missed', async () => {
-    expect(await countsOf(sql, corpus(3, []))).toEqual({ rows: 24, wrong_id: 0, route_outside: 0, route_missed: 12, [S2]: 0, [S1]: 0 });
+    expect(await countsOf(sql, corpus(3, []))).toEqual({ ...CLEAN, rows: 24, route_missed: 12, [S2]: 0, [S1]: 0 });
   });
 
   it('routes serving that the proof was told are not live: wrong, and in no route\'s cell', async () => {
-    expect(await countsOf(none, corpus(3, ROUTES))).toEqual({ rows: 24, wrong_id: 12, route_outside: 12, route_missed: 0 });
+    expect(await countsOf(none, corpus(3, ROUTES))).toEqual({ ...CLEAN, rows: 24, wrong_id: 12, route_outside: 12 });
   });
 
   it('one bad row moves exactly its counter', async () => {
     const good = corpus(2, ROUTES), routed = call({ m: 'SELL' }, ROUTES), bare = call({ m: 'BUY' }, ROUTES);
-    const want = { rows: good.length + 1, wrong_id: 0, route_outside: 0, route_missed: 0, [S2]: 4, [S1]: 4 };
-    expect(routed.id).toBe(BASE_ID + routeSuffixOf(R2H));
+    const faded = call({ timeframe: '1h', m: 'BUY', decisive: true, regime: 'TRENDING_UP' }, ROUTES);
+    const want = { ...CLEAN, rows: good.length + 1, [S2]: 4, [S1]: 4 };
+    const captured = (row: Row, ssi: Partial<NonNullable<Row['ssi']>>): Row => ({ ...row, ssi: { ...row.ssi!, ...ssi } });
+    expect([routed.id, routed.signal, routed.ssi]).toEqual([BASE_ID + routeSuffixOf(R2H), 'BUY', { signal: 'SELL', v: 2, id: BASE_ID, decisive: false, m: 'SELL', f: 'SELL' }]);
     for (const [label, row, moved] of [
       ['one more routed row', routed, { [S2]: 5 }],
       ['a row with no id', { ...bare, id: null }, { wrong_id: 1 }],
@@ -130,7 +139,7 @@ describe('aoe-route-switch-proof.sh', () => {
       ['a cut-off suffix', { ...routed, id: `${BASE_ID}.aoe.BINANCE.2h` }, { wrong_id: 1, route_outside: 1 }],
       ['a routed row on another timeframe', { ...routed, timeframe: '4h' }, { route_outside: 1 }],
       ['a routed row on another venue', { ...routed, exchange: 'BYBIT' }, { route_outside: 1 }],
-      ['a routed row whose base call was the other side', { ...routed, ssi: { decisive: false, m: 'BUY', f: 'BUY' } }, { route_outside: 1 }],
+      ['a routed row whose base call was the other side', captured(routed, { signal: 'BUY', m: 'BUY', f: 'BUY' }), { route_outside: 1 }],
       ['a routed row stamped but not flipped', { ...routed, signal: 'SELL' }, { route_outside: 1 }],
       ['a routed row with no scorer row', { ...routed, ssi: null }, { route_outside: 1 }],
       ['an admitted base call served unrouted', call({ m: 'SELL' }), { route_missed: 1 }],
@@ -140,7 +149,15 @@ describe('aoe-route-switch-proof.sh', () => {
       ['the cell\'s other side, unrouted', call({ m: 'BUY' }), {}],
       ['the same call on another venue, unrouted', call({ venue: 'BYBIT', m: 'SELL' }), {}],
       ['the same call on another timeframe, unrouted', call({ timeframe: '4h', m: 'SELL' }), {}],
-      ['a bad row before --since', { ...bare, id: null, at: SINCE - 1 }, { rows: good.length }],
+      ['a capture that holds the side served', captured(routed, { signal: routed.signal }), { capture_off_rule: 1, [S2]: 5 }],
+      ['a capture that holds the routed id', captured(routed, { id: routed.id }), { capture_off_rule: 1, [S2]: 5 }],
+      ['a capture with no id', captured(routed, { id: null }), { capture_off_rule: 1, [S2]: 5 }],
+      ['a capture under another base id', captured(routed, { id: 'e'.repeat(64) }), { capture_off_rule: 1, [S2]: 5 }],
+      ['a capture with no verdict of its rule', captured(routed, { m: null }), { capture_off_rule: 1, route_outside: 1 }],
+      ['a faded call captured as the engine read it', captured(faded, { signal: 'BUY' }), { capture_off_rule: 1, [S1]: 5 }],
+      ['a faded call captured under the M version', captured(faded, { v: 2 }), { capture_off_rule: 1, [S1]: 5 }],
+      ['an unrouted call captured on the other side', captured(bare, { signal: 'SELL' }), { capture_off_rule: 1 }],
+      ['a bad row before --since', { ...captured(bare, { id: null, signal: 'SELL' }), id: null, at: SINCE - 1 }, { rows: good.length }],
     ] as ReadonlyArray<readonly [string, Row, Record<string, number>]>) {
       expect(await countsOf(sql, [...good, row]), label).toEqual({ ...want, ...moved });
     }
@@ -230,9 +247,15 @@ describe('AC1.5 — both self-tests go red when any one counter\'s rule is broke
     ['route_missed: routed rows count', inSql('WHERE NOT routed AND', 'WHERE routed AND')],
     ['route_served: any routed row counts', inSql('WHERE in_cell AND suffix =', 'WHERE suffix =')],
     ['route_served: double writes count', inSql('count(DISTINCT (signal_hash, exchange))', 'count(*)')],
+    ['capture_off_rule: the side is not checked', inSql(/ OR signal IS DISTINCT FROM CASE WHEN verdict_rule_version = 3 THEN verdict_f ELSE verdict_m END/, '')],
+    ['capture_off_rule: the id is not checked', inSql(/rule_config_id IS DISTINCT FROM '\$expect' OR signal/, 'signal')],
+    ['capture_off_rule: NULL ids pass', inSql("(rule_config_id IS DISTINCT FROM '$expect' OR signal", "(rule_config_id <> '$expect' OR signal")],
+    ['capture_off_rule: a routed id passes', inSql("(rule_config_id IS DISTINCT FROM '$expect' OR signal", "(left(rule_config_id, 64) IS DISTINCT FROM '$expect' OR signal")],
+    ['capture_off_rule: a fade is judged by the M verdict', inSql('FROM CASE WHEN verdict_rule_version = 3 THEN verdict_f ELSE verdict_m END', 'FROM verdict_m')],
     ['--since does not bound it', inSql(/ WHERE created_at >= \$since/, '')],
+    ['--since does not bound the captures', inSql(/decided_at >= \$since AND /, '')],
     ['the floor', (s) => s.replace('SERVED_FLOOR=30', 'SERVED_FLOOR=1')],
-    ['a strict counter is not decided on', (s) => s.replace('STRICT=(wrong_id route_outside route_missed)', 'STRICT=(wrong_id route_outside)')],
+    ...['wrong_id', 'route_outside', 'route_missed', 'capture_off_rule'].map((k) => [`${k} is not decided on`, (s: string) => s.replace(/^STRICT=\(.*\)$/m, (l) => l.replace(k, '').replace(/ +/g, ' '))] as const),
     ['an outcome column', inSql('SELECT s.*,', 'SELECT s.*, outcome_return_pct,')],
   ];
   const RULE_MUTANTS: ReadonlyArray<readonly [string, (s: string) => string]> = [

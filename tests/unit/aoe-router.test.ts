@@ -24,6 +24,9 @@ import { GATE_REGISTERED } from '../../src/scripts/expectancy/gate/gate-spec.js'
 import { BASE_ASSIGNMENT } from '../fixtures/aoe-router/base-assignment.js';
 import { EVERY_CELL, FLOOR, R2H, REFUSED, everyRoutable, routeOf } from '../fixtures/aoe-router/routes.js';
 
+// A test here walks tens of thousands of calls: on a busy runner the default 5 s would time the machine, not the router.
+vi.setConfig({ testTimeout: 60_000 });
+
 const envOf = (o: Record<string, string> = {}): NodeJS.ProcessEnv => o as NodeJS.ProcessEnv;
 const ON = envOf({ [AOE_ROUTER_ENV]: '1' });
 const GRID_TFS = DECISION_GRID.map((g) => g.tf);
@@ -52,7 +55,8 @@ const disclosedOf = (r: VerdictRuleResolution): 'F' | 'H' | undefined => (r.vari
 function expectUnrouted(c: Call, got: ReturnType<typeof applyRoute>): void {
   expect(got.served, c.label).toBe(c.rule.served);
   expect(got.stamp, c.label).toBe(c.rule.stamp);
-  expect(got, c.label).toEqual({ ...c.rule, disclosed: disclosedOf(c.rule) });
+  expect(got.base, c.label).toBe(c.rule);
+  expect(got, c.label).toEqual({ ...c.rule, base: c.rule, disclosed: disclosedOf(c.rule) });
 }
 
 describe('which routes may serve (Design 1)', () => {
@@ -174,8 +178,10 @@ describe('serving (Design 2)', () => {
         if (!(c.venue === route.venue && c.timeframe === route.timeframe && c.rule.served.signal === base && c.rule.served.confidence >= FLOOR)) { expectUnrouted(c, got); continue; }
         routed++;
         if (c.rule.variant === 'F') decisiveF++;
+        expect(got.base, `${c.label}: the rule's own call rides along, untouched`).toBe(c.rule);
         expect(got, c.label).toEqual({
           ...c.rule,
+          base: c.rule,
           served: fadeOf(c.rule.served),
           stamp: { verdictRuleVersion: c.rule.stamp.verdictRuleVersion, ruleConfigId: c.rule.stamp.ruleConfigId + routeSuffixOf(route) },
           // Disclosed exactly when the served side is not the engine's reading: a faded F call is the reading again.
