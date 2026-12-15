@@ -275,6 +275,19 @@ self_test() {
   expect_refused 'a switched timeframe with no --f-cells cell' --since 1700000000 --expect "$id64" --f-cells 3m:TRENDING_UP --switched 30m
   expect_refused 'a switched timeframe under --f-cells none' --since 1700000000 --expect "$id64" --f-cells none --switched 30m
   expect_refused 'a malformed --switched' --since 1700000000 --expect "$id64" --f-cells 30m:TRENDING_UP --switched "30m'; --"
+
+  # ── a whole run, to each verdict: the shadow now answers as the host would. Without this, nothing above notices a run
+  #    that prints PASS whatever it read ──
+  ssh() { cat >/dev/null; cat "$tmp/answer"; }
+  expect_run() { # expect_run <label> <want-token> <want-code> <what the host answers>
+    local got; cp "$4" "$tmp/answer"
+    got="$(run_proof --since 1700000000 --expect "$id64" --f-cells 30m:TRENDING_UP,1h:TRENDING_UP --switched 30m,1h 2>/dev/null)"; code=$?
+    [ "$got" = "SWITCH_PROOF=$2" ] && [ "$code" -eq "$3" ] || fails+=("a run, $1: got '$got' exit $code, want SWITCH_PROOF=$2 exit $3")
+  }
+  head -n 4 "$tmp/tf-cell" > "$tmp/cut"
+  expect_run 'good counts' PASS 0 "$tmp/tf-cell"
+  expect_run 'one strict counter at 1' FAIL 1 "$tmp/tf-redfull-v3_outside"
+  expect_run 'output cut short' INDETERMINATE 3 "$tmp/cut"
   unset -f ssh
 
   # ── the --f-cells whitelist: it is spliced into SQL ──
@@ -355,7 +368,7 @@ WANT
     printf '  ✗ %s\n' "${fails[@]}" >&2
     echo 'SELF-TEST: FAIL'; echo 'SWITCH_PROOF_SELF_TEST=FAIL'; return 1
   fi
-  echo 'SELF-TEST: PASS (decide both ways incl. FAIL-outranks-thin; per-timeframe floor; parse refuses token/missing/duplicate/non-integer/empty; f-cells + switched whitelists, missing/uncovered --switched refused before the host; SQL shape: read-only, rollback, no outcome/label/write, every counter once, per-timeframe COUNTs scoped, --since on both tables; each counter rule and the routed-row decode pinned)'
+  echo 'SELF-TEST: PASS (decide both ways incl. FAIL-outranks-thin; per-timeframe floor; parse refuses token/missing/duplicate/non-integer/empty; f-cells + switched whitelists, missing/uncovered --switched refused before the host; a whole run to each verdict; SQL shape: read-only, rollback, no outcome/label/write, every counter once, per-timeframe COUNTs scoped, --since on both tables; each counter rule and the routed-row decode pinned)'
   echo 'SWITCH_PROOF_SELF_TEST=PASS'; return 0
 }
 

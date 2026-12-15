@@ -17,6 +17,9 @@
 #                   capture: a call left unflipped, or one flipped under the bare id, which the scorer would misread.
 #                   Every signals row is at or above the trackable floor, the only floor a route may have, so a live
 #                   route admits each of them.
+#   row_off_capture   rows that do not match their own scorer capture, in every cell: another verdict_rule_version (a
+#                   missing one included) or, unrouted, another side. A row with no capture counts, for nothing then says
+#                   what the rule chose. This is what sees a call flipped where no route is live.
 #   capture_off_rule   scorer captures (signal_scorer_inputs) that do not hold the rule's own call: an id that is not the
 #                   bare --expect (NULL included), or a side that is not the one the rule chose. A route changes the
 #                   signals row alone; verdict-rule-gate.py reads the live rule off the capture's side.
@@ -24,8 +27,8 @@
 #                   evidence, one COUNT per routed cell, so a busy cell cannot fill a quiet one's floor.
 #
 # Verdict — exactly one terminal line; callers gate on the TOKEN, never the exit code:
-#   SWITCH_PROOF=PASS           exit 0   the first four are 0 and every route_served_* ≥ 30
-#   SWITCH_PROOF=FAIL           exit 1   any of the first four is non-zero (FAIL outranks every thin counter)
+#   SWITCH_PROOF=PASS           exit 0   the first five are 0 and every route_served_* ≥ 30
+#   SWITCH_PROOF=FAIL           exit 1   any of the first five is non-zero (FAIL outranks every thin counter)
 #   SWITCH_PROOF=INDETERMINATE  exit 3   a route_served_* < 30, no route named, or the host, the query or its output
 #                                        could not be read
 #
@@ -33,8 +36,9 @@
 #        ops/scripts/aoe-route-switch-proof.sh --self-test
 #   --routes is what `route-propose` prints: <venue>.<tf>.<long|short>.<condition_id> for EVERY live route (a route left
 #   out counts its rows as wrong_id and route_outside).
-# After a rollback pass --routes none: the first four counters then say that no row was routed and every id is the base
-# one, and with no routed cell there is nothing to prove, so it reads INDETERMINATE by construction (stated, not hidden).
+# After a rollback pass --routes none: the first five counters then say that no row was routed, every id is the base one
+# and every row is the rule's own call. With no routed cell there is nothing to prove, so it reads INDETERMINATE by
+# construction (stated, not hidden).
 set -uo pipefail
 
 RO_TOKEN='TOKEN current_user=aoe_readonly transaction_read_only=on'
@@ -42,7 +46,7 @@ HOST='root@204.168.185.24'
 KEY="$HOME/.ssh/algovault_deploy"
 PG_CTR='crypto-quant-signal-mcp-postgres-1'
 SERVED_FLOOR=30
-STRICT=(wrong_id route_outside route_missed capture_off_rule)
+STRICT=(wrong_id route_outside route_missed row_off_capture capture_off_rule)
 
 # routes_of <route,...|none> → one route per line ('' for none), or returns 1 on anything malformed or on two routes of
 # one cell. Strict whitelist: each part is spliced into SQL and into a counter name.
@@ -83,7 +87,7 @@ WITH live AS (
          position('.aoe.' IN coalesce(rule_config_id, '')) > 0 AS routed, substr(rule_config_id, 65) AS suffix
   FROM signals WHERE created_at >= $since
 ), c AS (
-  SELECT s.*, CASE WHEN s.v = 3 THEN ssi.verdict_f ELSE ssi.verdict_m END AS rule_side
+  SELECT s.*, ssi.signal AS captured, ssi.verdict_rule_version AS captured_v, CASE WHEN s.v = 3 THEN ssi.verdict_f ELSE ssi.verdict_m END AS rule_side
   FROM s LEFT JOIN signal_scorer_inputs ssi ON ssi.signal_hash = s.signal_hash AND ssi.exchange = s.exchange
 ), j AS (
   SELECT c.*, c.exchange = live.venue AND c.timeframe = live.tf AND c.signal <> live.base_signal AND c.rule_side = live.base_signal AS in_cell
@@ -93,6 +97,7 @@ SELECT 'COUNT rows=' || (SELECT count(*) FROM s)
 UNION ALL SELECT 'COUNT wrong_id=' || (SELECT count(*) FROM s WHERE rule_config_id IS DISTINCT FROM '$expect' AND NOT EXISTS (SELECT 1 FROM live WHERE s.rule_config_id = '$expect' || live.suffix))
 UNION ALL SELECT 'COUNT route_outside=' || (SELECT count(*) FROM j WHERE routed AND in_cell IS NOT TRUE)
 UNION ALL SELECT 'COUNT route_missed=' || (SELECT count(*) FROM j WHERE NOT routed AND EXISTS (SELECT 1 FROM live WHERE j.exchange = live.venue AND j.timeframe = live.tf AND live.base_signal IN (j.signal, j.rule_side)))
+UNION ALL SELECT 'COUNT row_off_capture=' || (SELECT count(*) FROM j WHERE captured IS NULL OR v IS DISTINCT FROM captured_v OR (NOT routed AND signal <> captured))
 UNION ALL SELECT 'COUNT capture_off_rule=' || (SELECT count(*) FROM signal_scorer_inputs WHERE decided_at >= $since AND (rule_config_id IS DISTINCT FROM '$expect' OR signal IS DISTINCT FROM CASE WHEN verdict_rule_version = 3 THEN verdict_f ELSE verdict_m END))$per_route;
 ROLLBACK;
 SQL
@@ -153,15 +158,15 @@ self_test() {
     out="$(decide "$p" "$5" 2>/dev/null)"; code=$?
     [ "$out" = "SWITCH_PROOF=$2" ] && [ "$code" -eq "$3" ] || fails+=("$1: got '$out' exit $code, want SWITCH_PROOF=$2 exit $3")
   }
-  local clean=(rows=900 wrong_id=0 route_outside=0 route_missed=0 capture_off_rule=0) s2=route_served_BINANCE_2h_short s1=route_served_BINANCE_1h_long
+  local clean=(rows=900 wrong_id=0 route_outside=0 route_missed=0 row_off_capture=0 capture_off_rule=0) s2=route_served_BINANCE_2h_short s1=route_served_BINANCE_1h_long
 
-  # ── decide, both ways: PASS needs the four strict zeros AND every route's floor; any strict non-zero is FAIL ──
+  # ── decide, both ways: PASS needs the five strict zeros AND every route's floor; any strict non-zero is FAIL ──
   fixture "$tmp/pass" "$RO_TOKEN" "${clean[@]}" $s2=30 $s1=30;   expect_verdict 'both routes at the floor' PASS 0 "$tmp/pass" "$two"
   fixture "$tmp/one" "$RO_TOKEN" "${clean[@]}" $s2=500 $s1=29;   expect_verdict 'one route below its own floor' INDETERMINATE 3 "$tmp/one" "$two"
-  fixture "$tmp/zero" "$RO_TOKEN" rows=0 wrong_id=0 route_outside=0 route_missed=0 capture_off_rule=0 $s2=0 $s1=0
+  fixture "$tmp/zero" "$RO_TOKEN" rows=0 wrong_id=0 route_outside=0 route_missed=0 row_off_capture=0 capture_off_rule=0 $s2=0 $s1=0
   expect_verdict 'empty corpus is never PASS' INDETERMINATE 3 "$tmp/zero" "$two"
   fixture "$tmp/none" "$RO_TOKEN" "${clean[@]}";                 expect_verdict 'no route is never PASS' INDETERMINATE 3 "$tmp/none" ''
-  for k in wrong_id route_outside route_missed capture_off_rule; do
+  for k in wrong_id route_outside route_missed row_off_capture capture_off_rule; do
     local row=() kv
     for kv in "${clean[@]}"; do [ "${kv%%=*}" = "$k" ] && row+=("$k=1") || row+=("$kv"); done
     fixture "$tmp/red-$k" "$RO_TOKEN" "${row[@]}" $s2=500 $s1=500;  expect_verdict "$k=1 with ample evidence" FAIL 1 "$tmp/red-$k" "$two"
@@ -173,7 +178,7 @@ self_test() {
   expect_verdict 'a non-read-only token' INDETERMINATE 3 "$tmp/tok" "$two"
   fixture "$tmp/notok" 'no token here' "${clean[@]}" $s2=500 $s1=500;  expect_verdict 'a missing token' INDETERMINATE 3 "$tmp/notok" "$two"
   fixture "$tmp/miss" "$RO_TOKEN" "${clean[@]}" $s2=500;               expect_verdict "a missing route's counter" INDETERMINATE 3 "$tmp/miss" "$two"
-  fixture "$tmp/strict" "$RO_TOKEN" rows=9 wrong_id=0 route_missed=0 capture_off_rule=0 $s2=500 $s1=500
+  fixture "$tmp/strict" "$RO_TOKEN" rows=9 wrong_id=0 route_missed=0 row_off_capture=0 capture_off_rule=0 $s2=500 $s1=500
   expect_verdict 'a missing strict counter' INDETERMINATE 3 "$tmp/strict" "$two"
   fixture "$tmp/dup" "$RO_TOKEN" "${clean[@]}" $s2=500 $s2=1 $s1=500;  expect_verdict 'a duplicated counter' INDETERMINATE 3 "$tmp/dup" "$two"
   fixture "$tmp/nan" "$RO_TOKEN" "${clean[@]}" $s2=lots $s1=500;       expect_verdict 'a non-integer counter' INDETERMINATE 3 "$tmp/nan" "$two"
@@ -200,6 +205,19 @@ self_test() {
   expect_refused 'a routed id as --expect' --since 1700000000 --expect "$id.aoe.$a" --routes "$a"
   expect_refused 'a malformed --since' --since 2026-12-15 --expect "$id" --routes "$a"
   expect_refused 'an unknown argument' --since 1700000000 --expect "$id" --routes "$a" --force yes
+
+  # ── a whole run, to each verdict: the shadow now answers as the host would. Without this, nothing above notices a run
+  #    that prints PASS whatever it read ──
+  ssh() { cat >/dev/null; cat "$tmp/answer"; }
+  expect_run() { # expect_run <label> <want-token> <want-code> <what the host answers>
+    local got; cp "$4" "$tmp/answer"
+    got="$(run_proof --since 1700000000 --expect "$id" --routes "$a,$b" 2>/dev/null)"; code=$?
+    [ "$got" = "SWITCH_PROOF=$2" ] && [ "$code" -eq "$3" ] || fails+=("a run, $1: got '$got' exit $code, want SWITCH_PROOF=$2 exit $3")
+  }
+  head -n 4 "$tmp/pass" > "$tmp/cut"
+  expect_run 'good counts' PASS 0 "$tmp/pass"
+  expect_run 'one strict counter at 1' FAIL 1 "$tmp/red-row_off_capture"
+  expect_run 'output cut short' INDETERMINATE 3 "$tmp/cut"
   unset -f ssh
 
   # ── the bypassed artifact: the SQL the seam above never runs. Every line of it, word for word: a counter whose rule
@@ -219,7 +237,7 @@ WITH live AS (
          position('.aoe.' IN coalesce(rule_config_id, '')) > 0 AS routed, substr(rule_config_id, 65) AS suffix
   FROM signals WHERE created_at >= 1700000000
 ), c AS (
-  SELECT s.*, CASE WHEN s.v = 3 THEN ssi.verdict_f ELSE ssi.verdict_m END AS rule_side
+  SELECT s.*, ssi.signal AS captured, ssi.verdict_rule_version AS captured_v, CASE WHEN s.v = 3 THEN ssi.verdict_f ELSE ssi.verdict_m END AS rule_side
   FROM s LEFT JOIN signal_scorer_inputs ssi ON ssi.signal_hash = s.signal_hash AND ssi.exchange = s.exchange
 ), j AS (
   SELECT c.*, c.exchange = live.venue AND c.timeframe = live.tf AND c.signal <> live.base_signal AND c.rule_side = live.base_signal AS in_cell
@@ -229,6 +247,7 @@ SELECT 'COUNT rows=' || (SELECT count(*) FROM s)
 UNION ALL SELECT 'COUNT wrong_id=' || (SELECT count(*) FROM s WHERE rule_config_id IS DISTINCT FROM '$id' AND NOT EXISTS (SELECT 1 FROM live WHERE s.rule_config_id = '$id' || live.suffix))
 UNION ALL SELECT 'COUNT route_outside=' || (SELECT count(*) FROM j WHERE routed AND in_cell IS NOT TRUE)
 UNION ALL SELECT 'COUNT route_missed=' || (SELECT count(*) FROM j WHERE NOT routed AND EXISTS (SELECT 1 FROM live WHERE j.exchange = live.venue AND j.timeframe = live.tf AND live.base_signal IN (j.signal, j.rule_side)))
+UNION ALL SELECT 'COUNT row_off_capture=' || (SELECT count(*) FROM j WHERE captured IS NULL OR v IS DISTINCT FROM captured_v OR (NOT routed AND signal <> captured))
 UNION ALL SELECT 'COUNT capture_off_rule=' || (SELECT count(*) FROM signal_scorer_inputs WHERE decided_at >= 1700000000 AND (rule_config_id IS DISTINCT FROM '$id' OR signal IS DISTINCT FROM CASE WHEN verdict_rule_version = 3 THEN verdict_f ELSE verdict_m END))
 UNION ALL SELECT 'COUNT route_served_BINANCE_2h_short=' || (SELECT count(DISTINCT (signal_hash, exchange)) FROM j WHERE in_cell AND suffix = '.aoe.$a')
 UNION ALL SELECT 'COUNT route_served_BINANCE_1h_long=' || (SELECT count(DISTINCT (signal_hash, exchange)) FROM j WHERE in_cell AND suffix = '.aoe.$b');
@@ -244,7 +263,7 @@ WANT
     printf '  ✗ %s\n' "${fails[@]}" >&2
     echo 'SELF-TEST: FAIL'; echo 'SWITCH_PROOF_SELF_TEST=FAIL'; return 1
   fi
-  echo "SELF-TEST: PASS (decide both ways incl. FAIL-outranks-thin and no-route; each route's own floor; parse refuses token/missing/duplicate/non-integer/empty; the --routes whitelist; bad arguments refused before the host; every counter's rule pinned; no outcome, price or label column)"
+  echo "SELF-TEST: PASS (decide both ways incl. FAIL-outranks-thin and no-route; each route's own floor; parse refuses token/missing/duplicate/non-integer/empty; the --routes whitelist; bad arguments refused before the host; a whole run to each verdict; every counter's rule pinned; no outcome, price or label column)"
   echo 'SWITCH_PROOF_SELF_TEST=PASS'; return 0
 }
 
