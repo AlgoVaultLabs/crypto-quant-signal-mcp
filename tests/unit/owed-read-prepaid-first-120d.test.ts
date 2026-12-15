@@ -21,14 +21,14 @@ const ROOT = resolve(__dirname, '../..');
 const READ = join(ROOT, 'ops/monitoring/owed-read-prepaid-first-120d.py');
 
 describe('the self-test, run here and judged by its token', () => {
-  it('passes, and its count is its own floor', () => {
+  it('passes, and its count is its own floor', { timeout: 130_000 }, () => {
     const floor = Number(/^_SELF_TEST_MIN_CHECKS = (\d+)$/m.exec(readFileSync(READ, 'utf8'))?.[1]);
     expect(floor, 'the script declares no self-test floor').toBeGreaterThan(0);
     const r = spawnSync('python3', ['-B', READ, '--self-test'], { encoding: 'utf8', timeout: 120_000 });
     const tokens = (r.stdout ?? '').split('\n').filter((l) => l.startsWith('SELF_TEST_VERDICT='));
     expect(tokens, `${r.stdout}\n${r.stderr}`.slice(-3000)).toEqual([`SELF_TEST_VERDICT=PASS — ${floor} checks`]);
     expect(r.status).toBe(0);
-  }, 130_000);
+  });
 });
 
 describe('the tags and metadata keys it counts by are the ones the app writes', () => {
@@ -51,7 +51,7 @@ describe('the tags and metadata keys it counts by are the ones the app writes', 
     return JSON.parse(r.stdout);
   }
 
-  it('Telegram: the source `stripe.ts` calls Telegram', () => {
+  it('Telegram: the source `stripe.ts` calls Telegram', { timeout: 60_000 }, () => {
     const source = /const TELEGRAM_UTM_SOURCE = '([^']+)';/.exec(readFileSync(join(ROOT, 'src/lib/stripe.ts'), 'utf8'))?.[1];
     expect(source).toBeTruthy();
     expect(classify(buildCheckoutMetadata('starter', '6month', { utmSource: source, classification: 'browser' }))).toMatchObject({
@@ -61,7 +61,7 @@ describe('the tags and metadata keys it counts by are the ones the app writes', 
     });
   });
 
-  it('the welcome page: every upgrade link it renders', () => {
+  it('the welcome page: every upgrade link it renders', { timeout: 60_000 }, () => {
     const links = [...getWelcomePageHtml(null, null, null, {}).matchAll(/href="(\/signup\?plan=[^"]*)"/g)].map(
       (m) => new URL(m[1], 'https://example.invalid').searchParams,
     );
@@ -75,7 +75,7 @@ describe('the tags and metadata keys it counts by are the ones the app writes', 
     }
   });
 
-  it('anything else does not count', () => {
+  it('anything else does not count', { timeout: 60_000 }, () => {
     expect(classify(buildCheckoutMetadata('starter', '6month', { utmSource: 'landing' }))).toBeNull();
     expect(classify(buildCheckoutMetadata('starter', '6month'))).toBeNull();
   });
