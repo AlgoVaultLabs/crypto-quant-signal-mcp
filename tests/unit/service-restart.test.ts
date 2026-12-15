@@ -40,7 +40,7 @@ const FAKE_DOCKER = `#!/usr/bin/env bash
 W="$(dirname "$0")"; verb="$1"; target="\${@: -1}"
 case "$verb" in
   ps) for f in "$W"/c/*; do n="\${f##*/}"; svc="\${n%-1}"
-        echo "id-$n|$n|$(<"$f")|proj|$svc||2026-12-01 00:00:00 +0000 UTC|status"; done ;;
+        echo "id-$n|$n|$(<"$f")|proj|$svc||2026-12-01 00:00:00 +0000 UTC|False|status"; done ;;
   inspect) n="\${target#id-}"; s="$(<"$W/c/$n")"
         echo "$s|0001-01-01T00:00:00Z|0001-01-01T00:00:00Z|2026-12-14T20:01:05.1Z|0|0|none|/opt/x" ;;
   start) echo "start $target" >> "$W/calls"; echo running > "$W/c/\${target#id-}" ;;
