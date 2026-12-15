@@ -486,6 +486,21 @@
       },
       "criteria": "Did the first run after the c55600f2 re-pin reach a G15 decision? Run record = earliest post-deploy 2026-12-11 record with a devto leg. PASS = devto PUBLISHED or G15_FAIL and that day's drift record before it PASS at c55600f2/24. FAIL = G15_INDETERMINATE, REFUSED or HELD. Else INDETERMINATE. Read-only.",
       "_expires_at_rule": "Spec OPS-DEVTO-DURABLE-W1 CH1 R5: not_before = 03:00Z on the first run day after the CH1 deploy (host reset to algovault-editorial 3371272 at 2026-12-09T11:07:21Z = deploy_at; run days Mon,Wed,Fri; Wed 12-09's 02:00Z run preceded the deploy, so Fri 2026-12-11); expires_at = not_before + 72 h."
+    },
+    {
+      "id": "prepaid-first-120d",
+      "wave": "PRICING-PREPAID-FIRST-READ-W1",
+      "not_before": "2027-04-13T15:31:23Z",
+      "expires_at": "2027-04-27T15:31:23Z",
+      "script": "owed-read-prepaid-first-120d.py",
+      "timeout_s": 900,
+      "anchors": {
+        "window_start": "2026-12-14T15:31:23Z",
+        "window_end": "2027-04-13T15:31:23Z",
+        "t5_live_at": "2026-12-15T06:24:15Z"
+      },
+      "criteria": "PASS = at least one paid checkout from Telegram (utm_source tg_bot) or the welcome page (utm_source welcome_page*), its subscription created in the window, not incomplete, not ended within 24 h. FAIL = none, with every Stripe page read. Else INDETERMINATE, retried hourly. On FAIL nothing reverts by itself: Mr.1 gets the measured cause and the one-setting revert (LEAD_BILLING_INTERVAL = 'month').",
+      "_expires_at_rule": "Spec PRICING-PREPAID-FIRST-READ-W1 2.1: window_start = Telegram's plan buttons and the welcome page both leading with the 6-month plan, live; window_end = not_before = window_start + 120 d, and it stays window_end however late the read runs, so a late run counts the same window; expires_at = not_before + 14 d, time only to retry an INDETERMINATE. t5_live_at is information, never in the verdict (ruling Q4): when /signup began carrying the visitor's UTM to checkout."
     }
   ]
 }

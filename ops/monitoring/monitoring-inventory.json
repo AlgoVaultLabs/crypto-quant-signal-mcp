@@ -2207,7 +2207,7 @@
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
       "install_state": "installed",
-      "sha256": "c082ffc0cae0de3d7ae61dbc8f85852179dc688492e8c02ca971981af0a12de0",
+      "sha256": "159196b5bdee06acc4027701cebf4d250f7b4b7f944346759b79878b6f519baf",
       "alert_ids": [],
       "owner_wave": "OPS-OWED-READ-RUNNER-W1",
       "notes": "The owed-read registry (schema_version 1): one row per pre-registered time-gated read — id (marker filename + OWED_READ_FAIL key), wave, not_before, expires_at, script (owed-read-<slug>.py beside the runner, never a path), timeout_s, anchors, criteria. Inert data, DECLARED as `owed-reads.json|reads|0|signal-1` in declaration-sync.sh (floor 0: an empty registry is legitimate and the runner reports reads=0 positively). Rollback = delete the row; its marker stays as evidence.",
@@ -3870,12 +3870,15 @@
       "criticality": "load-bearing",
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
-      "install_state": "pending",
-      "pending_since": "2026-12-15",
+      "install_state": "installed",
       "sha256": "8ee16ed2eae1e9bd55fcbc0cf5e93ed2cdd9fb37805607640528e9df61f2a2a1",
       "alert_ids": [],
       "owner_wave": "PRICING-PREPAID-FIRST-READ-W1",
-      "notes": "Registry id prepaid-first-120d (arc ARC-PREPAID-FIRST, T4). One dated read: did any Stripe subscription created in the pre-registered 120-day window start from Telegram or from the welcome page? PASS at least one, FAIL none with every page read, INDETERMINATE otherwise. The window and the rule are constants in the file: a registry row whose window_start or window_end differs is refused, and its t5_live_at is information only. It reads the server's restricted Stripe key from the mcp-server container in-process, as stripe-webhook-events-canary.sh does, and sends GETs only (declared in ops/stripe-rak-permissions.json). Its --self-test needs that canary beside it. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence."
+      "notes": "Registry id prepaid-first-120d (arc ARC-PREPAID-FIRST, T4). One dated read: did any Stripe subscription created in the pre-registered 120-day window start from Telegram or from the welcome page? PASS at least one, FAIL none with every page read, INDETERMINATE otherwise. The window and the rule are constants in the file: a registry row whose window_start or window_end differs is refused, and its t5_live_at is information only. It reads the server's restricted Stripe key from the mcp-server container in-process, as stripe-webhook-events-canary.sh does, and sends GETs only (declared in ops/stripe-rak-permissions.json). Its --self-test needs that canary beside it. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence.",
+      "first_install": {
+        "at": "20261215T062604Z",
+        "by": "ops/scripts/install-monitoring-artifact.sh"
+      }
     },
     {
       "id": "owed-read-regime-forward-30d",
