@@ -1761,6 +1761,30 @@
       "catchup_cmd": null,
       "source": "repo",
       "verified_at": "2026-12-13"
+    },
+    {
+      "id": "service-restart",
+      "host": "signal-1",
+      "events": [
+        "reboot"
+      ],
+      "script": "/opt/algovault-monitoring/service-restart.sh",
+      "container": "n/a — a host process; it reads every declared container and may `docker start` one",
+      "process_pattern": "n/a — safe-to-kill rows are never probed",
+      "cron_match": [
+        "/opt/algovault-monitoring/service-restart.sh"
+      ],
+      "class": "safe-to-kill",
+      "reason": "A run with nothing down only reads. A run that is starting a container can be killed at any step: the start is counted in its state file before docker is called, a kill between the two renames leaves one half-made container, which the next run renames and starts (with two or more half-made ones it starts nothing and pages that none can be picked safely), and after a reboot the restart policies bring the containers back while this job stays out for the first 180 s. The state file is replaced atomically. Not in the `deploy` scope: it never execs into a container, and it stays out while a deploy runs.",
+      "max_runtime_s": 109,
+      "runtime_instrument": "MEASURED on aoe-1 2026-12-15 (Docker 29.4.0): wall clock (date +%s) around one run of the committed script, sha256 485c23ef, on project svc-restart-drill with two containers down. Three runs: 86, 87 and 86 s. Recorded value = 87 x 1.25, rounded up. A run with nothing down takes about a second.",
+      "cron_lines": 0,
+      "cron": "1-59/2 * * * *",
+      "catchup_cmd": null,
+      "source": "host-only",
+      "verified_at": "2026-12-15",
+      "owner_wave": "OPS-SERVICE-RESTART-W1",
+      "notes": "CEILING with all six declared containers down, from the script's own limits: 45 s second look + 6 x 60 s health wait = 405 s of waiting, plus its docker calls, each cut off at 60 s. Not measured. flock -n skips the cron ticks that fall inside a long run."
     }
   ],
   "exclusions": [
