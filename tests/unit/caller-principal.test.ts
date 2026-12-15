@@ -12,6 +12,7 @@
  * Token map (the CH1 gate file):
  *   PRINCIPAL_UNIT  — describe blocks "PRINCIPAL_UNIT …"
  *   SPOOF_REFUSED   — describe block  "SPOOF_REFUSED …"
+ *   DEFAULT_PLATFORM — "DEFAULT_PLATFORM …" (the CH3 gate file: unset → platform)
  * The meter-side tokens live in meter-principal.test.ts.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
@@ -124,14 +125,14 @@ describe('PRINCIPAL_UNIT — egress matching is per /24 (the edge masks to /24)'
 describe('PRINCIPAL_UNIT — the ONE derivation: key ▸ OAuth ▸ platform subject ▸ ip', () => {
   it('a ChatGPT caller on a whole /24 with a subject is a platform principal (shape R1.2)', async () => {
     const p = (await derive({})) as CallerPrincipal;
-    expect(p).toMatchObject({ kind: 'platform', provider: 'chatgpt', basis: 'ip', subjectPresent: true, egressMatch: 'whole', country: 'US' });
+    expect(p).toMatchObject({ kind: 'platform', provider: 'chatgpt', basis: 'subject', subjectPresent: true, egressMatch: 'whole', country: 'US' });
     expect(p.hash).toMatch(/^oai-subject-v1:[0-9a-f]{16}$/);
     expect(p.sessionHash).toMatch(/^oai-session-v1:[0-9a-f]{16}$/);
     expect(Object.keys(p).sort()).toEqual(['basis', 'country', 'egressMatch', 'hash', 'kind', 'provider', 'sessionHash', 'subjectPresent']);
   });
 
-  it('basis follows the mode: observe meters on ip, platform meters on the subject', async () => {
-    expect((await derive({}))?.basis).toBe('ip');
+  it('DEFAULT_PLATFORM: basis follows the mode — unset and platform meter on the subject, observe on ip', async () => {
+    expect((await derive({}))?.basis).toBe('subject');
     expect((await derive({ mode: 'observe' }))?.basis).toBe('ip');
     expect((await derive({ mode: 'platform' }))?.basis).toBe('subject');
   });
@@ -236,7 +237,7 @@ describe('EXACT — partial ∧ edgeExact → exact, and platform is granted on 
   it('a ChatGPT caller on a partly-covered /24 whose address checked out is a platform principal', async () => {
     for (const ip of [PARTIAL_IP, '74.7.36.0', '100.31.168.0']) {
       const p = (await derive({ ip, edgeExact: true })) as CallerPrincipal;
-      expect(p).toMatchObject({ kind: 'platform', provider: 'chatgpt', basis: 'ip', subjectPresent: true, egressMatch: 'exact', country: 'US' });
+      expect(p).toMatchObject({ kind: 'platform', provider: 'chatgpt', basis: 'subject', subjectPresent: true, egressMatch: 'exact', country: 'US' });
       expect(p.hash).toBe(hashPlatformId('oai-subject-v1', SUBJECT));
     }
   });
@@ -282,14 +283,14 @@ describe('FAIL_CLOSED — without the ingress verdict a partial /24 stays partia
   });
 });
 
-describe('PRINCIPAL_UNIT — the mode resolver', () => {
+describe('PRINCIPAL_UNIT / DEFAULT_PLATFORM — the mode resolver', () => {
   it.each([
-    [undefined, 'observe'], ['', 'observe'], ['  ', 'observe'],
+    [undefined, 'platform'], ['', 'platform'], ['  ', 'platform'],
     ['observe', 'observe'], [' Observe ', 'observe'],
     ['platform', 'platform'], ['PLATFORM', 'platform'],
     ['ip', 'ip'], ['IP', 'ip'],
     ['platfrom', 'ip'], ['1', 'ip'], ['off', 'ip'],
-  ])('METER_PRINCIPAL=%j → %s (unset is the CH1 default observe; unknown is ip)', (raw, want) => {
+  ])('METER_PRINCIPAL=%j → %s (unset is the default, platform; unknown is ip)', (raw, want) => {
     expect(resolveMeterPrincipalMode(raw === undefined ? {} : { METER_PRINCIPAL: raw })).toBe(want);
   });
 });
@@ -302,7 +303,7 @@ describe('PRINCIPAL_UNIT — the meter bucket id has ONE fallback', () => {
   });
 
   it('a principal keys the bucket only when its basis is the subject', async () => {
-    const observe = await derive({});
+    const observe = await derive({ mode: 'observe' });
     const platform = await derive({ mode: 'platform' });
     expect(meterBucketId(observe, 'v2:a1a1b2b2a1a1b2b2')).toBe('v2:a1a1b2b2a1a1b2b2');
     expect(meterBucketId(platform, 'v2:a1a1b2b2a1a1b2b2')).toBe(platform!.hash);
@@ -330,7 +331,7 @@ describe('R1.4 — sibling hash domains: one key, the domain in the preimage AND
 
 describe('R1.5 — the boot line', () => {
   it.each([
-    [{}, 'observe'], [{ METER_PRINCIPAL: 'ip' }, 'ip'], [{ METER_PRINCIPAL: 'platform' }, 'platform'], [{ METER_PRINCIPAL: 'bogus' }, 'ip'],
+    [{}, 'platform'], [{ METER_PRINCIPAL: 'ip' }, 'ip'], [{ METER_PRINCIPAL: 'observe' }, 'observe'], [{ METER_PRINCIPAL: 'platform' }, 'platform'], [{ METER_PRINCIPAL: 'bogus' }, 'ip'],
   ])('%j → mode=%s with the pinned snapshot', async (env, mode) => {
     await expect(meterPrincipalBootLine(env)).resolves.toBe(
       `[meter-principal] mode=${mode} providers=chatgpt prefixes=400 snapshot=2026-12-10T23:20:01.620165`,

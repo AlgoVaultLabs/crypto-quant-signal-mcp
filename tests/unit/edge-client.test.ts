@@ -138,7 +138,7 @@ describe('STRIP — the header is gone from every view of the request, in every 
     ['METER_PRINCIPAL=ip', { METER_PRINCIPAL: 'ip' }, false],
     ['METER_PRINCIPAL=observe', { METER_PRINCIPAL: 'observe' }, true],
     ['METER_PRINCIPAL=platform', { METER_PRINCIPAL: 'platform' }, true],
-    ['METER_PRINCIPAL unset (the observe default)', {}, true],
+    ['METER_PRINCIPAL unset (the platform default)', {}, true],
     ['METER_PRINCIPAL unknown (fail-safe ip)', { METER_PRINCIPAL: 'bogus' }, false],
   ] as const) {
     it(`${label}: stripped from headers, headersDistinct, rawHeaders and req.get(); X-Real-IP restored; derived only when not ip`, async () => {

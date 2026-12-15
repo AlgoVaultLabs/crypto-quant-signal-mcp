@@ -6,6 +6,7 @@
  *   IP_MODE_PARITY      — "IP_MODE_PARITY …"
  *   OBSERVE_PARITY      — "OBSERVE_PARITY …"
  *   NO_RAW_STORED       — "NO_RAW_STORED …"
+ *   DEFAULT_PLATFORM    — "DEFAULT_PLATFORM …" (the CH3 gate file: unset → platform)
  * Every assertion is on what the meter charged, what the row stored or what the funnel recorded,
  * driven through the real `checkQuota` / `trackCall` / `logRequest` inside a request context —
  * never on a helper alone, which cannot prove anything calls it.
@@ -155,9 +156,9 @@ const CALLERS: Array<[string, Omit<Caller, 'license'>]> = [
 ];
 const LICENSES: Array<[string, LicenseInfo]> = [['anonymous', anonymous], ['email key', emailKeyed], ['claimed key', claimed], ['paid key', paid]];
 
-function parityCase(mode: string | undefined, callerName: string, caller: Omit<Caller, 'license'>, licName: string, license: LicenseInfo) {
+function parityCase(mode: 'ip' | 'observe', callerName: string, caller: Omit<Caller, 'license'>, licName: string, license: LicenseInfo) {
   it(`${callerName} × ${licName}: charged on today's key`, async () => {
-    if (mode !== undefined) vi.stubEnv('METER_PRINCIPAL', mode);
+    vi.stubEnv('METER_PRINCIPAL', mode);
     const ctx = await contextFor({ ...caller, license });
     if (mode === 'ip') expect(ctx.principal).toBeUndefined();
     else expect(ctx.principal).toBeDefined();
@@ -171,15 +172,34 @@ describe('IP_MODE_PARITY — METER_PRINCIPAL=ip derives nothing and reproduces t
   for (const [cn, c] of CALLERS) for (const [ln, l] of LICENSES) parityCase('ip', cn, c, ln, l);
 });
 
+// R3.1 — unset is platform: ONE cell of the caller × credential table leaves today's key, the anonymous
+// ChatGPT user on a trusted address; every other caller is charged where IP_MODE_PARITY charges it.
+describe('DEFAULT_PLATFORM — METER_PRINCIPAL unset meters a keyless ChatGPT user on their own subject', () => {
+  let own = 0;
+  for (const [cn, c] of CALLERS) for (const [ln, l] of LICENSES) {
+    const onSubject = c.ip === WHOLE_IP && c.ua === OPENAI_UA && c.subject !== null && l === anonymous;
+    if (onSubject) own++;
+    it(`${cn} × ${ln}: charged on ${onSubject ? 'its own subject' : "today's key"}`, async () => {
+      vi.stubEnv('METER_PRINCIPAL', undefined);
+      const ctx = await contextFor({ ...c, license: l });
+      inContext(ctx, () => { trackCall(l); trackCall(l); trackCall(l); });
+      expect(usedOn(baseKey(l, ctx.ipHash), l)).toBe(onSubject ? 0 : 3);
+      if (c.subject) expect(usedOn(`free:${hashPlatformId('oai-subject-v1', c.subject)}`, l)).toBe(onSubject ? 3 : 0);
+    });
+  }
+
+  it('exactly one cell of the table moves to the subject', () => {
+    expect([own, CALLERS.length * LICENSES.length]).toEqual([1, 20]);
+  });
+});
+
 describe('OBSERVE_PARITY — observe records the principal and still meters on today\'s tracker keys', () => {
   describe('METER_PRINCIPAL=observe', () => {
     for (const [cn, c] of CALLERS) for (const [ln, l] of LICENSES) parityCase('observe', cn, c, ln, l);
   });
-  describe('METER_PRINCIPAL unset (the CH1 default)', () => {
-    for (const [cn, c] of CALLERS) for (const [ln, l] of LICENSES) parityCase(undefined, cn, c, ln, l);
-  });
 
   it('the step-up bucket is today\'s under observe; the event names the principal kind', async () => {
+    vi.stubEnv('METER_PRINCIPAL', 'observe');
     vi.stubEnv('STEPUP_MODE', 'shadow');
     const ctx = await contextFor({ ip: WHOLE_IP, ua: OPENAI_UA, subject: SUBJECT, license: anonymous });
     inContext(ctx, () => { for (let i = 0; i < N + 2; i++) { checkQuota(anonymous); trackCall(anonymous); } });

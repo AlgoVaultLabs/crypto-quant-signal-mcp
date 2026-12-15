@@ -18,10 +18,10 @@
  * else is kind `ip` — today's bucket (Build Rule 5: fail-safe one way), and so is any failure here.
  *
  * METER_PRINCIPAL:
- *   ip       — derive nothing: today, byte for byte.
- *   observe  — the CH1 default: record the principal (request_log, the step-up meta) and STILL meter
- *              on the ip bucket, so the id share is measured before anything depends on it.
- *   platform — meter a keyless platform principal on its own subject.
+ *   ip       — the rollback lever: derive nothing, the ip meter byte for byte.
+ *   observe  — record the principal (request_log, the step-up meta) and STILL meter on the ip bucket:
+ *              the CH1 window, which measured the id share before anything depended on it.
+ *   platform — the default since CH3: meter a keyless platform principal on its own subject.
  *   anything else → ip.
  *
  * NOTHING RAW LEAVES THIS MODULE. The subject and the session become keyed pseudonyms in their own
@@ -41,8 +41,8 @@ import type { EgressMatch } from './platform-egress.js';
 
 export type MeterPrincipalMode = 'ip' | 'observe' | 'platform';
 
-/** CH1 ships `observe` — record first; CH3 flips this only after measuring the id share. */
-const DEFAULT_MODE: MeterPrincipalMode = 'observe';
+/** CH1 shipped `observe` (record first); CH3 lands this flip only after the id-share gate passes. */
+const DEFAULT_MODE: MeterPrincipalMode = 'platform';
 
 /** The ONE mode resolver. Unset or blank → the default; an unknown value → `ip` (fail-safe). */
 export function resolveMeterPrincipalMode(env: NodeJS.ProcessEnv = process.env): MeterPrincipalMode {
