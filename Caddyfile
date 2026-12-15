@@ -145,10 +145,15 @@ api.algovault.com {
     # exact per-client metering at the cost of reversing that privacy masking — deliberately NOT
     # done (operator decision). Buckets are therefore per-/24, not per-PoP and not per-host.
     # GROWTH-METER-EXACT-RANGE-W1 — that masking STANDS for metering and for storage. Mr.1
-    # 2026-12-12 (P3 A) allows ONE in-memory check on top of it. When X-Forwarded-For holds ONE
-    # element (the client sent none, so the whole header is the address Cloudflare wrote), the map
-    # below copies it into X-AV-Edge-Client, sent by the final handle only; any comma (a client
-    # chain, several header lines) gives "-". The app reads it once at ingress, keeps one yes/no
+    # 2026-12-12 (P3 A) allows ONE in-memory check on top of it. The map below turns X-Forwarded-For
+    # into X-AV-Edge-Client, sent by the final handle only: `a.b.c.d;h1;h2;h3`, its LAST address in
+    # full (the one Cloudflare appends), then the /24 of each earlier IPv4 hop, because a client may
+    # send hops of its own (GROWTH-METER-EXACT-CHAIN-W1). A hop that is no IPv4 address leaves its
+    # field empty; a 4th hop, a hop over 64 characters or a last element that is no IPv4 address
+    # gives "-". Cloudflare always writes the caller's address into the header: where it is not the
+    # last element, it is a hop in the caller's own /24, and the app refuses such a hop, so no order
+    # of the chain trusts a forged address (several header lines read as one chain: Caddy joins them
+    # with a comma). The app reads X-AV-Edge-Client once at ingress, keeps one yes/no
     # (inside a published prefix of the caller's partly-covered /24) and strips it: never stored,
     # logged or forwarded. `default "-"` gives the header a value on every request, so a
     # client-sent copy is always overwritten. The app trusts it ONLY on a request marked here:
@@ -161,7 +166,7 @@ api.algovault.com {
     # comment records that flipping it moves the funnel/attribution buckets on
     # /api/signup-email, which this wave is not scoped to touch.
     map {http.request.header.X-Forwarded-For} {av_edge_client} {
-        ~^\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})\s*$ "${1}"
+        ~^(?:(?:\s*([0-9]{1,3}(?:\.[0-9]{1,3}){2})\.[0-9]{1,3}\s*|[^,]{0,64}),)?(?:(?:\s*([0-9]{1,3}(?:\.[0-9]{1,3}){2})\.[0-9]{1,3}\s*|[^,]{0,64}),)?(?:(?:\s*([0-9]{1,3}(?:\.[0-9]{1,3}){2})\.[0-9]{1,3}\s*|[^,]{0,64}),)?\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})\s*$ "${4};${1};${2};${3}"
         default "-"
     }
     handle {

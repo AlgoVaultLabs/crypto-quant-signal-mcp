@@ -1,11 +1,14 @@
 /**
  * GROWTH-METER-EXACT-RANGE-W1 R4 — CADDY_PIN (Plan-Mode ruling Q5): the api block's two new
- * directives, verbatim and in place.
+ * directives, verbatim and in place. The map line is GROWTH-METER-EXACT-CHAIN-W1's.
  *
- *   1. `map` copies X-Forwarded-For into {av_edge_client} ONLY when it holds one element (Q4): the
- *      client sent none, so the whole header is the address Cloudflare wrote. Any comma — a client
- *      chain, several header lines (Caddy joins them with ",") — gives the default "-", so the header
- *      always carries a value and a client-sent copy is always overwritten.
+ *   1. `map` turns X-Forwarded-For into {av_edge_client} = `a.b.c.d;h1;h2;h3`: the LAST address in full,
+ *      then the /24 of each earlier IPv4 hop, at most 3. A hop that is no dotted quad (IPv6, `unknown`,
+ *      at most 64 characters) leaves its field empty. Anything else — a 4th hop, a longer one, a last
+ *      element that is no dotted quad, no header — gives the default "-", so the header always carries a
+ *      value and a client-sent copy is always overwritten. Several header lines read as one chain (Caddy
+ *      joins them with ","). Cloudflare always writes the caller's own address into the chain: where that
+ *      is not the last element, it is a hop in the caller's own /24, and the app refuses (PROOF, below).
  *   2. `header_up X-AV-Edge-Client {av_edge_client}` sits in the api block's FINAL handle only — the
  *      one that serves /mcp — after that handle's three existing header_up lines.
  *   3. Neither name appears anywhere else in the file.
@@ -24,21 +27,29 @@
  * shows only the added lines and the one ruled X-Real-IP line; vault
  * audits/GROWTH-METER-EXACT-RANGE-W1-evidence.md). Deliberately not a permanent whole-file sha: that
  * would turn every later, unrelated Caddyfile edit red.
- * The runtime behaviour is proven against the host's own Caddy 2.6.2 (R6, same evidence file).
+ * The runtime behaviour is proven against the host's own Caddy 2.6.2 (R6, same evidence file; the chain
+ * line: vault audits/GROWTH-METER-EXACT-CHAIN-W1-evidence.md, R4).
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import { BlockList } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleMatches } from '../../scripts/check-caddy-route-parity.mjs';
+import { chatgptExactMatch } from '../../src/lib/platform-egress.js';
+import snapshot from '../../src/lib/egress-data/chatgpt-connectors.json';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CADDYFILE = fs.readFileSync(path.join(ROOT, 'Caddyfile'), 'utf8');
 const LINES = CADDYFILE.split('\n');
 
+/** One earlier hop and its comma: the /24 of an IPv4 address (captured), or anything of at most 64 characters (not). */
+const HOP = String.raw`(?:(?:\s*([0-9]{1,3}(?:\.[0-9]{1,3}){2})\.[0-9]{1,3}\s*|[^,]{0,64}),)?`;
+/** The last element: one dotted quad, captured whole. */
+const LAST = String.raw`\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})\s*`;
 const MAP_BLOCK = [
   '    map {http.request.header.X-Forwarded-For} {av_edge_client} {',
-  '        ~^\\s*([0-9]{1,3}(?:\\.[0-9]{1,3}){3})\\s*$ "${1}"',
+  `        ~^${HOP}${HOP}${HOP}${LAST}$ ` + '"${4};${1};${2};${3}"',
   '        default "-"',
   '    }',
 ];
@@ -83,12 +94,22 @@ const occurrences = (lines: string[], seq: string[]): number[] =>
 const depthAt = (lines: string[], from: number, index: number): number =>
   lines.slice(from, index).reduce((d, l) => d + braces(l), 0);
 
-/** The map's input regex as committed (Go RE2; its `\s` = [\t\n\f\r ], close enough to JS for these inputs). */
-const mapRegex = (): RegExp => {
-  const m = /^\s*~(\S+) "\$\{1\}"$/.exec(MAP_BLOCK[1]);
-  if (!m) throw new Error('map line has no regex');
-  return new RegExp(m[1]);
-};
+/**
+ * The map as a function of X-Forwarded-For, read from the FILE's own lines (regex, output, default), so an
+ * edit to the Caddyfile moves the table and the proof below, not only the pin. Caddy's regexes are Go RE2;
+ * JS agrees on these inputs: the host's own Caddy 2.6.2 ran the same table (GROWTH-METER-EXACT-CHAIN-W1 R4).
+ */
+function mapOf(lines: string[]): (xff: string) => string {
+  const at = lines.indexOf(MAP_BLOCK[0]);
+  const mapping = /^\s*~(\S+) "([^"]*)"$/.exec(lines[at + 1] ?? '');
+  const fallback = /^\s*default "([^"]*)"$/.exec(lines[at + 2] ?? '');
+  if (at === -1 || !mapping || !fallback) throw new Error('the map block does not read as one regex line and a default');
+  const re = new RegExp(mapping[1]);
+  return (xff) => {
+    const groups = re.exec(xff);
+    return groups ? mapping[2].replace(/\$\{(\d+)\}/g, (_, n: string) => groups[Number(n)] ?? '') : fallback[1];
+  };
+}
 
 describe('CADDY_PIN — the api block carries the map and the header_up verbatim, in place', () => {
   const api = siteBlock(LINES, 'api.algovault.com {');
@@ -138,7 +159,8 @@ describe('CADDY_PIN — the api block carries the map and the header_up verbatim
     expect(at).toBeDefined();
     const reindented = LINES.map((l, i) => (i >= at && i < at + MAP_BLOCK.length ? `    ${l}` : l));
     expect(occurrences(reindented, MAP_BLOCK)).toHaveLength(0);
-    const edited = LINES.map((l) => (l === MAP_BLOCK[1] ? l.replace('^\\s*', '^(?:.*,)?\\s*') : l));
+    const edited = LINES.map((l) => (l === MAP_BLOCK[1] ? l.replace('~^', '~^(?:.*,)?') : l)); // any chain, its hops unseen
+    expect(edited).not.toEqual(LINES);
     expect(occurrences(edited, MAP_BLOCK)).toHaveLength(0);
     const dropped = LINES.filter((l) => l !== HEADER_UP);
     const [, close] = siteBlock(dropped, 'api.algovault.com {')!;
@@ -293,26 +315,98 @@ describe('CADDY_PIN — only the api final handle can route /mcp to the app (rev
   });
 });
 
-describe('CADDY_PIN — the map accepts ONE element only (Q4): any chain gives the default', () => {
-  const re = mapRegex();
-  const out = (xff: string): string => re.exec(xff)?.[1] ?? '-';
-
+describe('CADDY_PIN — the map sends the last address in full, then the /24 of each earlier IPv4 hop', () => {
   it.each([
-    ['203.0.113.9', '203.0.113.9'],
-    [' 203.0.113.9 ', '203.0.113.9'],
-    ['198.51.100.7, 203.0.113.9', '-'],   // a client-written chain, Cloudflare's element last
-    ['198.51.100.7,203.0.113.9', '-'],    // two header lines, as Caddy joins them
-    ['203.0.113.9,', '-'],
-    ['', '-'],                            // no X-Forwarded-For at all
+    // no hop: the client sent no X-Forwarded-For, so the whole header is the address Cloudflare wrote
+    ['203.0.113.9', '203.0.113.9;;;'],
+    [' 203.0.113.9 ', '203.0.113.9;;;'],
+    // 1, 2 and 3 hops, in order; two header lines read as one chain, joined with "," and no space
+    ['192.0.2.7, 203.0.113.9', '203.0.113.9;192.0.2;;'],
+    ['192.0.2.7,203.0.113.9', '203.0.113.9;192.0.2;;'],
+    ['203.0.113.9,192.0.2.7', '192.0.2.7;203.0.113;;'], // the caller's address is not last: it goes out as a hop
+    ['192.0.2.7, 198.51.100.7, 203.0.113.9', '203.0.113.9;192.0.2;198.51.100;'],
+    ['192.0.2.7, 198.51.100.7, 203.0.113.77, 203.0.113.9', '203.0.113.9;192.0.2;198.51.100;203.0.113'],
+    ['192.0.2.7, 198.51.100.7, 203.0.113.77, 192.0.2.66, 203.0.113.9', '-'], // a 4th hop
+    // a hop that is no dotted quad leaves its own field empty
+    ['2001:db8::1, 203.0.113.9', '203.0.113.9;;;'],
+    ['unknown, 203.0.113.9', '203.0.113.9;;;'],
+    ['unknown, 192.0.2.7, 2001:db8::1, 203.0.113.9', '203.0.113.9;;192.0.2;'],
+    [',203.0.113.9', '203.0.113.9;;;'],
+    [`${'x'.repeat(64)},203.0.113.9`, '203.0.113.9;;;'],
+    [`${'x'.repeat(65)},203.0.113.9`, '-'], // a 65-character hop
+    // a last element that is no dotted quad, or no header at all
     ['2001:db8::1', '-'],
-    ['garbage', '-'],
+    ['203.0.113.9, 2001:db8::1', '-'],
+    ['203.0.113.9,', '-'],
+    ['203.0.113.9:443', '-'],
     ['203.0.113', '-'],
     ['203.0.113.9.1', '-'],
+    ['garbage', '-'],
+    ['', '-'],
   ])('X-Forwarded-For %j → %j', (xff, want) => {
-    expect(out(xff)).toBe(want);
+    expect(mapOf(LINES)(xff)).toBe(want);
   });
 
   it('the regex only shapes a dotted quad; the app refuses what is not canonical (edge-client.test.ts FAIL_CLOSED)', () => {
-    expect(out('999.0.113.9')).toBe('999.0.113.9');
+    expect(mapOf(LINES)('999.0.113.9')).toBe('999.0.113.9;;;');
+  });
+});
+
+/**
+ * The lead's proof (vault audits/GROWTH-METER-EXACT-CHAIN-W1-lead-proof.py), run on the two committed halves
+ * themselves: the Caddyfile's map, then the app's chatgptExactMatch. Cloudflare always writes the caller's
+ * own address into the header; its docs say last, and do not cover several header lines, so the proof takes
+ * the position as unknown.
+ */
+describe("PROOF — wherever the caller's own address stands in the chain, no unpublished caller is trusted", () => {
+  const MASKED = '20.170.184.0';        // a /24 the snapshot covers only partly
+  const PUBLISHED = '20.170.184.17';    // in it, inside a published prefix
+  const NEIGHBOUR = '20.170.184.200';   // in it, inside none
+  const HOPS = ['20.170.184.80', '10.0.0.7', '198.51.100.7', 'fd00::1', 'unknown', '', 'x y', '20.170.184.80:443'];
+  // Node's own CIDR check on the pinned list: an oracle that shares no code with the app's tables.
+  const list = new BlockList();
+  for (const { ipv4Prefix } of snapshot.prefixes) {
+    const [net, bits] = ipv4Prefix.split('/');
+    list.addSubnet(net, Number(bits), 'ipv4');
+  }
+
+  /** Both callers, at every position of every chain of 0–4 HOPS, joined with "," and ", ": what `check` grants. */
+  function tally(check: (edge: string, masked: string) => boolean) {
+    const map = mapOf(LINES);
+    const t = { tried: 0, falseTrust: 0, accepted: 0, refusedOwnHop: 0, refusedFourHops: 0, refusedOther: 0 };
+    const walk = (hops: string[]): void => {
+      for (const caller of [PUBLISHED, NEIGHBOUR]) {
+        for (let at = 0; at <= hops.length; at++) {
+          for (const sep of [',', ', ']) {
+            const granted = check(map([...hops.slice(0, at), caller, ...hops.slice(at)].join(sep)), MASKED);
+            t.tried++;
+            if (granted && !list.check(caller)) t.falseTrust++;
+            if (caller !== PUBLISHED || at < hops.length) continue;
+            // the documented order, a genuine caller: what it costs him
+            if (granted) t.accepted++;
+            else if (hops.some((h) => h.startsWith('20.170.184.'))) t.refusedOwnHop++;
+            else if (hops.length > 3) t.refusedFourHops++;
+            else t.refusedOther++;
+          }
+        }
+      }
+      if (hops.length < 4) for (const h of HOPS) walk([...hops, h]);
+    };
+    walk([]);
+    return t;
+  }
+
+  it('the premise: one caller is published, its neighbour on the same /24 is not', () => {
+    expect([PUBLISHED, '20.170.184.80', NEIGHBOUR].map((ip) => list.check(ip))).toEqual([true, true, false]);
+  });
+
+  it('90,948 headers, 0 false trust; a genuine caller is refused only for a hop in its own /24 or a 4th hop', () => {
+    expect(tally(chatgptExactMatch)).toEqual({
+      tried: 90_948, falseTrust: 0, accepted: 800, refusedOwnHop: 5_970, refusedFourHops: 2_592, refusedOther: 0,
+    });
+  });
+
+  it('the proof can fail: the same headers with the hops dropped give 418 false trusts', () => {
+    expect(tally((edge, masked) => chatgptExactMatch(edge.split(';')[0], masked)).falseTrust).toBe(418);
   });
 });

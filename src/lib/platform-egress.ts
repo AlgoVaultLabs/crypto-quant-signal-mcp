@@ -126,25 +126,41 @@ export function chatgptEgressMatch(ip: string | null | undefined): EgressMatch {
 // The /24 mask stands for metering and storage. Mr.1 2026-12-12 (P3 A) allows one check on top of it:
 // on a `partial` /24, the full address Caddy hands over at ingress (`edge-client.ts`: read once, then
 // stripped, never stored, logged or forwarded) is tested against the published prefixes in that /24.
+//
+// GROWTH-METER-EXACT-CHAIN-W1: that address is X-Forwarded-For's LAST element, and a client may send hops
+// of its own before it (ChatGPT's connector appears to). Cloudflare always writes the caller's address
+// into that header, so wherever it is not the last element, it is a hop in the caller's own /24. Caddy
+// therefore sends the /24 of each earlier hop too, and one in the caller's own /24 refuses: no order of
+// the chain trusts a forged last address (proved over every position in caddy-edge-client.test.ts).
 
 /** Four decimal octets 0–255, no leading zero, no sign, no space — one dotted quad and nothing else. */
 const CANONICAL_V4 = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+/** Three such octets: the /24 of an earlier hop. */
+const CANONICAL_24 = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}$/;
 
 /**
- * True iff ALL hold: `edgeIp` is a canonical dotted-quad IPv4 (IPv6, IPv4-mapped IPv6, a list, `-`
+ * `edgeValue` is what Caddy sends: `a.b.c.d;h1;h2;h3` — the last address, then the /24 (`a.b.c`) of each
+ * earlier hop, empty where there is none or it is no IPv4 address — or `a.b.c.d` alone, the form of the
+ * Caddyfile before GROWTH-METER-EXACT-CHAIN-W1 (live until its install, and again after its rollback).
+ *
+ * True iff ALL hold: the address is a canonical dotted-quad IPv4 (IPv6, IPv4-mapped IPv6, a list, `-`
  * or a stray space → false); it shares its /24 with `maskedIp`, the address the edge delivered
- * (`clientIp(req)`); that /24 is `partial`; and `edgeIp` lies inside a published prefix in it.
+ * (`clientIp(req)`); that /24 is `partial`; the address lies inside a published prefix in it; and every
+ * hop is empty or the /24 of somebody else. Any other number of fields → false.
  * Never throws: anything unexpected is false, the caller's /24 bucket of today.
  */
-export function chatgptExactMatch(edgeIp: string | null | undefined, maskedIp: string | null | undefined): boolean {
+export function chatgptExactMatch(edgeValue: string | null | undefined, maskedIp: string | null | undefined): boolean {
   try {
-    if (typeof edgeIp !== 'string' || typeof maskedIp !== 'string' || !CANONICAL_V4.test(edgeIp)) return false;
+    if (typeof edgeValue !== 'string' || typeof maskedIp !== 'string') return false;
+    const [edgeIp, ...hops] = edgeValue.split(';');
+    if ((hops.length !== 0 && hops.length !== 3) || !CANONICAL_V4.test(edgeIp)) return false;
     const masked = asV4(maskedIp);
     if (!masked) return false;
     const edge = v4ToInt(edgeIp);
     const net24 = edge - (edge % 256);
     const m = v4ToInt(masked);
     if (m - (m % 256) !== net24 || CHATGPT_EGRESS_BY_24.get(net24) !== 'partial') return false;
+    if (hops.some((hop) => hop !== '' && (!CANONICAL_24.test(hop) || v4ToInt(`${hop}.0`) === net24))) return false;
     return (CHATGPT_PREFIXES_IN_24.get(net24) ?? []).some(({ base, size }) => edge >= base && edge < base + size);
   } catch {
     return false;

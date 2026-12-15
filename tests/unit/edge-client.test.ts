@@ -15,6 +15,9 @@
  * X-AV-Edge-Client through can never earn the verdict; the app restores X-Real-IP to what BASE Caddy
  * sends. The other site blocks forward a client's own X-Real-IP, mark and all; caddy-edge-client.test.ts
  * pins that none of them routes /mcp (review-2 F1).
+ *
+ * GROWTH-METER-EXACT-CHAIN-W1: the header may carry hops — `a.b.c.d;h1;h2;h3`, the last address and the /24
+ * of each earlier IPv4 hop. A hop in the caller's own /24 may be the address Cloudflare wrote, so it refuses.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import http from 'node:http';
@@ -58,6 +61,7 @@ const EDGE_OUT = '20.170.184.5';      // the same /24, inside no published prefi
 const PARTIAL_24_B = '74.7.36.0';     // another partly-covered /24
 const WHOLE_24 = '9.129.7.0';         // inside 9.129.0.0/16
 const NONE_24 = '198.51.100.0';       // RFC 5737
+const HOP_24 = '192.0.2';             // RFC 5737: the /24 of an earlier hop, as the Caddy map sends it
 const OPENAI_UA = 'openai-mcp/1.0.0';
 const SUBJECT = 'v1/subj-EDGE-5a1c';
 const N = FREE_KEYLESS_MONTHLY_CALLS_RULED;
@@ -182,7 +186,7 @@ describe('STRIP — the header is gone from every view of the request, in every 
     const s = await serve(views, stripEdgeClient({ METER_PRINCIPAL: 'observe' }));
     try {
       for (const caddy of [HEAD_CADDY, BASE_CADDY]) {
-        for (const v of [EDGE_IN, EDGE_OUT, '-', '2001:db8::1', 'garbage']) await call(s.port, { ...caddy, 'X-AV-Edge-Client': v });
+        for (const v of [EDGE_IN, EDGE_OUT, '-', '2001:db8::1', 'garbage', `${EDGE_IN};${HOP_24};;`, `${EDGE_IN};20.170.184;;`]) await call(s.port, { ...caddy, 'X-AV-Edge-Client': v });
       }
     } finally { await s.close(); }
     expect(seen).toEqual([]);
@@ -395,6 +399,39 @@ describe('FAIL_CLOSED — chatgptExactMatch(edge, masked) is true only for a can
     expect(chatgptExactMatch(edge, masked)).toBe(false);
   });
 
+  // GROWTH-METER-EXACT-CHAIN-W1: `last address;hop /24;hop /24;hop /24`, a field empty where there is no IPv4 hop.
+  it.each([
+    [`${EDGE_IN};;;`],                             // no hop, or none that is IPv4
+    [`${EDGE_IN};10.0.0;;`], [`${EDGE_IN};;10.0.0;`], [`${EDGE_IN};;;10.0.0`],
+    [`${EDGE_IN};10.0.0;198.51.100;${HOP_24}`],
+    [`${EDGE_IN};20.170.185;74.7.36;9.129.7`],     // other /24s of OpenAI's are foreign too
+    [`${EDGE_IN};0.0.0;255.255.255;`],
+  ])('%s on its own /24 → true: every hop is foreign', (edge) => {
+    expect(chatgptExactMatch(edge, PARTIAL_24)).toBe(true);
+    expect(chatgptExactMatch(edge, `::ffff:${PARTIAL_24}`)).toBe(true);
+  });
+
+  it.each([
+    // a hop in the caller's own /24, in any field: it may be the address Cloudflare wrote, and the last one forged
+    [`${EDGE_IN};20.170.184;;`], [`${EDGE_IN};;20.170.184;`], [`${EDGE_IN};;;20.170.184`], [`${EDGE_IN};10.0.0;20.170.184;${HOP_24}`],
+    // a hop that is not three octets
+    [`${EDGE_IN};10.0;;`], [`${EDGE_IN};10.0.0.7;;`], [`${EDGE_IN};10.0.0.;;`], [`${EDGE_IN};unknown;;`], [`${EDGE_IN};-;;`], [`${EDGE_IN};2001:db8::1;;`],
+    [`${EDGE_IN}; 10.0.0;;`], [`${EDGE_IN};10.0.0 ;;`], [`${EDGE_IN}; ;;`], [`${EDGE_IN};256.0.0;;`], [`${EDGE_IN};020.170.184;;`], [`${EDGE_IN};10.0.0;;x`],
+    // 2, 3 or 5 fields
+    [`${EDGE_IN};`], [`${EDGE_IN};10.0.0`], [`${EDGE_IN};;`], [`${EDGE_IN};10.0.0;198.51.100`], [`${EDGE_IN};;;;`], [`${EDGE_IN};10.0.0;198.51.100;${HOP_24};10.1.1`],
+    // the last address is held to the same rules as a lone one
+    [`${EDGE_OUT};;;`], ['9.129.7.42;;;'], ['-;;;'], [';;;'], [`;${EDGE_IN};;`], [`::ffff:${EDGE_IN};;;`], ['20.170.184.256;;;'], ['020.170.184.17;;;'], [` ${EDGE_IN};;;`], [`${EDGE_IN} ;;;`],
+  ])('%j on its own /24 → false', (edge) => {
+    expect(chatgptExactMatch(edge, PARTIAL_24)).toBe(false);
+  });
+
+  it('a chain earns nothing on another /24, on a whole or a none /24, or with no usable masked address', () => {
+    for (const masked of [PARTIAL_24_B, '20.170.185.0', WHOLE_24, NONE_24, '', 'garbage', '2001:db8::']) {
+      expect(chatgptExactMatch(`${EDGE_IN};10.0.0;;`, masked), masked).toBe(false);
+    }
+    expect(chatgptExactMatch('9.129.7.42;10.0.0;;', WHOLE_24)).toBe(false);
+  });
+
   it('absent or non-string input is false and never throws', () => {
     for (const [e, m] of [[null, PARTIAL_24], [undefined, PARTIAL_24], [EDGE_IN, null], [EDGE_IN, undefined], [17, PARTIAL_24], [{}, PARTIAL_24], [EDGE_IN, 17]] as const) {
       expect(() => chatgptExactMatch(e as never, m as never)).not.toThrow();
@@ -431,6 +468,13 @@ describe('FAIL_CLOSED — through the request: a bad edge value leaves partial/i
     expect(await derive(PARTIAL_24, EDGE_IN)).toEqual({ kind: 'platform', egressMatch: 'exact', basis: 'subject' });
   });
 
+  it('the same call behind one or more earlier hops, none in its own /24 → exact, platform (GROWTH-METER-EXACT-CHAIN-W1)', async () => {
+    for (const edge of [`${EDGE_IN};;;`, `${EDGE_IN};${HOP_24};;`, `${EDGE_IN};10.0.0;198.51.100;${HOP_24}`]) {
+      expect(await derive(PARTIAL_24, edge), edge).toEqual({ kind: 'platform', egressMatch: 'exact', basis: 'subject' });
+      expect(await derive(PARTIAL_24, edge, PARTIAL_24), `${edge}, unmarked`).toEqual({ kind: 'ip', egressMatch: 'partial', basis: 'ip' });
+    }
+  });
+
   it('the same call through a pre-wave Caddy (X-Real-IP unmarked), or with no X-Real-IP → partial, ip (review-1 F1)', async () => {
     expect(await derive(PARTIAL_24, EDGE_IN, PARTIAL_24)).toEqual({ kind: 'ip', egressMatch: 'partial', basis: 'ip' });
     expect(await derive(PARTIAL_24, EDGE_IN, null)).toEqual({ kind: 'ip', egressMatch: 'partial', basis: 'ip' });
@@ -447,6 +491,11 @@ describe('FAIL_CLOSED — through the request: a bad edge value leaves partial/i
     ['two header lines', PARTIAL_24, [EDGE_IN, EDGE_IN]],
     ['an octet > 255', PARTIAL_24, '20.170.184.256'],
     ['no header at all', PARTIAL_24, undefined],
+    ['a hop in its own /24', PARTIAL_24, `${EDGE_IN};20.170.184;;`],
+    ['a malformed hop', PARTIAL_24, `${EDGE_IN};unknown;;`],
+    ['two fields', PARTIAL_24, `${EDGE_IN};${HOP_24}`],
+    ['five fields', PARTIAL_24, `${EDGE_IN};${HOP_24};;;`],
+    ['two chains in two header lines', PARTIAL_24, [`${EDGE_IN};${HOP_24};;`, `${EDGE_IN};${HOP_24};;`]],
   ] as const)('%s → partial, ip', async (_label, masked, edge) => {
     const p = await derive(masked, edge as string | string[] | undefined);
     expect(p).toEqual({ kind: 'ip', egressMatch: 'partial', basis: 'ip' });
@@ -470,7 +519,6 @@ const SQLITE = !process.env.DATABASE_URL;
 describe.runIf(SQLITE)('NO_STORE — an exact call is recorded as exact/platform/ip, and its address reaches nothing the app writes', () => {
   const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'cqs-gmer-w1-'));
   const DB = path.join(DIR, 'performance.db');
-  const TOOL = 'gmer_w1_sentinel';
   let original: string | undefined;
 
   beforeAll(() => {
@@ -486,7 +534,10 @@ describe.runIf(SQLITE)('NO_STORE — an exact call is recorded as exact/platform
     else process.env.PERFORMANCE_DB_PATH = original;
   });
 
-  it('row exact · kind platform · basis ip; the address is in no row, DB file, funnel event, log line or stream write', async () => {
+  it.each([
+    ['a lone address', EDGE_IN, 'gmer_w1_sentinel'],
+    ['an address and an earlier hop', `${EDGE_IN};${HOP_24};;`, 'gmec_w1_sentinel'],
+  ])('%s: row exact · kind platform · basis ip; neither the address nor the hop is in any row, DB file, funnel event, log line or stream write', async (_label, edge, tool) => {
     vi.stubEnv('METER_PRINCIPAL', 'observe');
     vi.stubEnv('STEPUP_MODE', 'shadow');
     _resetCallTrackersForTest();
@@ -509,19 +560,19 @@ describe.runIf(SQLITE)('NO_STORE — an exact call is recorded as exact/platform
         const ctx = { license: anonymous, sessionId: 'gmer-w1-session', ipHash, userAgent: req.headers['user-agent'], isAutomated: false, principal };
         await requestContext.run(ctx as never, async () => {
           for (let i = 0; i < N + 1; i++) { checkQuota(anonymous); trackCall(anonymous); }
-          logRequest({ toolName: TOOL, licenseTier: 'free', responseTimeMs: 1, ipHash, sessionId: 'gmer-w1-session' });
+          logRequest({ toolName: tool, licenseTier: 'free', responseTimeMs: 1, ipHash, sessionId: 'gmer-w1-session' });
         });
         res.json({ kind: principal?.kind, egressMatch: principal?.egressMatch, basis: principal?.basis, meterOnIp: meterBucketId(principal, ipHash) === ipHash });
       });
     }, stripEdgeClient());
     let reply: { status: number; text: string };
     try {
-      reply = await call(s.port, { ...HEAD_CADDY, 'X-AV-Edge-Client': EDGE_IN, 'User-Agent': OPENAI_UA, 'Content-Type': 'application/json' }, toolCall(SUBJECT));
+      reply = await call(s.port, { ...HEAD_CADDY, 'X-AV-Edge-Client': edge, 'User-Agent': OPENAI_UA, 'Content-Type': 'application/json' }, toolCall(SUBJECT));
     } finally { await s.close(); }
 
     expect(reply.status).toBe(200);
     expect(JSON.parse(reply.text)).toEqual({ kind: 'platform', egressMatch: 'exact', basis: 'ip', meterOnIp: true });
-    const rows = await dbQuery<Record<string, unknown>>('SELECT * FROM request_log WHERE tool_name = ?', [TOOL]);
+    const rows = await dbQuery<Record<string, unknown>>('SELECT * FROM request_log WHERE tool_name = ?', [tool]);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       egress_match: 'exact', principal_kind: 'platform', subject_present: 1,
@@ -541,6 +592,7 @@ describe.runIf(SQLITE)('NO_STORE — an exact call is recorded as exact/platform
     };
     for (const [where, hay] of Object.entries(haystacks)) {
       expect(hay.includes(EDGE_IN), where).toBe(false);
+      expect(hay.includes(HOP_24), `${where}: the hop`).toBe(false);
       expect(hay.includes(MARK), `${where}: the mark`).toBe(false); // restored before anything read X-Real-IP
     }
     // The scan is not vacuous: the same haystacks do hold what the app was given to store.

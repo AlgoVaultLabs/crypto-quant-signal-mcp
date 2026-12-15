@@ -2,10 +2,10 @@
  * GROWTH-METER-EXACT-RANGE-W1 R2 — the caller's FULL address: read ONCE at ingress, then gone.
  *
  * Cloudflare masks CF-Connecting-IP to the /24 (measured 2026-07-29), and that mask STANDS for
- * metering and storage. Mr.1 2026-12-12 (P3 A) allows one in-memory check on top of it. When
- * X-Forwarded-For holds ONE element — the client sent none, so the whole header is the address
- * Cloudflare wrote — Caddy copies it into `X-AV-Edge-Client`; anything else arrives as "-"
- * (Caddyfile, api block, Plan-Mode ruling Q4). This middleware:
+ * metering and storage. Mr.1 2026-12-12 (P3 A) allows one in-memory check on top of it. Caddy sends
+ * `X-AV-Edge-Client` = `a.b.c.d;h1;h2;h3`: X-Forwarded-For's LAST address in full, the one Cloudflare
+ * appends, then the /24 of each earlier IPv4 hop, at most 3; anything else arrives as "-" (Caddyfile,
+ * api block; GROWTH-METER-EXACT-CHAIN-W1). This middleware:
  *
  *   - deletes the header from `req.headers`, `req.headersDistinct` and `req.rawHeaders` (the MCP SDK
  *     builds its Headers from rawHeaders) under EVERY mode, so neither Caddy's value nor a client-sent
@@ -20,8 +20,8 @@
  *     (/debug/client-ip included) sees X-Real-IP exactly as BASE Caddy sends it;
  *   - on a marked request, unless METER_PRINCIPAL=ip, keeps ONE yes/no — `chatgptExactMatch(value,
  *     clientIp(req))`: the address lies in a published ChatGPT prefix of the caller's own
- *     partly-covered /24 — in a WeakMap keyed by the request, read back by the /mcp principal
- *     derivation via `edgeExact(req)`.
+ *     partly-covered /24, and no hop lies in that /24 — in a WeakMap keyed by the request, read back by
+ *     the /mcp principal derivation via `edgeExact(req)`.
  *
  * Mounted directly after `refuseEncodedBodiesFromEnv()` and before every other app statement
  * (index.ts; ruling Q1, pinned by edge-client.test.ts): nothing ahead of it reads or logs a header.
