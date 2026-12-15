@@ -53,6 +53,8 @@
   "_raw_calls_comment": "A raw REST call names its path in a string but not its verb, so each is declared here. The access policy binds the key to signal-1: a call made anywhere else is refused.",
   "raw_calls": [
     { "file": "ops/monitoring/check-stripe-webhook-events.mjs", "request": "GET /v1/webhook_endpoints", "runs_on": "signal-1 host, monthly (stripe-webhook-events-canary.sh, 19 8 1 * *), with the key read from the mcp-server container's env" },
+    { "file": "ops/monitoring/owed-read-prepaid-first-120d.py", "request": "GET /v1/subscriptions", "runs_on": "signal-1 host, once its registry row is due (owed-read-runner.py, 27 * * * *), with the key read from the mcp-server container's env" },
+    { "file": "ops/monitoring/owed-read-prepaid-first-120d.py", "request": "GET /v1/checkout/sessions", "runs_on": "signal-1 host, once its registry row is due (owed-read-runner.py, 27 * * * *), with the key read from the mcp-server container's env" },
     { "file": "scripts/check-stripe-webhook-events.mjs", "request": "GET /v1/webhook_endpoints", "runs_on": "the repo copy of the canary above, byte-identical; run by hand" },
     { "file": "scripts/measure-activation-soak.mjs", "request": "GET /v1/checkout/sessions", "runs_on": "by hand, key passed in the env; with this key, only from signal-1" }
   ],
@@ -193,7 +195,11 @@
     "raw": {
       "GET /v1/checkout/sessions": {
         "permission": "checkout_session_read",
-        "sites": { "scripts/measure-activation-soak.mjs": 1 }
+        "sites": { "ops/monitoring/owed-read-prepaid-first-120d.py": 1, "scripts/measure-activation-soak.mjs": 1 }
+      },
+      "GET /v1/subscriptions": {
+        "permission": "subscription_read",
+        "sites": { "ops/monitoring/owed-read-prepaid-first-120d.py": 1 }
       },
       "GET /v1/webhook_endpoints": {
         "permission": "webhook_read",
