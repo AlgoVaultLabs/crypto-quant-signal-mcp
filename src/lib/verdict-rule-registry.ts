@@ -221,8 +221,10 @@ function isCell(timeframe: string, regime: string | null | undefined): [Registry
   return [timeframe as RegistryTimeframe, regime as TrendRegime];
 }
 
-function opposite(side: SignalVerdict): SignalVerdict {
-  return side === 'BUY' ? 'SELL' : side === 'SELL' ? 'BUY' : 'HOLD';
+/** The fade of a verdict: the opposite side at the same |raw| and confidence (HOLD stays HOLD). The ONE flip: F's branch
+ *  below serves it, and so does a live AOE route (aoe-router.ts). */
+export function fadeOf(v: RuleVerdict): RuleVerdict {
+  return { signal: v.signal === 'BUY' ? 'SELL' : v.signal === 'SELL' ? 'BUY' : 'HOLD', rawScore: -v.rawScore, confidence: v.confidence };
 }
 
 /** Resolve one call. Called ONCE per verdict; every projection reads the returned value. */
@@ -231,14 +233,15 @@ export function resolveVerdictRule(input: VerdictRuleInput, opts?: RegistryOptio
   const cellVariant = cell ? effectiveAssignment(opts)[cell[0]][cell[1]] : null;
   const decisive = input.m.signal !== 'HOLD' && input.v1.signal !== input.m.signal;
 
+  const faded = fadeOf(input.m);
   const verdictM = input.m.signal;
-  const verdictF = decisive ? opposite(verdictM) : verdictM;
+  const verdictF = decisive ? faded.signal : verdictM;
   const verdictH: SignalVerdict = decisive ? 'HOLD' : verdictM;
 
   const variant: RuleVariant = decisive && cellVariant !== null && cellVariant !== 'M' ? cellVariant : 'M';
   const served: RuleVerdict =
     variant === 'F'
-      ? { signal: verdictF, rawScore: -input.m.rawScore, confidence: input.m.confidence }
+      ? faded
       : variant === 'H'
         ? { signal: 'HOLD', rawScore: input.m.rawScore, confidence: input.m.confidence }
         : { signal: verdictM, rawScore: input.m.rawScore, confidence: input.m.confidence };

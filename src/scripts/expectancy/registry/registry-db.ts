@@ -4,6 +4,7 @@
 // stored outcome is ever selected (R comes only from the path). Out: migrations/060's three tables, INSERT only:
 // every statement is `INSERT … ON CONFLICT DO NOTHING RETURNING 1`, so a rerun of a stored run writes nothing and the
 // count of rows written is exact. 060's triggers refuse the rest on the database side too.
+import { baseCallOf } from '../../../lib/aoe-router.js';
 import { REGISTRY_VERSION, canonicalDials, conditionOf, type Condition, type Origin, type SideRule } from './registry-spec.js';
 import type { LiveRow, ScoreRow, TradeRow, WritePlan, Written } from './registry-live.js';
 
@@ -12,10 +13,12 @@ export interface Db { query<T = Record<string, unknown>>(sql: string, params: re
 /** The live read's columns of `signals`, in served order; $1 = the first created_at (epoch seconds) read. */
 export const LIVE_ROWS_SQL = 'SELECT id, created_at, coin, signal, confidence, timeframe, exchange, regime, rule_config_id, verdict_rule_version FROM signals WHERE created_at >= $1 ORDER BY created_at, id';
 
+/** One row as the scorer reads it: its BASE call. A row an AOE route served carries the route in its config id, and is
+ *  turned back here into the side and id the current rule would have served (aoe-router.ts `baseCallOf`). */
 const liveRowOf = (r: Record<string, unknown>): LiveRow => ({
-  id: Number(r.id), createdAt: Number(r.created_at), coin: String(r.coin), signal: String(r.signal), confidence: Number(r.confidence),
+  id: Number(r.id), createdAt: Number(r.created_at), coin: String(r.coin), confidence: Number(r.confidence),
   timeframe: String(r.timeframe), exchange: String(r.exchange), regime: r.regime === null || r.regime === undefined ? null : String(r.regime),
-  ruleConfigId: r.rule_config_id === null || r.rule_config_id === undefined ? null : String(r.rule_config_id),
+  ...baseCallOf({ signal: String(r.signal), ruleConfigId: r.rule_config_id === null || r.rule_config_id === undefined ? null : String(r.rule_config_id) }),
   verdictRuleVersion: r.verdict_rule_version === null || r.verdict_rule_version === undefined ? null : Number(r.verdict_rule_version),
 });
 

@@ -57,6 +57,7 @@ import { splitCandleWindow } from '../lib/candle-window.js';
 import { getCandleBasis } from '../lib/candle-basis-flag.js';
 // SIGNAL-VERDICT-RULE-REGISTRY-W1 CH2: the per-cell rule replaces the retired TREND_MODE selector.
 import { resolveVerdictRule } from '../lib/verdict-rule-registry.js';
+import { applyRoute } from '../lib/aoe-router.js';
 import { compatibleWith } from '../lib/primitive-projection.js';
 
 interface TradeSignalInput {
@@ -1303,7 +1304,9 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
     { rsiScore: emittedScores.rsiScorePre, emaScore, fundingScore, oiScore: liveOiScore, volumeScore },
     verdictGates,
   );
-  const rule = resolveVerdictRule({ timeframe, regime, m: liveVerdict, v1: v1Verdict });
+  // AOE-ROUTER-W1: where an AOE route is live, its cell's admitted calls serve the fade of that verdict. With none live
+  // (the switch off, or no route committed) `rule` is the registry's own resolution, unchanged.
+  const rule = applyRoute({ venue: exchange, timeframe }, resolveVerdictRule({ timeframe, regime, m: liveVerdict, v1: v1Verdict }));
   const signal: SignalVerdict = rule.served.signal;
 
   // ── AOE-RAW-INPUT-CAPTURE-W1 — the call's raw decision-time inputs, derived ONCE ──
@@ -1542,9 +1545,9 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
       // constants the internal note at the suppression branch interpolates, so the public
       // sentence and the telemetry note can never quote different pins.
       suppressionPin: { minGenuineBars: BOOK_LIVENESS_MIN_GENUINE_BARS, window: BOOK_LIVENESS_WINDOW },
-      // SIGNAL-VERDICT-RULE-REGISTRY-W1: names a fade/hold when one served this call. Absent
-      // under M (every M cell, and every non-decisive call), so that sentence set is byte-unchanged.
-      ruleVariant: rule.variant === 'M' ? undefined : rule.variant,
+      // SIGNAL-VERDICT-RULE-REGISTRY-W1: names a fade/hold when one served this call, an AOE route's
+      // fade included. Absent when the call is the engine's own reading, so that sentence set is byte-unchanged.
+      ruleVariant: rule.disclosed,
     })
     : '';
 
@@ -1577,8 +1580,8 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
       trackRecord: getReceiptTrackRecord(),
       ledger: factorLedger,
       // SIGNAL-VERDICT-RULE-REGISTRY-W1: the ledger is the engine's own reading (rule M); when a
-      // fade or hold served the call instead, the receipt says so. Absent under M.
-      ruleVariant: rule.variant === 'M' ? undefined : rule.variant,
+      // fade or hold served the call instead, the receipt says so. Absent when the reading was served.
+      ruleVariant: rule.disclosed,
     });
   }
 
