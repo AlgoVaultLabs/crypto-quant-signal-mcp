@@ -7,11 +7,13 @@
  *   OBSERVE_PARITY      — "OBSERVE_PARITY …"
  *   NO_RAW_STORED       — "NO_RAW_STORED …"
  *   DEFAULT_PLATFORM    — "DEFAULT_PLATFORM …" (the CH3 gate file: unset → platform)
+ *   OWED_READ_SELFTEST  — "OWED_READ_SELFTEST …" (the CH3 gate file: the 14-day read)
  * Every assertion is on what the meter charged, what the row stored or what the funnel recorded,
  * driven through the real `checkQuota` / `trackCall` / `logRequest` inside a request context —
  * never on a helper alone, which cannot prove anything calls it.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -459,5 +461,37 @@ describe('Q1 — index.ts derives the principal ONCE and every consumer reads th
     expect(stepup).toBeGreaterThan(0);
     expect(listen.indexOf('meterPrincipalBootLine()')).toBeGreaterThan(stepup);
     expect(src.split('meterPrincipalBootLine(').length - 1).toBe(1);
+  });
+});
+
+describe('OWED_READ_SELFTEST — the 14-day read that judges the flip (ops/monitoring/owed-read-meter-principal-14d.py)', () => {
+  const DIR = path.join(ROOT, 'ops/monitoring');
+  const SCRIPT = 'owed-read-meter-principal-14d.py';
+  const selfTest = (dir: string) => spawnSync('python3', ['-B', path.join(dir, SCRIPT), '--self-test'], { encoding: 'utf8', timeout: 50_000 });
+
+  // It drives the two real files beside it, so a change to stepup-readout.py's probe or the runner's contract is red here.
+  it('passes beside the committed stepup-readout.py and owed-read-runner.py', { timeout: 60_000 }, () => {
+    const r = selfTest(DIR);
+    const tokens = r.stdout.split('\n').filter((l) => l.startsWith('SELF_TEST_VERDICT='));
+    expect([tokens.length, tokens[0]?.split(' ')[0], r.status], `${r.stdout}\n${r.stderr}`.slice(-3000)).toEqual([1, 'SELF_TEST_VERDICT=PASS', 0]);
+  });
+
+  it('goes red when the bar or the sibling contract is broken', { timeout: 120_000 }, () => {
+    const broken: Array<[string, string, string]> = [
+      [SCRIPT, 'REFUSED_MAX_PCT = 3 ', 'REFUSED_MAX_PCT = 4 '],
+      [SCRIPT, 'refused * 100 < REFUSED_MAX_PCT * calls', 'refused * 100 <= REFUSED_MAX_PCT * calls'],
+      ['stepup-readout.py', 'free: FREE', 'free_calls: FREE'],
+    ];
+    for (const [file, from, to] of broken) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-meter-'));
+      try {
+        for (const f of [SCRIPT, 'stepup-readout.py', 'owed-read-runner.py']) fs.copyFileSync(path.join(DIR, f), path.join(dir, f));
+        const src = fs.readFileSync(path.join(dir, file), 'utf8');
+        expect(src.split(from).length - 1, `${file}: ${from}`).toBeGreaterThan(0);
+        fs.writeFileSync(path.join(dir, file), src.replace(from, to));
+        const r = selfTest(dir);
+        expect([r.stdout.includes('SELF_TEST_VERDICT=FAIL'), r.status], `${file}: ${to}`).toEqual([true, 1]);
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
   });
 });
