@@ -62,12 +62,12 @@ describe('GET /signup — the plan picker is a page, not an error (Q4a)', () => 
   const code = stripComments(src('src/index.ts'));
 
   it('serves the no-plan plan picker with 200', () => {
-    expect(code).toContain('return res.status(200).send(getSignupPageHtml());');
+    expect(code).toContain('return res.status(200).send(getSignupPageHtml(req.query));');
   });
 
   it('never serves the plan picker under a 4xx again', () => {
     // The whole class, not just the one literal: any 4xx wrapping this page is the same defect.
-    expect(code).not.toMatch(/res\.status\(4\d\d\)\.send\(getSignupPageHtml\(\)\)/);
+    expect(code).not.toMatch(/res\.status\(4\d\d\)\.send\(getSignupPageHtml\([^)]*\)\)/);
   });
 
   it('still redirects a chosen plan to Stripe with 303 — the fix must not touch the paid path', () => {

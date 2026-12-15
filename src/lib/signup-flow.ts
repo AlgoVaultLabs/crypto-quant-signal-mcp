@@ -187,11 +187,32 @@ const CTA_LABELS: Readonly<Record<BillingInterval, { readonly asLead: (id: PaidP
   },
 };
 
+// PRICING-PREPAID-FIRST-READ-W1: the pricing page dropped its own query, so a reader the welcome page's
+// "See Pro / Enterprise →" sends there reached checkout unattributed. Every card link now carries these keys.
+const CARRIED_UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign'] as const;
+/** Where `stripe.ts` `buildCheckoutMetadata` cuts the same three values. */
+const CARRIED_UTM_MAX_CHARS = 64;
+
+/**
+ * The part of a page's query (`req.query`) its checkout links carry, in the form `paidCheckoutHref` appends:
+ * '' when there is nothing to carry. An allow-list, and one plain value per key. A repeated or bracketed key
+ * reaches us as an array or an object, and is dropped, as `/signup` drops it. Values are percent-encoded, so
+ * one can never add a parameter of its own to the link.
+ */
+function carriedUtmQuery(query: Readonly<Record<string, unknown>> | undefined): string {
+  const carried = new URLSearchParams();
+  for (const key of CARRIED_UTM_KEYS) {
+    const value = query?.[key];
+    if (typeof value === 'string' && value !== '') carried.set(key, value.slice(0, CARRIED_UTM_MAX_CHARS));
+  }
+  return carried.toString();
+}
+
 /** A prepay plan's CTAs in the lead's order: the lead period as the `btn`, each other period a plain `btn-alt` link. */
-function planCtas(id: PaidPlanId, signupBase: string, lead: BillingInterval): string {
+function planCtas(id: PaidPlanId, signupBase: string, lead: BillingInterval, carried: string): string {
   return paidIntervalOrder(lead)
     .map((interval, i) => {
-      const href = escapeHtml(paidCheckoutHref(signupBase, id, interval));
+      const href = escapeHtml(paidCheckoutHref(signupBase, id, interval, carried));
       return i === 0
         ? `<a class="btn" href="${href}">${CTA_LABELS[interval].asLead(id)}</a>`
         : `<a class="btn-alt" href="${href}">${CTA_LABELS[interval].asAlt(id)}</a>`;
@@ -237,15 +258,17 @@ function allowanceBullets(id: PaidPlanId): string {
         <li>Up to ${daily} calls/day</li>`;
 }
 
-export function renderPlanCards(signupBase = '', lead: BillingInterval = LEAD_BILLING_INTERVAL): string {
+/** Both plan cards. `query` is the page's own `req.query`: every checkout link carries its UTM (`carriedUtmQuery`). */
+export function renderPlanCards(signupBase = '', lead: BillingInterval = LEAD_BILLING_INTERVAL, query?: Readonly<Record<string, unknown>>): string {
   // Guard the invariant the markup below assumes, rather than silently rendering "null/6mo" if a
   // future edit drops a six-month price from the SoT.
   const prepayBacked = planHasSixMonth('starter') && planHasSixMonth('pro');
   const prices = prepayBacked ? leadPriceBlocks(lead) : null;
+  const carried = carriedUtmQuery(query);
   const starterPrice = prices ? prices.starter : `<div class="price">${planPriceLabel('starter')}<span>/mo</span></div>`;
   const proPrice = prices ? prices.pro : `<div class="price">${planPriceLabel('pro')}<span>/mo</span></div>`;
-  const starterCta = prepayBacked ? planCtas('starter', signupBase, lead) : `<a class="btn" href="${escapeHtml(paidCheckoutHref(signupBase, 'starter', 'month'))}">Subscribe to Starter</a>`;
-  const proCta = prepayBacked ? planCtas('pro', signupBase, lead) : `<a class="btn" href="${escapeHtml(paidCheckoutHref(signupBase, 'pro', 'month'))}">Subscribe to Pro</a>`;
+  const starterCta = prepayBacked ? planCtas('starter', signupBase, lead, carried) : `<a class="btn" href="${escapeHtml(paidCheckoutHref(signupBase, 'starter', 'month', carried))}">Subscribe to Starter</a>`;
+  const proCta = prepayBacked ? planCtas('pro', signupBase, lead, carried) : `<a class="btn" href="${escapeHtml(paidCheckoutHref(signupBase, 'pro', 'month', carried))}">Subscribe to Pro</a>`;
 
   return `<div class="plans">
     <div class="${planCardClass('starter')}">

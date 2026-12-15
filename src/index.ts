@@ -1937,7 +1937,7 @@ async function startHttp() {
       // previous wave's Step-0 also saw it (`scripts/check-footer-body-flow.mjs:13`) and wrote it
       // down as a property of the route rather than as a defect — which is exactly why the class
       // needed a gate and not another observant reader.
-      return res.status(200).send(getSignupPageHtml());
+      return res.status(200).send(getSignupPageHtml(req.query));
     }
 
     try {
@@ -2008,7 +2008,7 @@ async function startHttp() {
       // FUNNEL-TRUTH-AND-PAID-ATTRIBUTION-W1 CH1 R2 — a positively-identified bot gets the plan
       // page, never a Checkout Session.
       //
-      // The body is the EXISTING bare-`/signup` plan picker (`getSignupPageHtml()`), byte-for-byte
+      // The body is the EXISTING `/signup` plan picker (`getSignupPageHtml`), its UTM carry included
       // — no new copy, and a crawler still indexes a complete, correct, 200 page rather than
       // anything that reads as broken. What it does NOT get is a live `cs_live_` object: before
       // this branch, anything able to issue a GET could mint one, and 42.2 % of the 268 rows in
@@ -2024,7 +2024,7 @@ async function startHttp() {
       if (intent.cls === 'bot') {
         await captureAttribution();
         res.setHeader('Cache-Control', 'no-store');
-        return res.status(200).send(getSignupPageHtml());
+        return res.status(200).send(getSignupPageHtml(req.query));
       }
 
       const url = await createCheckoutSession(plan, baseUrl, {
@@ -5644,7 +5644,8 @@ export function createSandboxServer() {
 
 // ── Signup Page HTML ──
 
-export function getSignupPageHtml(): string {
+/** `query` is the request's own (`req.query`): the plan cards' checkout links carry its UTM. */
+export function getSignupPageHtml(query?: Readonly<Record<string, unknown>>): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5684,7 +5685,7 @@ ${renderAnalyticsRegion()}
     ${EXCHANGES.map(e => '<span style="color:#8b949e;font-size:12px;font-weight:600">' + escapeHtml(e.label) + '</span>').join('<span style="color:#6e7681">&middot;</span>')}
   </div>
   ${renderSignupFlowDark()}
-  ${renderPlanCards()}
+  ${renderPlanCards('', undefined, query)}
   <div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px 28px;margin-top:20px;display:flex;flex-wrap:wrap;align-items:center;gap:16px;justify-content:space-between">
     <div style="flex:1;min-width:260px">
       <h2 style="font-size:18px;margin-bottom:6px;color:#e1e4e8">No subscription? Pay-per-call with x402</h2>

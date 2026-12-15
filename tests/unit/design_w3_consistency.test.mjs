@@ -213,5 +213,5 @@ test('plan-card tiers preserved (REFERRAL-WEB-FIX-W1: extracted index.ts → sig
     'Enterprise appears only in the contact line, never as a card');
   // index.ts must call the helper (byte-identical render):
   const idx = await read('src/index.ts');
-  assert.match(idx, /\$\{renderPlanCards\(\)\}/, 'getSignupPageHtml renders via renderPlanCards()');
+  assert.match(idx, /\$\{renderPlanCards\([^)]*\)\}/, 'getSignupPageHtml renders via renderPlanCards()');
 });
