@@ -21,8 +21,8 @@ export function routeOf(venue: string, timeframe: string, servedSide: Side, dial
 export const R2H = routeOf('BINANCE', '2h', 'short');
 
 /** R2H with parts the registry does not have, under the ids those parts hash to: only a check of the part refuses it. */
-export function offMenu(p: { timeframe?: string; servedSide?: string; shape?: string; holdH?: number; floor?: number }): AoeRoute {
-  const cell = { venue: 'BINANCE', timeframe: p.timeframe ?? R2H.timeframe, servedSide: (p.servedSide ?? R2H.servedSide) as Side };
+export function offMenu(p: { venue?: string; timeframe?: string; servedSide?: string; shape?: string; holdH?: number; floor?: number }): AoeRoute {
+  const cell = { venue: p.venue ?? 'BINANCE', timeframe: p.timeframe ?? R2H.timeframe, servedSide: (p.servedSide ?? R2H.servedSide) as Side };
   const dials = { sideRule: 'fade' as const, shape: p.shape ?? R2H.dials.shape, holdH: p.holdH ?? R2H.dials.holdH, regime: 'any', floor: p.floor ?? FLOOR };
   const scope: Scope = { venue: cell.venue, tf: cell.timeframe, servedSide: cell.servedSide };
   return { ...cell, conditionId: conditionIdOf(scope, dials), incumbentId: conditionIdOf(scope, { ...dials, sideRule: 'follow' }), dials, promotedBy: ROUND };
@@ -36,6 +36,7 @@ export const EVERY_CELL: readonly AoeRoute[] = ['1m', '3m', '5m', '15m', '30m', 
 export const REFUSED: ReadonlyArray<{ label: string; routes: readonly AoeRoute[]; reason: RegExp }> = [
   { label: 'another venue', routes: [routeOf('BYBIT', '2h', 'short')], reason: /venue BYBIT/ },
   { label: 'a venue with no archive source', routes: [routeOf('OKX', '2h', 'short')], reason: /venue OKX/ },
+  { label: 'the fit venue in lower case', routes: [offMenu({ venue: 'binance' })], reason: /venue binance/ },
   { label: 'a floor dial', routes: [routeOf('BINANCE', '2h', 'short', { floor: FLOOR + 5 })], reason: /floor/ },
   { label: 'a floor under the trackable one', routes: [offMenu({ floor: FLOOR - 5 })], reason: /floor/ },
   { label: 'a fade with a floor dial', routes: [routeOf('BINANCE', '2h', 'short', { sideRule: 'fade', floor: FLOOR + 5 })], reason: /floor/ },

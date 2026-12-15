@@ -19,7 +19,7 @@ import * as perfDb from '../../../src/lib/performance-db.js';
 import { recordScorerInputCapture } from '../../../src/lib/scorer-input-capture.js';
 import { recordBandSignalCapture } from '../../../src/lib/band-signal-capture.js';
 import { recordHoldDecision } from '../../../src/lib/hold-decision-capture.js';
-import { resetLicenseCache } from '../../../src/lib/license.js';
+import { _resetCallTrackersForTest, resetLicenseCache } from '../../../src/lib/license.js';
 import { intervalMsFor } from '../../../src/lib/candle-guard.js';
 import { SERVED_VENUES, servedTimeframes } from '../../../src/lib/tf-support.js';
 import { _setSnapshotForTest, _clearCache, _setScorerOverride } from '../../../src/lib/cross-asset-grid.js';
@@ -114,19 +114,22 @@ export interface CallOutput {
   holdDecision: Record<string, unknown>[];
   holdCount: unknown[][];
 }
+/** Who asks. The scanner and the grid ask with `internal` and no licence; every other caller brings a licence. */
+export type Caller = { license: LicenseInfo } | { internal: true };
 /** Through JSON, so a comparison is over the bytes a caller receives and a row stores. */
 const bytes = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
-export async function runCall(c: FixtureCall): Promise<CallOutput> {
+export async function runCall(c: FixtureCall, who: Caller = { license: LICENSE }): Promise<CallOutput> {
   vi.clearAllMocks();
   resetLicenseCache();
+  _resetCallTrackersForTest(); // every call is its caller's first, so a metered tier's envelope compares too
   _clearCache();
   _setScorerOverride(null);
   _setSnapshotForTest([]);
   vi.mocked(getAdapter).mockReturnValue(adapterOf(c));
   const z = c.shape.fundingAnnualized === 0 ? null : c.shape.fundingAnnualized > 0 ? 2.7 : -1.8;
   vi.mocked(perfDb.getFundingZScore).mockResolvedValue(z);
-  const r = bytes(await getTradeSignal({ coin: 'BTC', timeframe: c.timeframe, exchange: c.venue, license: LICENSE })) as unknown as Record<string, unknown>;
+  const r = bytes(await getTradeSignal({ coin: 'BTC', timeframe: c.timeframe, exchange: c.venue, ...who })) as unknown as Record<string, unknown>;
   const { _algovault: envelope, ...response } = r;
   return {
     response, envelope: envelope as Record<string, unknown>,

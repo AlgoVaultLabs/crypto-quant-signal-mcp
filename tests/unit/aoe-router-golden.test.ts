@@ -54,7 +54,8 @@ import { KILL_SWITCH_ENV, _setRegistryOverrideForTest, ruleConfigId } from '../.
 import { RULE_VARIANT_SENTENCE } from '../../src/lib/verdict-factors.js';
 import { servedTimeframes } from '../../src/lib/tf-support.js';
 import { BASE_ASSIGNMENT } from '../fixtures/aoe-router/base-assignment.js';
-import { CALLS, SHAPES, digestOf, freezeClock, runCall, type CallOutput, type FixtureCall } from '../fixtures/aoe-router/calls.js';
+import type { LicenseTier } from '../../src/types.js';
+import { CALLS, SHAPES, digestOf, freezeClock, runCall, type CallOutput, type Caller, type FixtureCall } from '../fixtures/aoe-router/calls.js';
 import { EVERY_CELL, FLOOR, R2H, routeOf } from '../fixtures/aoe-router/routes.js';
 
 const GOLDEN = join(__dirname, '..', 'fixtures', 'aoe-router', 'golden.json');
@@ -68,12 +69,12 @@ const set = (k: string, v: string | undefined): void => { if (v === undefined) d
 
 interface State { serve: string | undefined; force?: boolean; routes?: readonly AoeRoute[] }
 /** Every fixture call under one state of the two switches and the route list (absent: the committed list). */
-async function runAll(s: State, calls: readonly FixtureCall[] = CALLS): Promise<Map<string, CallOutput>> {
+async function runAll(s: State, calls: readonly FixtureCall[] = CALLS, who?: Caller): Promise<Map<string, CallOutput>> {
   set(AOE_ROUTER_ENV, s.serve);
   set(KILL_SWITCH_ENV, s.force ? '1' : undefined);
   _setRouterOverrideForTest(s.routes ? { routes: s.routes } : null);
   const out = new Map<string, CallOutput>();
-  for (const c of calls) out.set(c.id, await runCall(c));
+  for (const c of calls) out.set(c.id, await runCall(c, who));
   return out;
 }
 const sideOf = (o: CallOutput): 'long' | 'short' | null => (o.response.call === 'BUY' ? 'long' : o.response.call === 'SELL' ? 'short' : null);
@@ -243,6 +244,36 @@ describe('AC1.2 — one route: exactly its cell\'s admitted calls fade', () => {
     expect(keysChanged(free, run).sort()).toEqual(want.map((c) => c.id).sort());
     for (const c of want) expectFaded(free.get(c.id)!, run.get(c.id)!, EVERY_CELL.find((r) => r.timeframe === c.timeframe && r.servedSide === sideOf(free.get(c.id)!))!, c.id);
   }, 60_000);
+});
+
+describe('AC1.2 — a route does not ask who is calling', () => {
+  const CELL = CALLS.filter((c) => c.venue === 'BINANCE' && c.timeframe === '2h');
+
+  it('an internal call, as every scan cell and grid cell is: the same calls fade, to the side the recorded call is served', async () => {
+    const plain = await runAll({ serve: '1', routes: [] }, CELL, { internal: true });
+    const routed = await runAll({ serve: '1', routes: [R2H] }, CELL, { internal: true });
+    const recorded = await runAll({ serve: '1', routes: [R2H] }, CELL);
+    const want = CELL.filter((c) => sideOf(free.get(c.id)!) === 'short' && Number(free.get(c.id)!.response.confidence) >= FLOOR).map((c) => c.id);
+    expect(want.length).toBeGreaterThanOrEqual(3);
+    expect(keysChanged(plain, routed)).toEqual(want);
+    for (const { id } of CELL) {
+      const got = routed.get(id)!;
+      expect([got.response.call, got.response.confidence], id).toEqual([recorded.get(id)!.response.call, recorded.get(id)!.response.confidence]);
+      expect(plain.get(id)!.response.call, id).toBe(free.get(id)!.response.call);
+      expect([got.recordSignal, got.scorerInputs, got.band, got.holdDecision, got.holdCount], `${id}: an internal call stores nothing`).toEqual([[], [], [], [], []]);
+    }
+    expect(want.map((id) => [plain.get(id)!.response.call, routed.get(id)!.response.call])).toEqual(want.map(() => ['SELL', 'BUY']));
+  });
+
+  it('every licence tier', async () => {
+    const tiers = Object.keys({ free: 0, starter: 0, pro: 0, enterprise: 0, x402: 0, internal: 0 } satisfies Record<LicenseTier, 0>) as LicenseTier[];
+    const one = CELL.filter((c) => c.id === 'BINANCE|2h|down-sell');
+    for (const tier of tiers) {
+      const who: Caller = { license: { tier, key: null } };
+      const was = only([...(await runAll({ serve: '1', routes: [] }, one, who)).values()]), got = only([...(await runAll({ serve: '1', routes: [R2H] }, one, who)).values()]);
+      expectFaded(was, got, R2H, tier);
+    }
+  });
 });
 
 // ── ruling Q1: the capture row keeps the rule's own call ────────────────────────────────────────────

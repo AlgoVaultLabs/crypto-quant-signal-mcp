@@ -269,7 +269,7 @@ describe('the stamp and its one decoder (Designs 4 and 5)', () => {
     for (const signal of ['SELL', 'HOLD', '', 'buy']) expect(() => baseCallOf({ signal, ruleConfigId: good }), signal).toThrow(/aoe-router/);
     for (const bad of [
       good.slice(0, -1), `${good}0`, `${good}${routeSuffixOf(R2H)}`, good.slice(1), good.replace('.short.', '.SHORT.'), good.replace('.short.', '.'),
-      good.replace('.2h.', '.2H.'), good.replace('.BINANCE.', '..'), BASE_IDS[0] + '.aoe.', '.aoe.', good.toUpperCase().replace('.AOE.', '.aoe.'), `${good}\n`,
+      good.replace('.2h.', '.2H.'), good.replace('.2h.', '.2x.'), good.replace('.2h.', '.h.'), good.replace('.BINANCE.', '..'), good.replace('.BINANCE.', '.binance.'), BASE_IDS[0] + '.aoe.', '.aoe.', good.toUpperCase().replace('.AOE.', '.aoe.'), `${good}\n`,
     ]) expect(() => baseCallOf({ signal: 'BUY', ruleConfigId: bad }), JSON.stringify(bad)).toThrow(/aoe-router/);
   });
 });

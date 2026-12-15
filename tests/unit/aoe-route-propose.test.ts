@@ -110,6 +110,15 @@ describe('AC1.4 — the gate\'s records → the proposed routes', () => {
     }
   });
 
+  it('a committed route whose cell has a new incumbent: judged by the record, so it goes, refused by name', () => {
+    const now = routeOf('BINANCE', '1h', 'long', { sideRule: 'fade' }, 'S2@8h').incumbentId;
+    expect(now).not.toBe(FX_INC.id);
+    expect(proposeRoutes(ledgerOf(cellRec({ incumbentId: now, serving: FADE.id })), [FX_ROUTE], FX_G)).toEqual({
+      routes: [], changes: [{ cell: 'BINANCE|1h|long', from: FADE.id, to: now }],
+      refused: [{ cell: 'BINANCE|1h|long', conditionId: FADE.id, reason: expect.stringMatching(/shape or hold/) }],
+    });
+  });
+
   it('a refused winner over a committed route: the route goes, for the gate no longer serves it', () => {
     const id = challengerOf(FX_INC, { sideRule: 'fade', floor: FLOOR + 5 }).id;
     const p = proposeRoutes(ledgerOf(cellRec({ serving: id, promoted: id })), [FX_ROUTE], FX_G);
@@ -190,6 +199,18 @@ describe('route-propose: what it prints, and that it writes nothing', () => {
     expect(lines.filter((l) => l.startsWith('REFUSED '))).toEqual([expect.stringMatching(/^REFUSED BINANCE\|1h\|long: [0-9a-f]{64} — .*floor/)]);
     expect(lines).toContain('PROOF --routes none');
     expect(lines.at(-1)).toBe(`${TOKEN}=UNCHANGED — 0 routes, 0 changes, 1 winner refused`);
+  });
+
+  it('two refused winners: a line for each, with its own reason', () => {
+    const floor = routeOf('BINANCE', '15m', 'long', { floor: FLOOR + 5 }), hold = routeOf('BINANCE', '2h', 'short', { sideRule: 'fade', holdH: 8 });
+    const won = (cell: string, r: AoeRoute): CellRecord => cellRec({ cell, incumbentId: r.incumbentId, serving: r.conditionId, promoted: r.conditionId });
+    const { code, lines } = run(ledgerOf(won('BINANCE|2h|short', hold), won('BINANCE|15m|long', floor)));
+    expect(code).toBe(0);
+    expect(lines.filter((l) => l.startsWith('REFUSED '))).toEqual([
+      expect.stringMatching(new RegExp(`^REFUSED BINANCE\\|15m\\|long: ${floor.conditionId} — .*floor`)),
+      expect.stringMatching(new RegExp(`^REFUSED BINANCE\\|2h\\|short: ${hold.conditionId} — .*shape or hold`)),
+    ]);
+    expect(lines.at(-1)).toBe(`${TOKEN}=UNCHANGED — 0 routes, 0 changes, 2 winners refused`);
   });
 
   it('a file it cannot read is INDETERMINATE, exit 3, with no proposal', () => {
