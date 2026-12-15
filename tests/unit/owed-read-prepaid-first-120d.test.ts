@@ -40,10 +40,10 @@ describe('the tags and metadata keys it counts by are the ones the app writes', 
     'print(json.dumps(read.classify(json.load(sys.stdin), {}, 0, 2)))',
   ].join('\n');
 
-  /** The read's verdict on a paid subscription carrying `metadata`: its row, or null when it does not count. */
-  function classify(metadata: Record<string, string>): Record<string, unknown> | null {
+  /** Where the read puts a live subscription carrying `metadata`: its list and its row, or null when it is in none. */
+  function classify(metadata: Record<string, string>): [string, Record<string, unknown>] | null {
     const r = spawnSync('python3', ['-B', '-c', CLASSIFY, READ], {
-      input: JSON.stringify({ id: 'sub_synthetic', created: 1, status: 'active', metadata }),
+      input: JSON.stringify({ id: 'sub_synthetic', created: 1, status: 'active', ended_at: null, metadata }),
       encoding: 'utf8',
       timeout: 30_000,
     });
@@ -54,11 +54,10 @@ describe('the tags and metadata keys it counts by are the ones the app writes', 
   it('Telegram: the source `stripe.ts` calls Telegram', { timeout: 60_000 }, () => {
     const source = /const TELEGRAM_UTM_SOURCE = '([^']+)';/.exec(readFileSync(join(ROOT, 'src/lib/stripe.ts'), 'utf8'))?.[1];
     expect(source).toBeTruthy();
-    expect(classify(buildCheckoutMetadata('starter', '6month', { utmSource: source, classification: 'browser' }))).toMatchObject({
-      surface: 'telegram',
-      period: '6month',
-      classification: 'browser',
-    });
+    expect(classify(buildCheckoutMetadata('starter', '6month', { utmSource: source, classification: 'browser' }))).toMatchObject([
+      'paid',
+      { surface: 'telegram', period: '6month', classification: 'browser' },
+    ]);
   });
 
   it('the welcome page: every upgrade link it renders', { timeout: 60_000 }, () => {
@@ -68,10 +67,10 @@ describe('the tags and metadata keys it counts by are the ones the app writes', 
     expect(links.length).toBeGreaterThan(0);
     for (const q of links) {
       const interval = q.get('interval') as BillingInterval;
-      expect(classify(buildCheckoutMetadata('starter', interval, { utmSource: q.get('utm_source') ?? undefined }))).toMatchObject({
-        surface: 'welcome',
-        period: interval,
-      });
+      expect(classify(buildCheckoutMetadata('starter', interval, { utmSource: q.get('utm_source') ?? undefined }))).toMatchObject([
+        'paid',
+        { surface: 'welcome', period: interval },
+      ]);
     }
   });
 

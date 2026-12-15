@@ -9,13 +9,14 @@ owed-read-runner.py runs it when the registry row is due, and it prints
     OWED_READ_VERDICT=PASS|FAIL|INDETERMINATE
 
 ── THE RULE (pre-registered in the wave's spec, CH2 — this file implements it, never retunes it) ──
-  counts   a Stripe subscription created in [WINDOW_START, WINDOW_END), unless it is `incomplete` or
-           `incomplete_expired` (its first payment never went through), whose checkout carried the `utm_source`
-           `tg_bot` (Telegram) or one that starts with `welcome_page` (the welcome page)
+  counts   a Stripe subscription created in [WINDOW_START, WINDOW_END) whose checkout carried the `utm_source`
+           `tg_bot` (Telegram) or one that starts with `welcome_page` (the welcome page), unless it is `incomplete`
+           or `incomplete_expired` (its first payment never went through) or it ended within 24 h of its creation
+           (bought and undone: listed apart, never counted)
   PASS     at least one
   FAIL     none, with every page read
   INDETERMINATE  no key, a Stripe error, a page it could not read, or anything it could not parse
-  The window ends at the row's not_before even when the read runs later, so a late run counts the same rows.
+  The window ends at the row's not_before even when the read runs later, so a late run reads the same 120 days.
 
 WHERE A SUBSCRIPTION'S SOURCE IS. The checkout writes its metadata on the Checkout Session and, since 39967b74, on
 the subscription too, with `tier` always in it. A subscription without `tier` is older than that (or had no
@@ -50,6 +51,7 @@ WINDOW_END = "2027-04-13T15:31:23Z"
 TELEGRAM = "tg_bot"
 WELCOME = "welcome_page"                    # alone, or with `_<the visitor's own source>` after it
 NEVER_PAID = ("incomplete", "incomplete_expired")
+UNDONE_WITHIN_S = 24 * 3600                 # ended sooner than this after it was created: bought and undone
 # What the registry row's `anchors` must hold beside `t5_live_at`. The registry is inert data that arrives by
 # declaration-sync: a row can SELECT this read, never retune it. Only a --sandbox run may move the window.
 ANCHORS = {"window_start": WINDOW_START, "window_end": WINDOW_END}
@@ -66,11 +68,12 @@ CONTAINER = "crypto-quant-signal-mcp-mcp-server-1"
 LIVE_KEY_RE = re.compile(r"[rs]k_live_[A-Za-z0-9_]+")
 
 SURFACES = ("telegram", "welcome")
+LISTS = ("paid", "ended_within_24h")        # the rows reported: those that count, those only the 24 h rule keeps out
 DASHBOARD_TZ = timezone(timedelta(hours=8))
 OPENED_LABEL = "unverified: any GET of /signup?plan= opens one"
-INSTRUMENT = ("Stripe subscriptions, status=all except incomplete and incomplete_expired, Stripe-Version %s; surface, "
-              "period and classification from the checkout's own metadata; dates are UTC+8, as the Stripe dashboard "
-              "shows them" % STRIPE_VERSION)
+INSTRUMENT = ("Stripe subscriptions, status=all except incomplete and incomplete_expired, less those that ended within "
+              "24 h of their creation; Stripe-Version %s; surface, period and classification from the checkout's own "
+              "metadata; dates are UTC+8, as the Stripe dashboard shows them" % STRIPE_VERSION)
 NOTE = ("T5 carries a See-Pro reader's own UTM to checkout again (the baseline window's See Pro link carried it; from "
         "W1 live 2026-12-14T13:16:52Z until T5 live it was dropped); `welcome_page` attribution comes from the upgrade "
         "buttons in both windows; nothing is compared beyond ≥ 1.")
@@ -134,6 +137,11 @@ def field(obj, name, kind):
     return value
 
 
+def nullable(obj, name, kind):
+    """`field`, where Stripe documents null as an answer. A missing field is still not one."""
+    return None if isinstance(obj, dict) and name in obj and obj[name] is None else field(obj, name, kind)
+
+
 def surface_of(metadata):
     source = metadata.get("utm_source") or ""
     if source == TELEGRAM:
@@ -152,15 +160,20 @@ def period_of(sub, metadata):
 
 
 def classify(sub, from_session, start, end):
-    """Pure. One subscription -> its row {date, surface, period, classification}, or None when it does not count.
-    `from_session` is its Checkout Session's metadata, {} when the subscription carries the checkout's own copy."""
-    created, status = field(sub, "created", int), field(sub, "status", str)
+    """Pure. One subscription -> (the one of LISTS it goes in, its row), or None. In `paid` the row is {date, surface,
+    period, classification, status}; in `ended_within_24h`, where only that rule keeps it from counting, {date,
+    surface}. `from_session` is its Checkout Session's metadata, {} when the subscription carries the checkout's own
+    copy."""
+    created, status, ended = field(sub, "created", int), field(sub, "status", str), nullable(sub, "ended_at", int)
     metadata = dict(from_session, **field(sub, "metadata", dict))
     surface = surface_of(metadata)
     if not start <= created < end or status in NEVER_PAID or surface is None:
         return None
-    return {"date": datetime.fromtimestamp(created, DASHBOARD_TZ).strftime("%Y-%m-%d"), "surface": surface,
-            "period": period_of(sub, metadata), "classification": metadata.get("classification")}
+    row = {"date": datetime.fromtimestamp(created, DASHBOARD_TZ).strftime("%Y-%m-%d"), "surface": surface}
+    if ended is not None and ended - created < UNDONE_WITHIN_S:
+        return "ended_within_24h", row
+    return "paid", dict(row, period=period_of(sub, metadata), classification=metadata.get("classification"),
+                        status=status)
 
 
 # ── reading Stripe ───────────────────────────────────────────────────────────────────────────
@@ -220,9 +233,7 @@ def every_row(get, url, params):
 
 def session_metadata(session):
     """Stripe allows null here, on a Checkout Session only: it names no source."""
-    if isinstance(session, dict) and "metadata" in session and session["metadata"] is None:
-        return {}
-    return field(session, "metadata", dict)
+    return nullable(session, "metadata", dict) or {}
 
 
 def missing_copy(get, sub):
@@ -240,8 +251,8 @@ def evaluate(get, start, end):
     """-> (PASS|FAIL, what it found). Anything unread raises."""
     created = {"created[gte]": start, "created[lt]": end}
     subs = every_row(get, SUBSCRIPTIONS, dict(created, status="all"))
-    rows = [classify(sub, missing_copy(get, sub), start, end) for sub in subs]
-    paid = sorted((row for row in rows if row), key=lambda row: row["date"])
+    placed = [classify(sub, missing_copy(get, sub), start, end) for sub in subs]
+    paid, undone = (sorted((p[1] for p in placed if p and p[0] == name), key=lambda row: row["date"]) for name in LISTS)
     opened = [surface_of(session_metadata(session)) for session in every_row(get, CHECKOUT_SESSIONS, created)
               if start <= field(session, "created", int) < end]
     verdict = "PASS" if paid else "FAIL"
@@ -250,9 +261,9 @@ def evaluate(get, start, end):
         # The runner's page prints each leg's verdict and its first three values.
         "legs": {"opened_checkouts": dict({"verdict": "REPORTED", "label": OPENED_LABEL},
                                           **{s: opened.count(s) for s in SURFACES}),
-                 "paid_checkouts": dict({"verdict": verdict},
+                 "paid_checkouts": dict({"verdict": verdict, "ended_within_24h": len(undone)},
                                         **{s: sum(row["surface"] == s for row in paid) for s in SURFACES})},
-        "paid": paid,
+        "paid": paid, "ended_within_24h": undone,
         "six_month_share": round(six_month / len(paid), 3) if paid else None,
         "instrument": INSTRUMENT, "note": NOTE,
     }
@@ -265,11 +276,13 @@ def metrics_json(metrics):
 
 
 def fit_metrics(metrics):
-    """<= METRICS_MAX_BYTES: list fewer paid rows and say how many are missing. The counts stay whole."""
-    listed, total = metrics.get("paid", []), len(metrics.get("paid", []))
-    while listed and len(metrics_json(metrics)) > METRICS_MAX_BYTES:
-        listed = listed[:-1]
-        metrics = dict(metrics, paid=listed, paid_not_listed=total - len(listed))
+    """<= METRICS_MAX_BYTES: list fewer rows, each time one off the longer list, and say how many are missing. The
+    counts stay whole."""
+    whole = {name: len(metrics[name]) for name in LISTS}
+    while len(metrics_json(metrics)) > METRICS_MAX_BYTES and any(metrics[name] for name in LISTS):
+        longer = max(LISTS, key=lambda name: len(metrics[name]))
+        rows = metrics[longer][:-1]
+        metrics = dict(metrics, **{longer: rows, longer + "_not_listed": whole[longer] - len(rows)})
     return metrics
 
 
@@ -316,7 +329,7 @@ def main(argv=None):
 # ── Self-test ────────────────────────────────────────────────────────────────────────────────
 
 # Floor = the measured check count, so removing any scenario trips it.
-_SELF_TEST_MIN_CHECKS = 63
+_SELF_TEST_MIN_CHECKS = 77
 
 
 class _FakeStripe(urllib.request.BaseHandler):
@@ -387,7 +400,7 @@ def self_test():
             metadata["utm_source"] = source
         recurring = {"interval": "month", "interval_count": 6 if interval == "6month" else 1}
         sub = {"id": "sub_synthetic_%d" % n, "customer": "cus_synthetic_%d" % n, "created": created, "status": status,
-               "metadata": metadata if copied else {},
+               "ended_at": None, "metadata": metadata if copied else {},
                "items": {"data": [{"price": {"unit_amount": 987654, "recurring": recurring}}]}}
         return dict(sub, **over), opened(created - 60, source, subscription=sub["id"], metadata=metadata)
 
@@ -419,9 +432,10 @@ def self_test():
 
     # ── PASS ──
     v, m, _ = read([checkout(epoch("2027-02-03T04:05:06Z"))])
-    check("PASS: one Telegram 6-month checkout, with its date, surface, period and classification",
+    check("PASS: one Telegram 6-month checkout, with its date, surface, period, classification and status",
           lambda: v == "PASS" and m["paid"] == [{"date": "2027-02-03", "surface": "telegram", "period": "6month",
-                                                 "classification": "browser"}] and m["six_month_share"] == 1.0)
+                                                 "classification": "browser", "status": "active"}]
+          and m["six_month_share"] == 1.0)
     v, m, _ = read([checkout(mid, "welcome_page", "month"), checkout(mid, "welcome_page_x"), checkout(mid)])
     check("PASS: the welcome page counts by either form of its tag, beside Telegram; the 6-month share is 2 of 3",
           lambda: v == "PASS" and counts(m) == (1, 2) and m["six_month_share"] == 0.667)
@@ -429,18 +443,46 @@ def self_test():
     check("the window's first and last seconds count", lambda: v == "PASS" and counts(m) == (2, 0))
     paid_statuses = ("active", "past_due", "canceled", "unpaid", "trialing", "paused")
     v, m, _ = read([checkout(mid, status=s) for s in paid_statuses])
-    check("every status but the two counts, canceled ones included", lambda: v == "PASS" and counts(m) == (6, 0))
+    check("every status but the two counts, canceled ones included, and each row says which",
+          lambda: v == "PASS" and counts(m) == (6, 0)
+          and sorted(r["status"] for r in m["paid"]) == sorted(paid_statuses))
     v, m, sent = read([checkout(start)] + [checkout(mid + i, "landing") for i in range(2 * PAGE_ROWS + 5)])
     check("the one that counts is on the third page, and it is read",
           lambda: v == "PASS" and counts(m) == (1, 0) and sum("status" in query(r) for r in sent) == 3)
     v, m, _ = read([checkout(epoch("2027-01-09T22:00:00Z"))])
     check("a date is the Stripe dashboard's day, UTC+8", lambda: m["paid"][0]["date"] == "2027-01-10")
 
+    # ── bought and undone within a day ──
+    sold = epoch("2027-02-03T04:05:06Z")
+    for lasted, seconds in (("10 minutes", 600), ("one second less than 24 h", 86399)):
+        v, m, _ = read([checkout(sold, status="canceled", ended_at=sold + seconds)])
+        check("FAIL: one that ended %s after its creation is listed with its date and surface, not counted" % lasted,
+              lambda: v == "FAIL" and m["ended_within_24h"] == [{"date": "2027-02-03", "surface": "telegram"}]
+              and m["paid"] == [] and m["six_month_share"] is None and m["legs"]["paid_checkouts"] == {
+                  "verdict": "FAIL", "telegram": 0, "welcome": 0, "ended_within_24h": 1})
+    for how, ended in (("ended exactly 24 h later", sold + 86400), ("ended 47 days later", sold + 47 * 86400),
+                       ("has not ended", None)):
+        v, m, _ = read([checkout(sold, status="canceled" if ended else "active", ended_at=ended)])
+        check("PASS: one that %s counts" % how,
+              lambda: v == "PASS" and counts(m) == (1, 0) and m["ended_within_24h"] == []
+              and m["legs"]["paid_checkouts"]["ended_within_24h"] == 0)
+    v, m, _ = read([checkout(sold, "landing", ended_at=sold + 600), checkout(start - 1, ended_at=start + 600),
+                    checkout(sold, status="incomplete_expired", ended_at=sold + 600),
+                    checkout(end, ended_at=end + 600)], ignore_created=True)
+    check("FAIL: nothing is listed there that would not have counted anyway",
+          lambda: v == "FAIL" and m["ended_within_24h"] == [])
+    v, m, _ = read([checkout(sold), checkout(sold, "welcome_page", ended_at=sold + 600, items=None),
+                    checkout(start, "welcome_page", ended_at=start + 600)])
+    check("beside one that counts, each is listed, oldest first, and needs no readable price",
+          lambda: v == "PASS" and counts(m) == (1, 0) and m["six_month_share"] == 1.0
+          and m["ended_within_24h"] == [{"date": "2026-12-14", "surface": "welcome"},
+                                        {"date": "2027-02-03", "surface": "welcome"}])
+
     # ── where the source is ──
     v, m, _ = read([checkout(epoch("2027-02-03T04:05:06Z"), interval="month", copied=False, items=None)])
     check("a subscription without the checkout's copy is read from its session: source, period, classification",
           lambda: v == "PASS" and m["paid"] == [{"date": "2027-02-03", "surface": "telegram", "period": "month",
-                                                 "classification": "browser"}])
+                                                 "classification": "browser", "status": "active"}])
     v, m, _ = read([checkout(mid, "landing", copied=False)], [opened(mid)])
     check("the session read is that subscription's own, never another's", lambda: v == "FAIL")
     v, m, sent = read([checkout(mid, None)])
@@ -454,6 +496,8 @@ def self_test():
           lambda: v == "PASS" and m["legs"]["opened_checkouts"]["telegram"] == 1)
     v, m, _ = read([(blank, opened(mid, subscription=blank["id"], metadata=None))])
     check("nor does one found for a subscription without the copy", lambda: v == "FAIL")
+    v, m, _ = read([checkout(mid)], [{k: value for k, value in opened(mid).items() if k != "metadata"}])
+    check("INDETERMINATE: a session without the field at all", lambda: v == "INDETERMINATE" and "metadata" in m["reason"])
     sub, session = checkout(mid, copied=False)
     v, m, _ = read([(sub, session)], [dict(session, id="cs_synthetic_twin")])
     check("INDETERMINATE: one subscription with two sessions", lambda: v == "INDETERMINATE")
@@ -513,11 +557,16 @@ def self_test():
     v, m, sent = read(answer=lambda n, request: (200, endless, {}))
     check("INDETERMINATE: more pages than it will read",
           lambda: v == "INDETERMINATE" and len(sent) == MAX_PAGES and "pages" in m["reason"])
-    for name, value in (("created", "1799000000"), ("status", None), ("metadata", [])):
+    for name, value in (("created", "1799000000"), ("status", None), ("metadata", []), ("ended_at", "1799000000"),
+                        ("ended_at", 1799000000.5), ("ended_at", False)):
         body = json.dumps({"data": [dict(checkout(mid)[0], **{name: value})], "has_more": False}).encode()
         v, m, _ = read(answer=answers(200, body))
-        check("INDETERMINATE: a subscription whose `%s` cannot be parsed" % name,
+        check("INDETERMINATE: a subscription whose `%s` is %r" % (name, value),
               lambda: v == "INDETERMINATE" and name in m["reason"])
+    without = {k: value for k, value in checkout(mid)[0].items() if k != "ended_at"}
+    v, m, _ = read(answer=answers(200, json.dumps({"data": [without], "has_more": False}).encode()))
+    check("INDETERMINATE: a subscription without `ended_at`: null there is an answer, a missing one is not",
+          lambda: v == "INDETERMINATE" and "ended_at" in m["reason"])
     v, m, sent = read([checkout(mid)], answer=answers(302, Location=CHECKOUT_SESSIONS))
     check("INDETERMINATE: a redirect is not followed, so the key is never sent on",
           lambda: v == "INDETERMINATE" and "HTTP 302" in m["reason"] and len(sent) == 1)
@@ -602,9 +651,17 @@ def self_test():
               "verdict": "REPORTED", "label": "unverified: any GET of /signup?plan= opens one",
               "telegram": 2, "welcome": 1})
     v, m, _ = read([checkout(mid + i, "tg_bot" if i % 2 else "welcome_page") for i in range(300)])
-    check("the metrics stay within 4 KiB: the counts are whole, and the rows left out are counted",
+    check("the metrics stay within 4 KiB: the counts are whole, and the rows not listed are counted",
           lambda: v == "PASS" and counts(m) == (150, 150) and len(metrics_json(m)) <= METRICS_MAX_BYTES
           and m["paid_not_listed"] > 0 and len(m["paid"]) + m["paid_not_listed"] == 300)
+    for kept in (200, 2):
+        v, m, _ = read([checkout(mid + i, ended_at=None if i < kept else mid + i + 600) for i in range(300)])
+        check("so do they with two long lists, %d rows that count and %d that ended early" % (kept, 300 - kept),
+              lambda: v == "PASS" and len(metrics_json(m)) <= METRICS_MAX_BYTES and counts(m) == (kept, 0)
+              and m["legs"]["paid_checkouts"]["ended_within_24h"] == 300 - kept
+              and len(m["paid"]) + m.get("paid_not_listed", 0) == kept and len(m["paid"]) >= 2
+              and len(m["ended_within_24h"]) + m["ended_within_24h_not_listed"] == 300 - kept
+              and len(m["ended_within_24h"]) >= 2)
     reserved = ("read_id", "wave", "not_before", "expires_at", "attempt", "expired", "script", "duration_s",
                 "runner_reason")
     check("the metrics use none of the runner's own keys", lambda: not [k for k in m if k in reserved])
