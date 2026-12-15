@@ -23,6 +23,9 @@
 # convention; ~0.1% of hashes are true double-writes) to its one signal_scorer_inputs row
 # (uq_signal_scorer_inputs_hash_exchange). The cell is the scorer row's (timeframe, regime) — the call's own.
 # A v3 row with no scorer row cannot be shown to be inside an F cell, so it counts as outside.
+# A row an AOE route served counts as its BASE call: the side and the id the current rule would have served, decoded
+# from the route's suffix in its config id (src/lib/aoe-router.ts `baseCallOf`). So every counter holds while routes are
+# live, and a suffix that does not decode is a wrong_config. The routes themselves: aoe-route-switch-proof.sh.
 #
 # Verdict — exactly one terminal line; callers gate on the TOKEN, never the exit code:
 #   SWITCH_PROOF=PASS           exit 0   the first five are 0, f_served ≥ 30 and every f_served_<tf> ≥ 30
@@ -87,6 +90,9 @@ switched_covered() {
   return 0
 }
 
+# A routed config id; its one group is the base side. Spliced into SQL.
+ROUTED_ID='^[0-9a-f]{64}\.aoe\.[A-Z0-9]+\.[0-9]+[mhd]\.(long|short)\.[0-9a-f]{64}$'
+
 # proof_sql <since> <expect> <cells-array-literal> <space-separated switched tfs> → the whole read-only session on stdout.
 proof_sql() {
   local since="$1" expect="$2" cells="$3" switched="$4" tf per_tf=''
@@ -98,9 +104,14 @@ UNION ALL SELECT 'COUNT f_served_$tf=' || (SELECT count(*) FROM j WHERE f_decisi
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '120s';
 SELECT 'TOKEN current_user=' || current_user || ' transaction_read_only=' || current_setting('transaction_read_only');
-WITH s_all AS (
-  SELECT id, signal, timeframe, signal_hash, exchange, verdict_rule_version, rule_config_id
+WITH s_raw AS (
+  SELECT id, signal, timeframe, signal_hash, exchange, verdict_rule_version, rule_config_id,
+         CASE substring(rule_config_id from '$ROUTED_ID') WHEN 'long' THEN 'BUY' WHEN 'short' THEN 'SELL' END AS base_signal
   FROM signals WHERE created_at >= $since
+), s_all AS (
+  SELECT id, CASE WHEN signal <> base_signal THEN base_signal ELSE signal END AS signal, timeframe, signal_hash, exchange, verdict_rule_version,
+         CASE WHEN signal <> base_signal THEN left(rule_config_id, 64) ELSE rule_config_id END AS rule_config_id
+  FROM s_raw
 ), s_first AS (
   SELECT DISTINCT ON (coalesce(signal_hash, 'id:' || id::text), exchange) *
   FROM s_all ORDER BY coalesce(signal_hash, 'id:' || id::text), exchange, id
@@ -294,12 +305,57 @@ self_test() {
   [ "$(printf '%s\n' "$sql" | grep -c 'COUNT f_served_')" -eq 2 ] || fails+=('SQL carries a per-timeframe COUNT beyond --switched')
   [ "$(proof_sql 1700000000 "$id64" "$cells" '' | grep -c 'COUNT f_served_')" -eq 0 ] || fails+=('--switched none still emits a per-timeframe COUNT')
 
+  # ── every line of that SQL, word for word: a counter whose rule changes, or the decode of a routed row, must be
+  #    changed here too. What the rules MEAN is proven on a real Postgres by tests/unit/aoe-route-switch-proof.test.ts ──
+  cat > "$tmp/want" <<WANT
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '120s';
+SELECT 'TOKEN current_user=' || current_user || ' transaction_read_only=' || current_setting('transaction_read_only');
+WITH s_raw AS (
+  SELECT id, signal, timeframe, signal_hash, exchange, verdict_rule_version, rule_config_id,
+         CASE substring(rule_config_id from '^[0-9a-f]{64}\.aoe\.[A-Z0-9]+\.[0-9]+[mhd]\.(long|short)\.[0-9a-f]{64}\$') WHEN 'long' THEN 'BUY' WHEN 'short' THEN 'SELL' END AS base_signal
+  FROM signals WHERE created_at >= 1700000000
+), s_all AS (
+  SELECT id, CASE WHEN signal <> base_signal THEN base_signal ELSE signal END AS signal, timeframe, signal_hash, exchange, verdict_rule_version,
+         CASE WHEN signal <> base_signal THEN left(rule_config_id, 64) ELSE rule_config_id END AS rule_config_id
+  FROM s_raw
+), s_first AS (
+  SELECT DISTINCT ON (coalesce(signal_hash, 'id:' || id::text), exchange) *
+  FROM s_all ORDER BY coalesce(signal_hash, 'id:' || id::text), exchange, id
+), j AS (
+  SELECT f.signal AS served, f.verdict_rule_version AS v, ssi.scorer_input_id AS ssi_id, ssi.timeframe AS tf,
+         ssi.timeframe || ':' || coalesce(ssi.regime, '') AS cell,
+         (ssi.timeframe || ':' || coalesce(ssi.regime, '')) = ANY (ARRAY['3m:TRENDING_UP','3m:TRENDING_DOWN']::text[]) AND ssi.trend_decisive IS TRUE AS f_decisive,
+         f.signal IS NOT DISTINCT FROM ssi.verdict_f AS served_f
+  FROM s_first f
+  LEFT JOIN signal_scorer_inputs ssi ON ssi.signal_hash = f.signal_hash AND ssi.exchange = f.exchange
+), b AS (
+  SELECT timeframe, regime, verdict_rule_version FROM band_signals WHERE created_at >= 1700000000
+)
+SELECT 'COUNT rows=' || (SELECT count(*) FROM s_all)
+UNION ALL SELECT 'COUNT keys=' || (SELECT count(*) FROM j)
+UNION ALL SELECT 'COUNT unjoined=' || (SELECT count(*) FROM j WHERE ssi_id IS NULL)
+UNION ALL SELECT 'COUNT wrong_config=' || (SELECT count(*) FROM s_all WHERE rule_config_id IS DISTINCT FROM '$id64')
+UNION ALL SELECT 'COUNT v1=' || ((SELECT count(*) FROM s_all WHERE verdict_rule_version = 1) + (SELECT count(*) FROM b WHERE verdict_rule_version = 1))
+UNION ALL SELECT 'COUNT v3_outside=' || (SELECT count(*) FROM j WHERE v = 3 AND NOT (coalesce(f_decisive, false) AND served_f))
+UNION ALL SELECT 'COUNT f_missed=' || (SELECT count(*) FROM j WHERE f_decisive AND (v IS DISTINCT FROM 3 OR NOT served_f))
+UNION ALL SELECT 'COUNT band_rows=' || (SELECT count(*) FROM b)
+UNION ALL SELECT 'COUNT band_v3_outside=' || (SELECT count(*) FROM b WHERE verdict_rule_version = 3 AND NOT ((timeframe || ':' || coalesce(regime, '')) = ANY (ARRAY['3m:TRENDING_UP','3m:TRENDING_DOWN']::text[])))
+UNION ALL SELECT 'COUNT f_served=' || (SELECT count(*) FROM j WHERE f_decisive AND v = 3 AND served_f)
+UNION ALL SELECT 'COUNT f_served_30m=' || (SELECT count(*) FROM j WHERE f_decisive AND v = 3 AND served_f AND tf = '30m')
+UNION ALL SELECT 'COUNT f_served_1h=' || (SELECT count(*) FROM j WHERE f_decisive AND v = 3 AND served_f AND tf = '1h')
+UNION ALL SELECT 'CELL ' || c || ' f_served=' || (SELECT count(*) FROM j WHERE f_decisive AND v = 3 AND served_f AND cell = c) FROM unnest(ARRAY['3m:TRENDING_UP','3m:TRENDING_DOWN']::text[]) AS c;
+ROLLBACK;
+WANT
+  printf '%s\n' "$sql" > "$tmp/got"
+  out="$(diff "$tmp/want" "$tmp/got")" || fails+=("the emitted SQL is not the pinned one:"$'\n'"$out")
+
   rm -rf "$tmp"
   if [ "${#fails[@]}" -gt 0 ]; then
     printf '  ✗ %s\n' "${fails[@]}" >&2
     echo 'SELF-TEST: FAIL'; echo 'SWITCH_PROOF_SELF_TEST=FAIL'; return 1
   fi
-  echo 'SELF-TEST: PASS (decide both ways incl. FAIL-outranks-thin; per-timeframe floor; parse refuses token/missing/duplicate/non-integer/empty; f-cells + switched whitelists, missing/uncovered --switched refused before the host; SQL shape: read-only, rollback, no outcome/label/write, every counter once, per-timeframe COUNTs scoped, --since on both tables)'
+  echo 'SELF-TEST: PASS (decide both ways incl. FAIL-outranks-thin; per-timeframe floor; parse refuses token/missing/duplicate/non-integer/empty; f-cells + switched whitelists, missing/uncovered --switched refused before the host; SQL shape: read-only, rollback, no outcome/label/write, every counter once, per-timeframe COUNTs scoped, --since on both tables; each counter rule and the routed-row decode pinned)'
   echo 'SWITCH_PROOF_SELF_TEST=PASS'; return 0
 }
 
