@@ -60,19 +60,26 @@ concurrency:
 
 jobs:
   deploy:
-    # OPS-SUITE-VERDICT-REPORTER-CHANNEL-W1 CH2 — a CEILING, not a budget.
+    # OPS-DEPLOY-CEILING-W1 — a BACKSTOP above every step budget, never what stops a slow run.
     #
-    # Measured 2026-08-22 with `gh api repos/AlgoVaultLabs/crypto-quant-signal-mcp/actions/runs/
-    # {id}/jobs` over the 20 most recent SUCCESSFUL `deploy` jobs on main:
-    #   n=20  min=198s  p50=257s  p95=335s  p99=335s  MAX=339s (5.7 min)
-    # 20 minutes is 3.54x that observed max. That is the instrument and the number together — a
-    # baseline without its instrument is meaningless, and this one must never be compared against
-    # a figure taken any other way.
+    # GitHub cancels the job at this number whatever step is running. At 20 minutes, with no budget
+    # on the suite step, a slow suite pushed that moment into the steps that touch the host.
     #
-    # Chosen to be well clear of a healthy run and still tight enough to kill a hang: the job had
-    # NO ceiling at all before this, so a wedged step ran to GitHub's 6-hour default while every
-    # concurrent session's deploy queued behind it.
-    timeout-minutes: 20
+    # Two measurements, one instrument: `gh api repos/AlgoVaultLabs/crypto-quant-signal-mcp/actions/
+    # runs/{id}/jobs`, `deploy` jobs on main, started_at to completed_at.
+    #   2026-08-22, the 20 most recent SUCCESSFUL jobs (OPS-SUITE-VERDICT-REPORTER-CHANNEL-W1 CH2):
+    #     p50=257s  max=339s  -> the 20-minute ceiling, 3.54x that max.
+    #   2026-12-15, the last 45 jobs WHATEVER their conclusion (2026-11-20 to 2026-12-14):
+    #     10 cancelled at 20.1 to 20.3 min, run 49377978433 inside `Deploy via SSH` itself.
+    #     Suite step max 17.6 min; `Deploy via SSH` max 227s; every other step together max 185s.
+    # A success-only sample cannot show a job outgrowing its ceiling, because a job over the ceiling
+    # is never a success: the 24 successes among those 45 stop at 1,200s. Sample every conclusion.
+    #
+    # THE RULE, pinned by tests/unit/deploy-ceiling.test.ts: the suite step and every ssh-exec step
+    # carry their own timeout-minutes, and this number is at least their sum + 10. Today 35 (2x the
+    # suite's max) + 11 + 11 + 10 = 67, rounded up. A slow suite then fails its own step, before a
+    # host is touched. Raising a step budget means raising this in the same commit.
+    timeout-minutes: 70
     runs-on: ubuntu-latest
     # OPS-DEPLOY-LANE-NETWORK-FREE-W1 — every run: step goes through scripts/ci/deploy-lane-shell.sh.
     # Outside the network-free gate window it execs exactly GitHub's own default (`bash -e {0}`).
@@ -122,6 +129,7 @@ jobs:
       # backend (no DATABASE_URL) mirrors the pre-push gate. A failure here fails the
       # job BEFORE the SSH-deploy step below, blocking the deploy.
       - name: Vitest suite (pre-deploy gate)
+        timeout-minutes: 35
         run: |
           # Pre-create the shared local SQLite DB by running ONE DB-touching suite in a
           # single worker first, so the parallel run never races the first fresh-DB open
