@@ -222,6 +222,18 @@ describe('the unit does Method 2, in its order', () => {
     expect(r.last).toBe('DEPLOY_RECREATE_VERDICT=OK');
   });
 
+  // --no-interpolate makes compose list them too (measured: OPS-DEPLOY-DB-SAFE-W1 review 2, finding 1).
+  it('leaves a service with `profiles:` alone, built here or not', { timeout: 60_000 }, () => {
+    const onDemand = {
+      job: { build: { context: '/x' }, profiles: ['debug'], volumes: [{ type: 'volume', source: 'x' }] },
+      tool: { image: 'tool', profiles: ['debug'] },
+    };
+    const r = deploy({ config: { name: 'p', services: { ...CONFIG.services, ...onDemand } } });
+    expect(r.did).toEqual(['interlock preempt', RECREATE, 'interlock catchup']);
+    expect(r.calls.filter((c) => !c.startsWith('systemd-run ') && /\b(job|tool)\b/.test(c))).toEqual([]);
+    expect(r.last).toBe('DEPLOY_RECREATE_VERDICT=OK');
+  });
+
   it('a database that will not start ends the deploy before the recreate', { timeout: 60_000 }, () => {
     const r = deploy({ rows: ROWS.map((x) => (x.svc === 'db' ? { ...x, state: 'exited' } : x)), flags: ['db-broken'] });
     expect(r.did).toEqual(['interlock preempt', '[900] docker compose up -d --no-recreate --no-deps db', 'interlock catchup']);

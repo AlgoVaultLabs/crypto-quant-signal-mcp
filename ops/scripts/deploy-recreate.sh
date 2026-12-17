@@ -100,11 +100,14 @@ live_compose() { pgrep -af '^(/[^ ]*/)?docker(-compose)? compose u[p] -d --build
 
 # The compose file as JSON in, one line per service out:
 # project|service|container name|built or stateful|mounts or -
+# A service with `profiles:` runs on demand only. --no-interpolate lists it too, so it is skipped here.
 plan() {
   python3 -I -S -c '
 import json, re, sys
 c = json.load(sys.stdin)
 for svc, s in sorted(c["services"].items()):
+    if s.get("profiles"):
+        continue
     name = s.get("container_name") or "-".join((c["name"], svc, "1"))
     row = [c["name"], svc, name, "stateful" if s.get("build") is None else "built"]
     if not all(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]*", word) for word in row):
