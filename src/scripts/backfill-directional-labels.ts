@@ -33,6 +33,7 @@ import { dbQuery, dbExec } from '../lib/performance-db.js';
 import { runScript } from '../lib/script-lifecycle.js';
 import { getAdapter } from '../lib/exchange-adapter.js';
 import { HlMarketUnavailableError } from '../lib/adapters/hyperliquid.js';
+import { historyMetaOf } from '../lib/adapters/_history-plan.js';
 import { runAsBatch, runAsCaller, WeightBudgetSkipError } from '../lib/upstream-weight-budget.js';
 import type { Candle, ExchangeId } from '../types.js';
 import {
@@ -111,9 +112,9 @@ export interface Cli {
    * eligible signal that lacks it — history included, ADD-ONLY (no `-v1` row is read, written or updated).
    */
   relabelV2: boolean;
-  /** `--relabel-v2` window: only signals with `created_at <= until` (epoch s). ALWAYS bounded by T_CUT
-   *  (`relabelUntil`): rows created after it are the fixed nightly's, so an unbounded relabel would chase the live
-   *  inflow and never converge. `--until` may lower the bound, never raise it. */
+  /** `--relabel-v2` window: only signals with `created_at <= until` (epoch s). Bounded by T_CUT (`relabelUntil`):
+   *  rows created after it are the fixed nightly's, so an unbounded relabel would chase the live inflow and never
+   *  converge. `--until` may lower the bound; it passes T_CUT only inside the declared OKX repair window. */
   until?: number;
   /** `--relabel-v2`: this process's OWN request ceiling per minute (ruling LRW-Q13: ≤ 50 % of the venue's
    *  documented limit, never above its batch cap). UNSET = the existing per-page pacing only. */
@@ -782,6 +783,22 @@ export function detectCapacityShortfall(
   };
 }
 
+/**
+ * Venues whose recent candle endpoint answers with the bars opening strictly AFTER the start it is asked for, so a
+ * page start on the candle grid loses the bar opening at it. Every page start but a range's first is on the grid.
+ * OKX: `/api/v5/market/candles?before=X`, measured 2026-09-29 from two vantages (vault
+ * `audits/OPS-ADAPTER-HISTORY-ANCHOR-W1-endpoint-truth.md`, P5). Its history endpoint keeps the start.
+ * The pager asks these venues from 1 ms earlier. No bar opens inside that millisecond, so nothing else moves.
+ */
+const START_EXCLUSIVE_VENUES: ReadonlySet<ExchangeId> = new Set<ExchangeId>(['OKX']);
+/**
+ * The same venues' adapter takes a recent page that begins up to this many bars after the start it was asked for (the
+ * routing guard in okx.ts `getCandles`, `startTime + 5 * barMs`). A start just past the recent page's reach therefore
+ * comes back without its first bars. Asked again from this many bars earlier, the guard refuses the recent page and
+ * the history endpoint answers, with the start in it.
+ */
+const RECENT_PAGE_SLACK_BARS = 5;
+
 /** Paginated ranged fetch [startMs, endMs] via the shared transport; stops at venue horizon. */
 async function fetchRangeInto(
   cache: Map<number, Candle>,
@@ -796,13 +813,19 @@ async function fetchRangeInto(
 ): Promise<boolean> {
   const tfMs = pageStepMs;
   const adapter = getAdapter(exchangeId);
+  const askEarlierMs = START_EXCLUSIVE_VENUES.has(exchangeId) ? 1 : 0;
   let cursor = startMs;
   let pages = 0;
   let answered = false; // the venue returned at least one candle — in range or not
   while (cursor <= endMs && pages < MAX_PAGES_PER_RANGE) {
     pages++;
     await ownRateGate();
-    const page = await adapter.getCandles(coin, timeframe, cursor, undefined, endMs);
+    let page = await adapter.getCandles(coin, timeframe, cursor - askEarlierMs, undefined, endMs);
+    // a recent page whose first bar opens a whole step or more after the start: the bars between exist, one page back
+    if (askEarlierMs > 0 && historyMetaOf(page)?.branch === 'R' && page[0].time - cursor >= tfMs) {
+      await ownRateGate();
+      page = await adapter.getCandles(coin, timeframe, cursor - RECENT_PAGE_SLACK_BARS * tfMs - askEarlierMs, undefined, endMs);
+    }
     if (!page || page.length === 0) break;
     answered = true;
     let maxTime = cursor;
@@ -1575,7 +1598,7 @@ export async function processRelabelGroup(
   const params: unknown[] = [g.exchange, g.coin, g.timeframe];
   const bounds: string[] = [];
   if (cli.since !== undefined) bounds.push(` AND created_at > ${Math.floor(cli.since)}`);
-  bounds.push(` AND created_at <= ${relabelUntil(cli.until)}`);
+  bounds.push(` AND created_at <= ${relabelUntil(cli.until, { venue: cli.venue, since: cli.since, nowS: Math.floor(ctx.nowMs / 1000) })}`);
   const sigs = await dbQuery<SignalRow>(
     `SELECT id, created_at, price_at_signal, signal, pfe_return_pct, mae_return_pct FROM signals
      WHERE exchange = $1 AND coin = $2 AND timeframe = $3
@@ -1704,7 +1727,7 @@ export async function processRelabelGroup(
 export async function mainRelabel(cli: Cli): Promise<void> {
   if (!cli.check) ensureTable(); // --check runs no DDL (an ALTER … IF NOT EXISTS still takes ACCESS EXCLUSIVE)
   setOwnRequestRate(cli.maxReqPerMin);
-  const until = relabelUntil(cli.until);
+  const until = relabelUntil(cli.until, { venue: cli.venue, since: cli.since, nowS: Math.floor(Date.now() / 1000) });
   const v2Specs = BARRIER_SPECS_V2.filter((v) => cli.specs.some((s) => s.tau === v.tau)).map((v) => v.spec);
   const orderNowS = Math.floor(Date.now() / 1000);
   const stepS = (tf: string) => servedStepMs('HL', tf) / 1000;

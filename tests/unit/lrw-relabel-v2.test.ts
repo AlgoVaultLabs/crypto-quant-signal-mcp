@@ -3,6 +3,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 
 // EDGE-LABELER-RACE-WINDOW-V2-W1 CH3 — the historical `-v2` relabel and the `race_gap_candles` annotation.
 // Drives the REAL processRelabelGroup / runAnnotation with the DB and the venue replaced at their seams. Every
@@ -105,6 +106,7 @@ import { buildRelabelGroupsSql, buildRelabelMissingSql, relabelUntil } from '../
 import { loadAnnotationSources, parseGapWorklists } from '../../src/scripts/lrw/annotation-sources.js';
 import { T_CUT_EPOCH, ADAPTER_PENDING_CELLS, ADAPTER_CELL } from '../../src/scripts/lrw/registered.js';
 import { BARRIER_SPECS, BARRIER_SPECS_V2, EVAL_CANDLES, TF_MS } from '../../src/scripts/directional-labeler.js';
+import { SERVED_VENUES } from '../../src/lib/tf-support.js';
 
 const M = 60_000;
 const H = 60 * M;
@@ -284,6 +286,59 @@ describe('--relabel-v2 — ADD-ONLY, every eligible signal, every refusal counte
     expect(relabelUntil(undefined)).toBe(Math.floor(T_CUT_EPOCH));
     expect(relabelUntil(1790000000)).toBe(1790000000);
     expect(() => relabelUntil(Math.floor(T_CUT_EPOCH) + 1)).toThrow(/above T_CUT/);
+  });
+
+  it('AOE-OKX-LABEL-REPAIR-W1: above T_CUT only for the declared repair window (OKX, --since at or above T_CUT, --until not in the future)', () => {
+    const cut = Math.floor(T_CUT_EPOCH);
+    const nowS = cut + 80 * 86_400;
+    const until = nowS - 3_600;
+    expect(relabelUntil(until, { venue: 'OKX', since: cut, nowS })).toBe(until);
+    expect(relabelUntil(nowS, { venue: 'OKX', since: cut + 5, nowS })).toBe(nowS);
+    const refused: Array<[string, number, { venue?: string; since?: number; nowS: number } | undefined]> = [
+      ['another venue', until, { venue: 'BYBIT', since: cut, nowS }],
+      ['no venue', until, { since: cut, nowS }],
+      ['no --since', until, { venue: 'OKX', nowS }],
+      ['--since below T_CUT', until, { venue: 'OKX', since: cut - 1, nowS }],
+      ['--until in the future', nowS + 1, { venue: 'OKX', since: cut, nowS }],
+      ['no window described', until, undefined],
+    ];
+    for (const [why, u, w] of refused) expect(() => relabelUntil(u, w), why).toThrow(/above T_CUT/);
+    for (const v of SERVED_VENUES.filter((x) => x !== 'OKX')) expect(() => relabelUntil(until, { venue: v, since: cut, nowS }), v).toThrow(/above T_CUT/);
+    // below T_CUT nothing changed, with or without a window
+    expect(relabelUntil(1790000000, { venue: 'BYBIT', nowS })).toBe(1790000000);
+    expect(relabelUntil(undefined, { venue: 'OKX', since: cut, nowS })).toBe(cut);
+  });
+
+  it('the repair window reaches both statements of a run, and a refused one reaches neither', async () => {
+    const cut = Math.floor(T_CUT_EPOCH);
+    const nowS = cut + 80 * 86_400;
+    const until = nowS - 3_600;
+    const argv = (venue: string, u: number) => ['--relabel-v2', '--venue', venue, '--since', String(cut), '--until', String(u)];
+    env.groupRows = [{ exchange: 'OKX', coin: 'BTC', timeframe: '1h', todo: '1', oldest: cut + 10 }];
+    env.sql.length = 0;
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(nowS * 1000));
+    try {
+      await mainRelabel(parseCli(argv('OKX', until)));
+      const reads = env.sql.filter((q) => q.includes('created_at <='));
+      expect(reads).toHaveLength(2); // the group list and the group's own signals
+      for (const q of reads) {
+        expect(q).toMatch(new RegExp(`created_at > ${cut}\\b`));
+        expect(q).toMatch(new RegExp(`created_at <= ${until}\\b`));
+      }
+      env.sql.length = 0;
+      await expect(mainRelabel(parseCli(argv('BYBIT', until)))).rejects.toThrow(/above T_CUT/);
+      await expect(mainRelabel(parseCli(argv('OKX', nowS + 1)))).rejects.toThrow(/above T_CUT/);
+      expect(env.sql.some((q) => q.includes('FROM signals'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      spy.mockRestore();
+    }
+  });
+
+  it('the completeness probe\'s SQL is byte-identical: the repair window never reaches the registered population', () => {
+    expect(createHash('sha256').update(buildRelabelMissingSql()).digest('hex')).toBe('b2982fc8c4f8811d0ecee4eb72609fec813cdf3120e24f3ef862fa7ed061921d');
   });
 
   it('the completeness probe is the group list\'s own eligibility, inlined, over all three τ up to T_CUT', () => {

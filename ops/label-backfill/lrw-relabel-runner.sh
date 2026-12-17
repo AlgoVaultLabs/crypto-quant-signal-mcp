@@ -4,7 +4,7 @@
 # launched with nohup, one process per venue; never cron, never the nightly's lock or log.
 #
 #   relabel   lrw-relabel-runner.sh --venue <V> [--since <epoch>] [--cap-min <n>] [--rate <req/min>]
-#                                   [--order depth-deadline] [--slot night|day]
+#                                   [--order depth-deadline] [--slot night|day] [--until <epoch>]
 #   annotate  lrw-relabel-runner.sh --annotate <host-path.csv.gz>[,<host-path.csv.gz>]
 # (the adapter-pending cell and T_CUT are pinned in the code — src/scripts/lrw/registered.ts — never flags)
 #
@@ -31,6 +31,9 @@
 #     hard stop at 17:45Z, never 02:15–06:31Z. Day-time deploys SIGTERM the pass (DB-state resume, add-only); a
 #     completed pass resets the wait count, so a day of deploys never exhausts it.
 #   * --order depth-deadline is passed through to the relabel (HL only, ruling LRW-Q17 rider 1).
+#   * --until <epoch> (AOE-OKX-LABEL-REPAIR-W1) is passed through for the declared repair window only: refused here
+#     without --venue OKX and --since, and refused again by the relabel itself if --since is below T_CUT or --until is
+#     in the future.
 # Prints one terminal line: LRW_RUNNER_VERDICT=CONVERGED | SLOT_END | MAX_PASSES | REFUSED | INDETERMINATE.
 # A deploy during a pass: the deploy interlock's `carry-labeler` row matches this process too (same script), so
 # it is SIGTERMed (checkpoint at the next group) and the runner resumes after the recreate. The 18–03Z
@@ -45,7 +48,7 @@ DAY_END_MIN=$((17 * 60 + 45))
 MAX_PASSES=8
 ERR_WAITS_MAX=20
 
-venue="" since="" cap="" rate="" annotate="" order="" slot="night"
+venue="" since="" cap="" rate="" annotate="" order="" until="" slot="night"
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || { echo "$1 needs a value" >&2; echo 'LRW_RUNNER_VERDICT=REFUSED'; exit 2; }
   case "$1" in
@@ -55,6 +58,7 @@ while [ $# -gt 0 ]; do
     --rate) rate="$2" ;;
     --annotate) annotate="$2" ;;
     --order) order="$2" ;;
+    --until) until="${2:-empty}" ;; # an empty value is refused below, never read as "no --until"
     --slot) slot="$2" ;;
     *) echo "unknown argument $1" >&2; echo 'LRW_RUNNER_VERDICT=REFUSED'; exit 2 ;;
   esac
@@ -97,6 +101,14 @@ pass_state() {
   echo converged
 }
 
+# until_refusal <venue> <since> <until> → why this --until is refused; empty when it is absent or allowed
+until_refusal() {
+  [ -n "$3" ] || return 0
+  [[ "$3" =~ ^[1-9][0-9]*$ ]] || { echo "--until needs an epoch in seconds"; return 0; }
+  [ "$1" = OKX ] || { echo "--until needs --venue OKX"; return 0; }
+  [ -n "$2" ] || { echo "--until needs --since"; return 0; }
+}
+
 self_test() {
   local ok=0 bad=0 hm want got
   for pair in "1110:465" "1380:195" "130:5" "135:0" "720:0" "1109:0" "0:135"; do
@@ -135,10 +147,32 @@ self_test() {
   local ox; ox="$(grep -E '^\[ -n "\$order" \] && flags\+=' "${BASH_SOURCE[0]}")"
   if [ "$(grep -c . <<<"$ox")" = 1 ] && grep -qF 'flags+=(--order "$order")' <<<"$ox"; then ok=$((ok + 1))
   else bad=$((bad + 1)); echo 'SELF-TEST: FAIL --order is not forwarded to the relabel'; fi
-  if [ "$bad" -eq 0 ] && [ "$ok" -ge 29 ]; then echo "LRW_RUNNER_SELFTEST: PASS ($ok checks)"; exit 0; fi
+  # --until: refused without --venue OKX and --since, allowed with both, and silent when absent
+  for pair in \
+    "OKX|1790754894|1797000000:" \
+    "BYBIT||:" \
+    "BYBIT|1790754894|1797000000:--until needs --venue OKX" \
+    "|1790754894|1797000000:--until needs --venue OKX" \
+    "OKX||1797000000:--until needs --since" \
+    "OKX|1790754894|soon:--until needs an epoch in seconds" \
+    "OKX|1790754894|empty:--until needs an epoch in seconds"; do
+    local v s u; want=${pair#*:}; IFS='|' read -r v s u <<<"${pair%%:*}"; got=$(until_refusal "$v" "$s" "$u")
+    if [ "$got" = "$want" ]; then ok=$((ok + 1)); else bad=$((bad + 1)); echo "SELF-TEST: FAIL until_refusal ${pair%%:*}: got '$got' want '$want'"; fi
+  done
+  # and it reaches the relabel: the ONE flags line that forwards it, and the ONE line that refuses
+  local ux; ux="$(grep -E '^\[ -n "\$until" \] && flags\+=' "${BASH_SOURCE[0]}")"
+  if [ "$(grep -c . <<<"$ux")" = 1 ] && grep -qF 'flags+=(--until "$until")' <<<"$ux"; then ok=$((ok + 1))
+  else bad=$((bad + 1)); echo 'SELF-TEST: FAIL --until is not forwarded to the relabel'; fi
+  local rx; rx="$(grep -E '^why="\$\(until_refusal ' "${BASH_SOURCE[0]}")"
+  if [ "$(grep -c . <<<"$rx")" = 1 ] && grep -qF '"$(until_refusal "$venue" "$since" "$until")"' <<<"$rx"; then ok=$((ok + 1))
+  else bad=$((bad + 1)); echo 'SELF-TEST: FAIL the --until refusal is not applied'; fi
+  if [ "$bad" -eq 0 ] && [ "$ok" -ge 38 ]; then echo "LRW_RUNNER_SELFTEST: PASS ($ok checks)"; exit 0; fi
   echo "LRW_RUNNER_SELFTEST: FAIL ($bad)"; exit 1
 }
 [ "${LRW_RUNNER_SELFTEST:-0}" = 1 ] && self_test
+
+why="$(until_refusal "$venue" "$since" "$until")"
+[ -z "$why" ] || { echo "$why" >&2; echo 'LRW_RUNNER_VERDICT=REFUSED'; exit 2; }
 
 mkdir -p "$LOGDIR"
 name="${venue:-annotate}"
@@ -204,9 +238,10 @@ flags=(--relabel-v2 --venue "$venue")
 [ -n "$since" ] && flags+=(--since "$since")
 [ -n "$rate" ] && flags+=(--max-req-per-min "$rate")
 [ -n "$order" ] && flags+=(--order "$order")
+[ -n "$until" ] && flags+=(--until "$until")
 started=$(date -u +%s)
 pass=1 err_waits=0
-log "START venue=$venue since=${since:-none} cap=${cap:-none} rate=${rate:-default} order=${order:-horizon-first} slot=$slot"
+log "START venue=$venue since=${since:-none} until=${until:-none} cap=${cap:-none} rate=${rate:-default} order=${order:-horizon-first} slot=$slot"
 while [ "$pass" -le "$MAX_PASSES" ]; do
   left="$(slot_minutes_left)"
   if [ -n "$cap" ]; then

@@ -7,9 +7,21 @@
 import { BARRIER_SPECS_V2 } from '../directional-labeler.js';
 import { T_CUT_EPOCH } from './registered.js';
 
-/** The relabel's upper bound on `created_at`: T_CUT, or a lower `--until`. Never above T_CUT. */
-export function relabelUntil(until: number | undefined): number {
+/** The ONE population the relabel may reach above T_CUT (AOE-OKX-LABEL-REPAIR-W1): OKX rows the nightly itself left
+ *  without a `-v2` while its pages lost a candle. The venue is a constant, never a flag's word alone. */
+const REPAIR_VENUE = 'OKX';
+
+/** True only for the declared repair window: OKX named, `--since` at or above T_CUT (so no row of the registered
+ *  population is in it), and `--until` not in the future (so the run has an end and never chases the live inflow). */
+function inRepairWindow(until: number, cut: number, w: { venue?: string; since?: number; nowS: number }): boolean {
+  return w.venue === REPAIR_VENUE && w.since !== undefined && w.since >= cut && until <= w.nowS;
+}
+
+/** The relabel's upper bound on `created_at`: T_CUT, or a lower `--until`. Above T_CUT only inside the declared
+ *  repair window, which a caller must describe in full; without `window` nothing above T_CUT is ever allowed. */
+export function relabelUntil(until: number | undefined, window?: { venue?: string; since?: number; nowS: number }): number {
   const cut = Math.floor(T_CUT_EPOCH);
+  if (until !== undefined && window !== undefined && inRepairWindow(until, cut, window)) return until;
   if (until !== undefined && until > cut) throw new Error(`--until ${until} is above T_CUT (${cut}) — the relabel's population ends at T_CUT`);
   return until ?? cut;
 }

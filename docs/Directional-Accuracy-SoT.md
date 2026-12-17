@@ -171,6 +171,16 @@ at a nightly, so the row lands at most `⌈lag / 24 h⌉` nightlies later — a 
 | WHITEBIT | 5m | 15m | 130 min | 1 |
 <!-- coarser-v1-lag:end -->
 
+**OKX page starts.** OKX's recent candle endpoint answers with the candles opening strictly after the start it is
+asked for, and the adapter also accepts a recent page that begins a few candles after that start. A page that starts
+on the candle grid therefore lost its first candle or candles, and `-v2` refused every row whose window or σ history
+held the hole. The labeller's pager asks OKX from one millisecond before the page start and keeps only candles at or
+after it; when the recent page still begins late, it asks once more from further back, and the history endpoint
+answers with the start included. The page requests to every other venue are unchanged. OKX signals created after the
+historical relabel's bound and before this correction are filled by the same relabel under one declared repair window
+(`relabelUntil` in `src/scripts/lrw/relabel-sql.ts`: OKX only, from that bound, never past the present), with the same
+rule and add-only writes.
+
 **Provenance column `race_gap_candles`** (migration 045): the number of served-grid slots of the row's true
 W-window absent from the candles it was raced on — NULL = not annotated; historical `-v1` rows carry a label-free
 replay's lower bound; rows the corrected labeller writes carry the live count (expected 0); `-v2` rows are 0 by
