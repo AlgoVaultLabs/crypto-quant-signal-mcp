@@ -41,10 +41,15 @@
 # refuses the rest; tests/unit/service-restart.test.ts reads this file and pins it.
 #
 # ── PAGES ───────────────────────────────────────────────────────────────────────────────────
-#   SERVICE_STOPPED        once per episode, at its outcome. A worse outcome in the same episode (it
-#                          was started, and later cannot be) pages once more. Two OK runs end the
-#                          episode and clear the alert, so the next one can page inside 24 h. A page
-#                          Telegram did not take is sent again: 30 runs in a row, then once an hour.
+#   SERVICE_STOPPED        once per container and failure, at its outcome. A worse outcome (it was
+#                          started, and later cannot be) pages once more. So does a new failure of a
+#                          container that was up for two runs in between. Two OK runs end the episode
+#                          and clear the alert, so the next one can page inside 24 h.
+#                          The page waits in the state file until the wrapper's marker says that
+#                          Telegram took it: 30 runs in a row, then once an hour. A page that still
+#                          waits goes out inside the next one.
+#                          A container set aside as `<name>.cut-<id>` is named on every page about
+#                          <name> while docker still has it.
 #   SERVICE_RESTART_BLIND  the third INDETERMINATE run in a row; at once when the state file cannot
 #                          be written, because the bound lives there.
 #
@@ -134,6 +139,7 @@ BLIND_RUNS, OK_RUNS, RESEND_EVERY = 3, 2, 30
 UP = ("running", "restarting", "paused")
 DOWN_STARTABLE = ("created", "exited", "dead")
 RESTARTED, STAYED_OUT, FAILED = 1, 2, 3
+PAGE_MAX, PENDING_HEAD = 3500, "\nAn earlier page that Telegram did not take:\n"
 
 
 def iso(epoch):
@@ -170,7 +176,8 @@ def contract(path, host):
 
 # -- the plan: one line per declared container, dependencies first --
 # name|up or down|state|candidate id|kind|other running containers of the service|half-made ones|
-# id of the older one a newer half-made one would replace|the others when it runs twice|status.
+# id of the older one a newer half-made one would replace|the others when it runs twice|
+# stopped ones set aside as <name>.cut-<id>|status.
 # `docker ps` prints CreatedAt in one zone and one width, so it sorts as text.
 def plan(table, names):
     rows = []
@@ -210,6 +217,8 @@ def plan(table, names):
         out[n] = {"up": kind == "up", "state": own["state"] if own else "absent", "cand": cand,
                   "kind": kind, "others": others, "left": left, "known": known, "aside": aside,
                   "twice": [r for r in others if kind == "up" and not r["oneoff"]],
+                  "kept": [r for r in rows if r["state"] not in UP
+                           and any(re.match(re.escape(n) + r"\.cut-[0-9a-f]+$", x) for x in r["names"])],
                   "status": own["status"] if own else ""}
     order, seen = [], set()
 
@@ -231,7 +240,8 @@ def plan(table, names):
         print("|".join((n, "up" if p["up"] else "down", p["state"], p["cand"]["id"] if p["cand"] else "",
                         p["kind"], " ".join(r["names"][0] for r in p["others"]),
                         " ".join(r["names"][0] for r in p["left"]), p["aside"]["id"] if p["aside"] else "",
-                        " ".join(r["names"][0] for r in p["twice"]), p["status"])))
+                        " ".join(r["names"][0] for r in p["twice"]),
+                        " ".join(r["names"][0] for r in p["kept"]), p["status"])))
 
 
 # -- the hold file: one future ISO time, at most 4 h ahead --
@@ -278,6 +288,7 @@ def sound(st):
             and (ep is None or (isinstance(ep, dict) and not set(new_episode(0)) - set(ep)
                                 and num(ep["opened"]) and num(ep["resends"])
                                 and nums(ep["seen"]) and nums(ep["acted"]) and nums(ep["paged"])
+                                and nums(ep["up"]) and num(ep["pending_at"])
                                 and (ep["pending"] is None or isinstance(ep["pending"], str)))))
 
 
@@ -290,6 +301,10 @@ def load(path):
     if not isinstance(st, dict):
         raise ValueError("shape")
     st = dict(fresh(), **st)
+    ep = st["ep"]
+    if isinstance(ep, dict) and not set(new_episode(0)) - set(ep) - {"up", "pending_at"}:
+        # An episode opened before OPS-PAGE-TRUTH-W1 has neither of the two.
+        st["ep"] = dict({"up": {}, "pending_at": ep["opened"]}, **ep)
     if not sound(st):
         raise ValueError("shape")
     return st
@@ -324,7 +339,10 @@ def recent(st, name, now):
 
 
 def new_episode(now):
-    return {"opened": int(now), "seen": {}, "acted": {}, "paged": {}, "pending": None, "resends": 0}
+    """seen, acted, paged and up are keyed by seen_key(). pending: the page Telegram has not taken,
+    written at pending_at."""
+    return {"opened": int(now), "seen": {}, "acted": {}, "paged": {}, "up": {}, "pending": None,
+            "pending_at": 0, "resends": 0}
 
 
 def take_start(path, name, now, since, most):
@@ -387,8 +405,10 @@ def page_body(host, verdict, log, events, now):
     out = ["\U0001F6D1 SERVICE_STOPPED \u2014 %s: %d service%s %s" % (host, n, "" if n == 1 else "s", what)]
     for e in events:
         mins = max(0, (e["until"] - e["since"]) // 60)
-        out.append("Condition: %s \u2014 %s %s (%d min). %s" % (
-            e["container"], "running twice, first seen" if e["twice"] else "down since", iso(e["since"]), mins, e["did"]))
+        kept = e["flags"].get("kept", "").replace(",", " ")
+        out.append("Condition: %s \u2014 %s %s (%d min). %s%s" % (
+            e["container"], "running twice, first seen" if e["twice"] else "down since", iso(e["since"]), mins, e["did"],
+            " The old container is kept as %s." % kept if kept else ""))
     # One line for every leftover, and first: compose stops at the first one it meets.
     left = [n for e in events for n in e["flags"].get("left", "").split(",") if n]
     steps = ["First remove what is left over, or the next docker compose up can fail on a name: docker rm %s"
@@ -404,6 +424,15 @@ def page_body(host, verdict, log, events, now):
     out.append("To keep a service stopped: monitoring-runbook.md, \"Service restart\" (hold file)")
     out.append("Source log: %s" % log)
     return "\n".join(out) + "\n"
+
+
+def merged(body, pending):
+    """The new page, with the one nobody has read yet under it. Telegram refuses a message of more
+    than 4096 characters, and a refused page would wait for ever."""
+    text = body + (PENDING_HEAD + pending if pending else "")
+    if len(text) <= PAGE_MAX:
+        return text
+    return text[:PAGE_MAX].rsplit("\n", 1)[0] + "\n(cut here: the log has what came before)\n"
 
 
 # events: name|rank|since|until|flags|workdir|did. A flag is a word, or word=name,name.
@@ -433,7 +462,38 @@ def seen_key(e):
     return e["container"] + (" twice" if e["twice"] else "")
 
 
-def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, down, total):
+def fired_at(marker):
+    """When Telegram last took a page: the wrapper writes the time into its marker only then.
+    None without a marker; 0 for one that cannot be read."""
+    try:
+        with open(marker, encoding="utf-8") as fh:
+            return int(fh.read().strip())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return 0
+
+
+def taken(ep, marker):
+    """Is the waiting page out? An older page's marker says nothing about this one."""
+    return (fired_at(marker) or 0) >= ep["pending_at"]
+
+
+def forget_repaired(ep, bad):
+    """Counts the runs in a row each container of the episode has been up. After two its failure is
+    over, so the next one pages. A start this job made and has not reported yet stays."""
+    for k in set(ep["seen"]) | set(ep["acted"]) | set(ep["paged"]):
+        ep["up"][k] = 0 if k in bad else ep["up"].get(k, 0) + 1
+        if ep["up"][k] < OK_RUNS:
+            continue
+        ep["seen"].pop(k, None)
+        if k in ep["paged"] or k not in ep["acted"]:
+            ep["acted"].pop(k, None)
+            ep["paged"].pop(k, None)
+            del ep["up"][k]
+
+
+def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, down, twice, kept, total, marker):
     now = int(now)
     st = load(path)
     st["starts"] = {n: r for n, r in ((n, recent(st, n, now)) for n in st["starts"]) if r}
@@ -457,6 +517,10 @@ def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, do
         st["out_since"] = None
 
     ep = st["ep"]
+    if ep and ep["pending"] and taken(ep, marker):
+        ep["pending"], ep["resends"] = None, 0  # the run that sent it was cut before it could say so
+    if ep and verdict != "INDETERMINATE":
+        forget_repaired(ep, set(down.split()) | {n + " twice" for n in twice.split()} | {seen_key(e) for e in events})
     if down or events:
         ep = ep or new_episode(now)
         for n in down.split() + [seen_key(e) for e in events if e["twice"]]:
@@ -465,9 +529,11 @@ def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, do
         if verdict == "OK":
             # Started by an earlier run that could not see it through. It runs now, and an episode
             # this job acted on never ends without its page.
+            aside = dict(w.split("=", 1) for w in kept.split())
             for n, since in sorted(ep["acted"].items()):
                 if n not in ep["paged"]:
-                    events.append({"container": n, "rank": RESTARTED, "since": since, "until": now, "flags": {},
+                    events.append({"container": n, "rank": RESTARTED, "since": since, "until": now,
+                                   "flags": {"kept": aside.get(n, "")},
                                    "twice": "", "workdir": "", "did": "An earlier run of this job started it; it runs now."})
         new = []
         for e in events:
@@ -476,16 +542,14 @@ def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, do
             if e["rank"] == STAYED_OUT and e["twice"] and ep["seen"][seen_key(e)] == now:
                 continue  # one look; FAILED had two
             e["since"] = e["since"] or ep["seen"].get(seen_key(e), now)
-            if e["rank"] > ep["paged"].get(e["container"], 0):
+            if e["rank"] > ep["paged"].get(seen_key(e), 0):
                 new.append(e)
+        page = False
         if new:
-            if ep["paged"]:
-                out.append("CLEAR_STOPPED a worse outcome in the same episode")
-            with open(body_path, "w", encoding="utf-8") as fh:
-                fh.write(page_body(host, verdict, log, new, now))
-            out.append("PAGE_STOPPED")
-            ep["paged"].update({e["container"]: e["rank"] for e in new})
-            ep["pending"], ep["resends"], episode = None, 0, True
+            # Saved as pending before anything is sent: a run killed on the way leaves it to the next.
+            ep["pending"] = merged(page_body(host, verdict, log, new, now), ep["pending"])
+            ep["pending_at"], ep["resends"], page, episode = now, 0, True, True
+            ep["paged"].update({seen_key(e): e["rank"] for e in new})
             metrics.update({"containers": " ".join(e["container"] for e in new),
                             "outcome": max(e["rank"] for e in new),
                             "since": iso(min(e["since"] for e in new)),
@@ -493,23 +557,18 @@ def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, do
                             "starts_6h": sum(len(recent(st, e["container"], now)) for e in new)})
         elif ep["pending"]:
             ep["resends"] += 1
-            if ep["resends"] <= RESEND_EVERY or ep["resends"] % RESEND_EVERY == 0:
-                with open(body_path, "w", encoding="utf-8") as fh:
-                    fh.write(ep["pending"])
-                out.append("PAGE_STOPPED")
-                ep["pending"] = None
-        if verdict != "OK":
-            st["ok"] = 0
-        else:
-            st["ok"] += 1
-            unsent = ep["pending"] or "PAGE_STOPPED" in out
-            if not ep["paged"]:
-                ep = None
-            elif st["ok"] >= OK_RUNS and not unsent:
+            page = ep["resends"] <= RESEND_EVERY or ep["resends"] % RESEND_EVERY == 0
+        if page:
+            if fired_at(marker) is not None:  # the wrapper would keep quiet for 24 h after the older page
+                out.append("CLEAR_STOPPED another page follows")
+            with open(body_path, "w", encoding="utf-8") as fh:
+                fh.write(ep["pending"])
+            out.append("PAGE_STOPPED")
+        st["ok"] = st["ok"] + 1 if verdict == "OK" else 0
+        if verdict == "OK" and not ep["pending"] and (st["ok"] >= OK_RUNS or not ep["paged"]):
+            if fired_at(marker) is not None:
                 out.append("CLEAR_STOPPED running again for %d runs" % OK_RUNS)
-                ep = None
-            if ep is None:
-                st["ok"] = 0
+            ep, st["ok"] = None, 0
     st["ep"] = ep
 
     if episode or st["day"] != iso(now)[:10]:
@@ -526,18 +585,23 @@ def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, do
         print(o)
 
 
-def undelivered(path, body_path):
-    """The wrapper writes its marker only when Telegram took the message. No marker: send again."""
+def settle(path, marker):
+    """After a send: a page Telegram took no longer waits. Without the wrapper's folder nobody can
+    tell, and the page counts as sent."""
     st = load(path)
-    with open(body_path, encoding="utf-8") as fh:
-        st["ep"]["pending"] = fh.read()
-    save(path, st)
-    print("retry on the next run" if st["ep"]["resends"] < RESEND_EVERY else "retry every %d runs" % RESEND_EVERY)
+    ep = st["ep"]
+    if not ep or not ep["pending"]:
+        return
+    if taken(ep, marker) or not os.path.isdir(os.path.dirname(marker)):
+        ep["pending"], ep["resends"] = None, 0
+        save(path, st)
+    else:
+        print("retry on the next run" if ep["resends"] < RESEND_EVERY else "retry every %d runs" % RESEND_EVERY)
 
 
 OPS = {"contract": contract, "plan": lambda t, n: plan(t, n.split()), "hold": hold, "facts": facts,
        "state-ready": state_ready, "take-start": take_start, "close": close,
-       "undelivered": undelivered}
+       "settle": settle}
 OPS[sys.argv[1]](*sys.argv[2:])
 PY
 }
@@ -602,11 +666,14 @@ down_names() { awk -F'|' '$2 == "down" { printf "%s ", $1 }' <<< "$PLAN"; }
 twice_names() { awk -F'|' '$9 != "" { printf "%s ", $1 }' <<< "$PLAN"; }
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 
-# Sets P_STATE P_ID P_KIND P_OTHERS P_LEFT P_ASIDE P_TWICE P_UP for one container of the current plan.
+# "name=old,old " for each container with an old one set aside.
+kept_names() { awk -F'|' '$10 != "" { gsub(" ", ",", $10); printf "%s=%s ", $1, $10 }' <<< "$PLAN"; }
+
+# Sets P_STATE P_ID P_KIND P_OTHERS P_LEFT P_ASIDE P_TWICE P_KEPT P_UP for one container of the plan.
 pick() { # pick <name>
   local row
   row="$(awk -F'|' -v n="$1" '$1 == n' <<< "$PLAN")"
-  IFS='|' read -r _ P_UP P_STATE P_ID P_KIND P_OTHERS P_LEFT P_ASIDE P_TWICE _ <<< "$row"
+  IFS='|' read -r _ P_UP P_STATE P_ID P_KIND P_OTHERS P_LEFT P_ASIDE P_TWICE P_KEPT _ <<< "$row"
 }
 
 # Sets F_SINCE F_NEVER F_EXIT F_DIR for a container id; empty when there is none.
@@ -619,9 +686,9 @@ read_facts() { # read_facts <id>
   IFS='|' read -r F_SINCE F_NEVER F_EXIT F_DIR <<< "$line"
 }
 
-event() { # event <name> <rank: 1 restarted, 2 stayed out, 3 failed> <flags> <what the job did>
+event() { # event <name, the one picked> <rank: 1 restarted, 2 stayed out, 3 failed> <flags> <what the job did>
   local did="${4//$'\n'/ }"
-  printf '%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$F_SINCE" "$(now_s)" "$3" "$F_DIR" "${did//|/ }" >> "$WORK/events"
+  printf '%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$F_SINCE" "$(now_s)" "$3${P_KEPT:+ kept=${P_KEPT// /,}}" "$F_DIR" "${did//|/ }" >> "$WORK/events"
 }
 
 # ── after a start: 0 it runs; 1 it is not running; 2 docker keeps restarting it; 3 it runs and is
@@ -691,8 +758,7 @@ act_on() { # act_on <name>
   esac
   ERR="" did="This job started it (it was ${P_STATE/absent/half-made}), and it has run for $RUN_FOR_S s since.$kept"
   if [ -n "$P_ASIDE" ]; then
-    rename_to "$P_ASIDE" "$name.cut-${P_ASIDE:0:12}"
-    did="$did The old container is kept as $name.cut-${P_ASIDE:0:12}."
+    if rename_to "$P_ASIDE" "$name.cut-${P_ASIDE:0:12}"; then P_KEPT="${P_KEPT:+$P_KEPT }$name.cut-${P_ASIDE:0:12}"; fi
   fi
   if [ -z "$ERR" ] && [ "$P_KIND" = half-made ]; then rename_to "$P_ID" "$name"; fi
   if [ -z "$ERR" ]; then ERR="$(dk start "$P_ID" 2>&1 >/dev/null)" || true; fi
@@ -738,13 +804,13 @@ page_blind_stateless() { # page_blind_stateless <why>
 }
 
 # Every path ends here: counters, pages, the record, then the ONE token as the last line.
-STATE_OK=0 DOWN_SEEN="" FINISHED=0
+STATE_OK=0 DOWN_SEEN="" TWICE_SEEN="" FINISHED=0
 finish() { # finish <VERDICT> <why>
-  local v="$1" why="$2" line total todo
+  local v="$1" why="$2" line total todo marker="$ALERT_STATE_DIR/${STOPPED_ALERT_ID}-last-fired-at"
   say "SERVICE_RUN=$v $why"
   if [ "$STATE_OK" = 1 ]; then
     total="$(grep -c . <<< "$NAMES")"
-    todo="$(core close "$STATE" "$(now_s)" "$v" "$why" "$HOST" "$LOG" "$RESULT_LOG_DIR" "$WORK/events" "$WORK/body" "$DOWN_SEEN" "$total" 2>/dev/null || echo "CLOSE_FAILED")"
+    todo="$(core close "$STATE" "$(now_s)" "$v" "$why" "$HOST" "$LOG" "$RESULT_LOG_DIR" "$WORK/events" "$WORK/body" "$DOWN_SEEN" "$TWICE_SEEN" "$(kept_names)" "$total" "$marker" 2>/dev/null || echo "CLOSE_FAILED")"
     # Only a run that closed its books proves the state file works again.
     if [ -e "$BLIND_STAMP" ] && ! grep -qE '^(CLOSE|SAVE)_FAILED' <<< "$todo"; then
       rm -f "$BLIND_STAMP"; clear_alert "$BLIND_ALERT_ID" "the state file is writable again"
@@ -755,9 +821,8 @@ finish() { # finish <VERDICT> <why>
         PAGE_STOPPED)
           say "PAGE alert=$STOPPED_ALERT_ID"
           send "$STOPPED_ALERT_ID" < "$WORK/body"
-          if [ -d "$ALERT_STATE_DIR" ] && [ ! -e "$ALERT_STATE_DIR/${STOPPED_ALERT_ID}-last-fired-at" ]; then
-            say "PAGE_UNDELIVERED alert=$STOPPED_ALERT_ID $(core undelivered "$STATE" "$WORK/body" 2>/dev/null)"
-          fi ;;
+          line="$(core settle "$STATE" "$marker" 2>/dev/null)" || line="the state file could not be brought up to date"
+          [ -z "$line" ] || say "PAGE_UNDELIVERED alert=$STOPPED_ALERT_ID $line" ;;
         CLEAR_STOPPED\ *) clear_alert "$STOPPED_ALERT_ID" "${line#CLEAR_STOPPED }" ;;
         PAGE_BLIND) page_blind "$why" ;;
         CLEAR_BLIND) clear_alert "$BLIND_ALERT_ID" "the job can see again" ;;
@@ -804,17 +869,17 @@ cmd_run() {
     finish INDETERMINATE "the deploy signatures are unreadable ($SIGNATURES)"; return 0
   fi
   if ! look; then finish INDETERMINATE "$LOOK_WHY"; return 0; fi
-  awk -F'|' '{ printf "SERVICE_CONTAINER=%s state=%s%s\n", $1, $3, ($10 == "" ? "" : " (" $10 ")") }' <<< "$PLAN"
+  awk -F'|' '{ printf "SERVICE_CONTAINER=%s state=%s%s\n", $1, $3, ($11 == "" ? "" : " (" $11 ")") }' <<< "$PLAN"
 
   read_hold
-  down1="$(down_names)" twice1="$(twice_names)" DOWN_SEEN="$down1"
+  down1="$(down_names)" twice1="$(twice_names)" DOWN_SEEN="$down1" TWICE_SEEN="$twice1"
   if [ -z "$down1$twice1" ]; then finish OK "all $(grep -c . <<< "$NAMES") declared containers run"; return 0; fi
 
   stay_out
   if [ -z "$STAY" ]; then
     "$SLEEP_BIN" "$SECOND_LOOK_S"
     if ! look; then finish INDETERMINATE "$LOOK_WHY"; return 0; fi
-    down2="$(down_names)" twice2="$(twice_names)" DOWN_SEEN="$(down_names)"
+    down2="$(down_names)" twice2="$(twice_names)" DOWN_SEEN="$down2" TWICE_SEEN="$twice2"
     if [ -z "$down2$twice2" ]; then finish OK "right again within $SECOND_LOOK_S s, without this job: $down1$twice1"; return 0; fi
     # First, while the plan is still the second look's: act_on looks again by itself.
     for name in $twice2; do
@@ -902,9 +967,12 @@ FAKE
   cat > "$tmp/bin/send" <<'FAKE'
 #!/usr/bin/env bash
 W="$FAKE_WORLD"
-if [ "$1" = --clear ]; then echo "$2" >> "$W/cleared"; rm -f "$W/alerts/$2-last-fired-at"; exit 0; fi
+cut_here() { [ ! -e "$W/cut-$1" ] || { rm "$W/cut-$1"; kill -9 "$PPID"; exit 0; }; }
+if [ "$1" = --clear ]; then cut_here clear; echo "$2" >> "$W/cleared"; rm -f "$W/alerts/$2-last-fired-at"; exit 0; fi
+cut_here before
 { echo "== $1 $2"; cat; } >> "$W/paged"
-[ -e "$W/telegram-down" ] || { echo "$1" >> "$W/delivered"; [ ! -d "$W/alerts" ] || echo 1 > "$W/alerts/$1-last-fired-at"; }
+[ -e "$W/telegram-down" ] || { echo "$1" >> "$W/delivered"; [ ! -d "$W/alerts" ] || cat "$W/now" > "$W/alerts/$1-last-fired-at"; }
+cut_here after
 FAKE
   printf '#!/bin/sh\ncase " $* " in *" close "*) exit 1 ;; esac\nexec python3 "$@"\n' > "$tmp/bin/py-no-close"
   chmod +x "$tmp"/bin/*
@@ -948,6 +1016,10 @@ PYSTUB
     add aaa proj-api-1 "${3:-running}" api "db:service_started:false" "${4:-ok}"
   }
   go() { # go [VAR=value ...] — one run of the real CLI
+    cut_go "$@"
+    ck "    exit 0, the token last" "$RC $(tail -1 <<< "$OUT" | cut -d= -f1)" "0 SERVICE_RESTART_VERDICT"
+  }
+  cut_go() { # the same, for a run that is killed on the way
     OUT="$(env FAKE_WORLD="$W" MONITORING_HOST_LABELS=signal-1 SERVICE_RESTART_LOG="$W/log" \
       SERVICE_RESTART_IDENTITY_FILE="$W/label" SERVICE_RESTART_CONTRACT="$W/contract.json" \
       SERVICE_RESTART_SIGNATURES="$tmp/bin/signatures" SERVICE_RESTART_WRAPPER="$tmp/bin/send" \
@@ -957,18 +1029,21 @@ PYSTUB
       SERVICE_RESTART_DOCKER="$tmp/bin/docker" SERVICE_RESTART_PS="$tmp/bin/ps" \
       SERVICE_RESTART_SLEEP="$tmp/bin/sleep" SERVICE_RESTART_DATE="$tmp/bin/date" \
       SERVICE_RESTART_TIMEOUT=/nonexistent/timeout "$@" bash "$self" 2>&1)"; RC=$?
-    ck "    exit 0, the token last" "$RC $(tail -1 <<< "$OUT" | cut -d= -f1)" "0 SERVICE_RESTART_VERDICT"
   }
   later() { echo $(( $(<"$W/now") + $1 )) > "$W/now"; }
   verdict() { tail -1 <<< "$OUT" | cut -d= -f2; }
   calls() { tr '\n' ';' < "$W/calls"; }
   pages() { grep -c "^== $1 CRITICAL_PERSISTENT$" "$W/paged"; }
   clears() { grep -c "^$1$" "$W/cleared"; }
+  delivered() { grep -c SERVICE_STOPPED "$W/delivered"; }
+  last_page() { awk '/^== /{ b = "" } { b = b $0 "\n" } END { printf "%s", b }' "$W/paged"; }
+  again() { local k; for ((k = 0; k < $1; k++)); do later 120; go; done; } # <runs>
 
   echo "--- look"
   world; trio running; go
   ck "all running is OK" "$(verdict)" OK
   ck "one line per declared container" "$(grep -c '^SERVICE_CONTAINER=' <<< "$OUT")" 3
+  ck_has "with docker's own words about it" "$OUT" "SERVICE_CONTAINER=proj-db-1 state=running (fake status)"
   ck "nothing is started, nothing waits, nothing pages" "$(calls)$(cat "$W/sleeps" "$W/paged" "$W/cleared")" ""
   ck "the first run of a UTC day is recorded" "$(grep -c '"verdict": "OK"' "$W/records")" 1
   ck "the record names this host" "$(grep -c '"host": "signal-1"' "$W/records")" 1
@@ -1138,6 +1213,54 @@ PYSTUB
   ck "then it cannot be: a worse outcome pages once more" "$(verdict)/$(pages SERVICE_STOPPED)/$(clears SERVICE_STOPPED)" "FAILED/2/1"
   ck "and the bound held" "$(grep -c '^start' "$W/calls")" 3
 
+  echo "--- one page per failure, not per host"
+  world; trio running; add 1aa proj-db-2 running db; go
+  echo exited > "$W/c/ddd/state"; echo exited > "$W/c/1aa/state"; echo error > "$W/c/ddd/onstart"; again 3
+  ck "paged as running twice, then it cannot be started: that pages too" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/2"
+  ck_has "and says so" "$(last_page)" "proj-db-1 — down since 2026-12-15T11:55:00Z"
+  ck_has "with the starts it tried" "$(last_page)" "Could not restart it: 3 starts in 6 h"
+  world; trio exited running running error; rm -r "$W/c/www"; go; again 2
+  ck "one service absent, another one cannot be started" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/2"
+  echo running > "$W/c/ddd/state"; again 2; later 36000; go
+  ck "repaired by hand, while the first is still absent: no page" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/2"
+  echo exited > "$W/c/ddd/state"; echo "2026-12-15T22:10:00Z" > "$W/c/ddd/finished"; again 3
+  ck "it fails again 10 h later: a new failure, a new page" "$(verdict)/$(pages SERVICE_STOPPED)/$(delivered)" "FAILED/3/3"
+  ck_has "with the new failure's own start" "$(last_page)" "proj-db-1 — down since 2026-12-15T22:10:00Z"
+  again 2
+  ck "and one page while it lasts" "$(pages SERVICE_STOPPED)" 3
+  world; trio exited; rm -r "$W/c/www"; go; again 1; echo exited > "$W/c/ddd/state"; again 1
+  ck "up for one run is not repaired" "$(calls)/$(pages SERVICE_STOPPED)" "start proj-db-1;start proj-db-1;/1"
+  again 2; echo exited > "$W/c/ddd/state"; again 1
+  ck "up for two is, so a third stop pages" "$(grep -c '^start' "$W/calls")/$(pages SERVICE_STOPPED)/$(delivered)" "3/2/2"
+  world; trio running; rm -r "$W/c/www" "$W/c/aaa"; go; add www proj-web-1 running web; again 2; later 36000; go; rm -r "$W/c/www"; again 1
+  ck "absent, back for two runs, absent again: a new page" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/2"
+  ck_has "that counts from the second time, not from the first" "$(last_page)" "proj-web-1 — down since 2026-12-15T22:09:45Z (0 min)"
+  world; trio exited running running vanish; rm -r "$W/c/www"; go; rm "$W/dead"; again 3; add www proj-web-1 running web; again 1
+  ck "a start no run has reported yet is not forgotten while another service is down" "$(verdict)/$(pages SERVICE_STOPPED)/$(last_page | grep -c 'proj-db-1 .*An earlier run of this job started it')" "OK/2/1"
+  world; trio running; add 1aa proj-db-2 running db; go; echo "2026-12-15T14:00:00Z" > "$W/hold"; echo exited > "$W/c/aaa/state"; again 3
+  ck "a hold hides nothing that still lasts" "$(verdict)/$(pages SERVICE_STOPPED)" "HELD/1"
+  rm "$W/hold"; echo running > "$W/c/aaa/state"; again 1
+  ck "so after it there is no second page for the same two containers" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/1"
+
+  echo "--- the old container that was set aside"
+  world; trio exited; add 1aa 0123456789ab_proj-db-1 created db "" dies; go
+  ck "the new one dies on its first start: no page yet" "$(verdict)/$(calls)/$(pages SERVICE_STOPPED)" "FAILED/rename ddd proj-db-1.cut-ddd;rename 1aa proj-db-1;start proj-db-1;/0"
+  echo ok > "$W/c/1aa/onstart"; again 1
+  ck "the next run starts it" "$(verdict)/$(pages SERVICE_STOPPED)" "RESTARTED/1"
+  ck_has "and its page names the old one" "$(last_page)" "The old container is kept as proj-db-1.cut-ddd."
+  world; trio exited; add 1aa 0123456789ab_proj-db-1 created db "" dies; go; again 2
+  ck "three deaths" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/1"
+  ck_has "the page about them names the old one" "$(last_page)" "The old container is kept as proj-db-1.cut-ddd."
+  world; trio exited; echo proj-db-1.cut-ddd > "$W/c/ddd/name"; add 1aa 0123456789ab_proj-db-1 created db; go
+  ck "a run cut between the two renames is finished by the next" "$(verdict)/$(calls)" "RESTARTED/rename 1aa proj-db-1;start proj-db-1;"
+  ck_has "and the page names the old one" "$(last_page)" "The old container is kept as proj-db-1.cut-ddd."
+  world; trio exited; add 1aa 0123456789ab_proj-db-1 created db "" dies; go; rm -r "$W/c/ddd"; echo ok > "$W/c/1aa/onstart"; again 1
+  ck "removed since then: the page does not name it" "$(verdict)/$(pages SERVICE_STOPPED)/$(last_page | grep -c 'cut-ddd')" "RESTARTED/1/0"
+  world; trio exited running running vanish; add 1aa proj-db-1.cut-1aa exited db; go; rm "$W/dead"; again 1
+  ck_has "so does the page an earlier run left to this one" "$(last_page)" "An earlier run of this job started it; it runs now. The old container is kept as proj-db-1.cut-1aa."
+  world; trio running; add 1aa proj-db-1.cut-1aa running db; go
+  ck "not said twice when it is the one that runs beside" "$(grep -o 'proj-db-1.cut-1aa' <<< "$(grep '^Condition:' "$W/paged")" | grep -c .)" 1
+
   echo "--- stay out"
   local argv
   for argv in "bash -c cd /opt/x && docker compose up -d --build --force-recreate" "rsync /opt/x/.deploy-staging-1 y" \
@@ -1213,12 +1336,16 @@ PYSTUB
   ck "so is one with half an episode in it" "$(verdict)/$(ls "$W" | grep -c 'state.json.corrupt-')" "RESTARTED/1"
   local ep='"opened":1,"seen":{},"acted":{},"paged":{},"pending":null,"resends":0'
   for bad in '{"starts":{"proj-db-1":"abc"}}' '{"starts":{"proj-db-1":["abc"]}}' '{"starts":{"proj-db-1":[true]}}' '{"ok":true}' '{"out_since":"x"}' \
-             '{"ind":1e3}' "{\"ep\":{$ep,\"seen\":[]}}" "{\"ep\":{$ep,\"acted\":{\"proj-db-1\":null}}}" "{\"ep\":{$ep,\"paged\":{\"proj-db-1\":\"3\"}}}" "{\"ep\":{$ep,\"pending\":7}}" "{\"ep\":{$ep,\"resends\":-1}}"; do
+             '{"ind":1e3}' "{\"ep\":{$ep,\"seen\":[]}}" "{\"ep\":{$ep,\"acted\":{\"proj-db-1\":null}}}" "{\"ep\":{$ep,\"paged\":{\"proj-db-1\":\"3\"}}}" "{\"ep\":{$ep,\"pending\":7}}" "{\"ep\":{$ep,\"resends\":-1}}" \
+             "{\"ep\":{$ep,\"up\":{\"proj-db-1\":\"1\"}}}" "{\"ep\":{$ep,\"pending_at\":null}}"; do
     world; trio exited; echo "$bad" > "$W/state.json"; go
     ck "a wrong type inside is not trusted: $bad" "$(verdict)/$(ls "$W" | grep -c 'state.json.corrupt-')/$(calls)" "RESTARTED/1/start proj-db-1;"
   done
   world; trio exited; echo "{\"starts\":{\"proj-db-1\":[1797330000,1797330001]},\"ep\":{$ep}}" > "$W/state.json"; go
   ck "a sound one is kept, with its count" "$(verdict)/$(ls "$W" | grep -c 'state.json.corrupt-')/$(grep -c 'start=3/3' <<< "$OUT")" "RESTARTED/0/1"
+  world; trio running; echo 1797335880 > "$W/alerts/SERVICE_STOPPED-last-fired-at"
+  echo '{"ok":1,"ep":{"opened":1797335880,"seen":{"proj-db-1":1797335880},"acted":{"proj-db-1":1797335700},"paged":{"proj-db-1":1},"pending":null,"resends":0}}' > "$W/state.json"; go
+  ck "an episode the job's earlier version opened ends as usual" "$(verdict)/$(ls "$W" | grep -c 'state.json.corrupt-')/$(pages SERVICE_STOPPED)/$(clears SERVICE_STOPPED)" "OK/0/0/1"
   world; trio running; go SERVICE_RESTART_PY="$tmp/bin/py-no-close"; later 120; go SERVICE_RESTART_PY="$tmp/bin/py-no-close"; later 120; go SERVICE_RESTART_PY="$tmp/bin/py-no-close"
   ck "a run that cannot close its books pages once a day, not every run" "$(pages SERVICE_RESTART_BLIND)/$(clears SERVICE_RESTART_BLIND)" "1/0"
   later 120; go
@@ -1245,6 +1372,42 @@ PYSTUB
   ck "an episode does not end with its page unsent" "$(verdict)/$(clears SERVICE_STOPPED)" "OK/0"
   rm "$W/telegram-down"; skip_to 59; later 120; go; later 120; go; later 120; go
   ck "it ends after the page arrived" "$(grep -c SERVICE_STOPPED "$W/delivered")/$(clears SERVICE_STOPPED)" "1/1"
+
+  world; trio exited; touch "$W/telegram-down"; go; rm "$W/telegram-down"
+  echo exited > "$W/c/www/state"; again 1
+  ck "an undelivered page, then another service: one page" "$(verdict)/$(pages SERVICE_STOPPED)/$(delivered)" "RESTARTED/2/1"
+  ck_has "it names the new one" "$(last_page)" "Condition: proj-web-1 — down since"
+  ck_has "and the one nobody read about" "$(last_page)" "Condition: proj-db-1 — down since"
+  again 2
+  ck "then the episode ends as usual" "$(verdict)/$(delivered)/$(clears SERVICE_STOPPED)" "OK/1/1"
+  world; trio exited; touch "$W/telegram-down"; go; echo exited > "$W/c/www/state"; again 1; echo exited > "$W/c/aaa/state"; rm "$W/telegram-down"; again 1
+  ck "two undelivered pages: all three services are in the one that arrives" "$(delivered)/$(last_page | grep '^Condition:' | awk '{ print $2 }' | sort | tr '\n' ' ')" "1/proj-api-1 proj-db-1 proj-web-1 "
+  world; trio exited; go
+  python3 - "$W/state.json" <<'LONG'
+import json, sys
+st = json.load(open(sys.argv[1]))
+st["ep"]["pending"] = "".join("Condition: old-%02d — %s\n" % (i, "x" * 300) for i in range(40))
+json.dump(st, open(sys.argv[1], "w"))
+LONG
+  rm -f "$W/alerts"/*; echo exited > "$W/c/www/state"; again 1
+  ck "a page stays under the 4096 characters Telegram takes" "$(last_page | python3 -c 'import sys; t = sys.stdin.buffer.read().decode(); print(1500 < len(t) < 4096, "old-00" in t, "the log has what came before" in t)')" "True True True"
+
+  world; trio exited; touch "$W/cut-before"; cut_go
+  ck "a run killed before Telegram took its page" "$(delivered)/$(grep -c SERVICE_RESTART_VERDICT <<< "$OUT")" "0/0"
+  again 1
+  ck "leaves it to the next run" "$(verdict)/$(delivered)" "OK/1"
+  ck_has "as it was" "$(last_page)" "Condition: proj-db-1 — down since 2026-12-15T11:55:00Z"
+  again 2
+  ck "and the episode ends once" "$(verdict)/$(delivered)/$(clears SERVICE_STOPPED)" "OK/1/1"
+  world; trio exited; touch "$W/cut-after"; cut_go; again 3
+  ck "killed after Telegram took it: it is not sent again" "$(verdict)/$(delivered)/$(clears SERVICE_STOPPED)" "OK/1/1"
+  world; trio exited; go; for i in 1 2; do echo exited > "$W/c/ddd/state"; later 60; go; done
+  echo exited > "$W/c/ddd/state"; later 60; touch "$W/cut-clear"; cut_go
+  ck "killed at the clear, with the older page's marker still there" "$(delivered)/$(clears SERVICE_STOPPED)" "1/0"
+  again 1
+  ck "the worse outcome still arrives" "$(verdict)/$(delivered)/$(clears SERVICE_STOPPED)" "FAILED/2/1"
+  world; trio exited; rm -r "$W/alerts"; go; again 1
+  ck "a host without the wrapper's marker folder sends once" "$(verdict)/$(pages SERVICE_STOPPED)" "OK/1"
 
   world; trio running; head -c 5242880 /dev/zero > "$W/log"; go
   ck "a 5 MB log stays" "$(ls "$W" | grep -c '^log')" 1
@@ -1293,8 +1456,8 @@ COMMANDS=docker ps python3 sleep date timeout
 DEFAULTS
 
   rm -rf "$tmp"
-  if [ "$n" -lt 335 ]; then
-    echo "SELF-TEST: only $n checks ran (expected at least 335)"; echo "SELF_TEST_VERDICT=INDETERMINATE"; return 3
+  if [ "$n" -lt 449 ]; then
+    echo "SELF-TEST: only $n checks ran (expected at least 449)"; echo "SELF_TEST_VERDICT=INDETERMINATE"; return 3
   fi
   if [ "$fails" -gt 0 ]; then echo "SELF-TEST: $fails of $n failed"; echo "SELF_TEST_VERDICT=FAIL"; return 1; fi
   echo "SELF-TEST: $n checks"; echo "SELF_TEST_VERDICT=PASS"; return 0
