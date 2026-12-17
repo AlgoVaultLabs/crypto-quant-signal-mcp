@@ -20,8 +20,8 @@
  * It judges `attempted_at` ONLY — never `delivered_at` (a conditional producer that sends
  * nothing is still fresh) and never the declared `due` (a mis-declared due can move the
  * catch-up, never silence the detector). It is NOT in the generic checks list: that list
- * re-fires every 30 min and shares one key, which would page a stale weekly producer ~48×/day
- * and let one stale label mask another.
+ * repeats its page (after 30 min, 1 h, 2 h, then every 4 h) and shares one key, which would page a
+ * stale weekly producer 6×/day and let one stale label mask another.
  *
  * Catch-up (`runDigestCatchupStep`) — `catchup: 'self'` labels only (the monitor digest):
  * acts on the current period when the ledger already holds an EARLIER period's attempt
