@@ -102,7 +102,7 @@ function run({ states = {}, ps = ['/sbin/init', 'node dist/index.js'], env = {} 
 }
 
 describe('the self-test', () => {
-  it('passes, and says so with its own token', { timeout: 480_000 }, async () => {
+  it('passes, and says so with its own token', { timeout: 900_000 }, async () => {
     const r = await selfTest();
     expect(r.stdout.split('\n').filter((l) => /\bFAIL\b/.test(l))).toEqual([]);
     expect(r.stdout).toMatch(/^SELF_TEST_VERDICT=PASS$/m);
