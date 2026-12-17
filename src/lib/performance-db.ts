@@ -1749,6 +1749,25 @@ const CREATE_AOE_CONDITION_NIGHTLY_SQL = `
   );
 `;
 
+// AOE-LIVE-LOOP-W1: the weekly loop's ledger, mirrored from migrations/063_aoe_loop_records.sql (the same table, the
+// same columns in the same order — pinned by tests/unit/aoe-loop.test.ts). PRE-APPLIED to prod PG over SSH before the
+// code lands, with its insert-only triggers, owner and aoe_readonly grant, so this is a no-op there; the real create for
+// fresh deploys and SQLite fixtures. Producer and only reader: src/scripts/expectancy/loop/loop-run.ts; no served path
+// touches it.
+const CREATE_AOE_LOOP_RECORDS_SQL = `
+  CREATE TABLE IF NOT EXISTS aoe_loop_records (
+    gate    TEXT    NOT NULL,
+    round   INTEGER NOT NULL CHECK (round >= 1),
+    seq     INTEGER NOT NULL CHECK (seq >= 0),
+    source  TEXT    NOT NULL CHECK (source IN ('gate', 'loop')),
+    kind    TEXT    NOT NULL,
+    run_id  TEXT    NOT NULL,
+    time_ms BIGINT  NOT NULL,
+    record  TEXT    NOT NULL,
+    PRIMARY KEY (gate, round, seq)
+  );
+`;
+
 function getBackend(): DbBackend {
   if (backend) return backend;
 
@@ -1824,6 +1843,8 @@ function getBackend(): DbBackend {
   backend.exec(CREATE_AOE_CONDITION_REGISTRY_SQL);
   // AOE-CONDITION-NIGHTLY-W1: migrations/062's mirror (pre-applied on prod PG; IF NOT EXISTS = no-op there).
   backend.exec(CREATE_AOE_CONDITION_NIGHTLY_SQL);
+  // AOE-LIVE-LOOP-W1: migrations/063's mirror (pre-applied on prod PG; IF NOT EXISTS = no-op there).
+  backend.exec(CREATE_AOE_LOOP_RECORDS_SQL);
   runMigrations(backend, isPg);
   // CONTACT-ANTISPAM-AND-REPLY-TO-W1 CH1 — the two quarantine-lane indexes. Placed AFTER
   // runMigrations, and that ordering is load-bearing rather than tidiness: both index a column
