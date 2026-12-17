@@ -70,6 +70,6 @@ describe('runCritical routes its page through firePage', () => {
     const src = readFileSync(new URL('../../src/scripts/monitor.ts', import.meta.url), 'utf8');
     // The pre-wave shape — the boolean discarded, then marked — must not come back.
     expect(src).not.toMatch(/await sendAlert\(msg, level\);\s*markAlerted\(/);
-    expect(src).toMatch(/if \(await firePage\(\{ state, key, msg, level \}\)\)/);
+    expect(src).toMatch(/if \(await firePage\(\{ state: next, key, msg, level \}\)\)/);
   });
 });

@@ -16,7 +16,7 @@
  */
 import { sendAlert, redactBotToken } from '../lib/telegram.js';
 
-/** 30 minutes — moved verbatim from monitor.ts; the value is unchanged. */
+/** 30 minutes: the shortest time between two pages for one key, and the first step of the reminder ladder. */
 export const DEDUP_WINDOW_MS = 30 * 60 * 1000;
 
 export interface AlertState {
@@ -27,15 +27,26 @@ export interface AlertState {
   // intentional, prevents stale pre-deploy counters from firing
   // spurious post-deploy alerts.
   consecutiveFails: Record<string, number>;
+  // OPS-PAGE-TRUTH-W1. Optional: a state file written before them still loads, and a caller that
+  // only pages (monitor-digest-steps.ts) needs none of them.
+  /** When each failing check first failed (ms). Set on its first failing cycle, cleared by a pass. */
+  failingSince?: Record<string, number>;
+  /** Delivered pages of the ongoing failure: the reminder ladder counts these. Cleared by a pass. */
+  pagesDelivered?: Record<string, number>;
+  /** When the database came back from a failure long enough to page, while the seeds still wait for it. */
+  databaseRecoveredAt?: number;
 }
 
-export function shouldAlert(state: AlertState, key: string): boolean {
-  const last = state.lastAlerted[key] ?? 0;
-  return Date.now() - last > DEDUP_WINDOW_MS;
+/** Has `windowMs` passed since the last DELIVERED page for `key`? */
+export function shouldAlert(
+  state: AlertState, key: string, nowMs: number = Date.now(), windowMs: number = DEDUP_WINDOW_MS,
+): boolean {
+  return nowMs - (state.lastAlerted[key] ?? 0) >= windowMs;
 }
 
 export function markAlerted(state: AlertState, key: string): void {
   state.lastAlerted[key] = Date.now();
+  state.pagesDelivered = { ...state.pagesDelivered, [key]: (state.pagesDelivered?.[key] ?? 0) + 1 };
 }
 
 export type PageLevel = 'critical' | 'warning' | 'info';

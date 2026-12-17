@@ -16,7 +16,15 @@ import {
   digestPeriodGuard,
   withCatchupFooter,
 } from './monitor-digest-steps.js';
-import { firePage, shouldAlert, type AlertState } from './monitor-page.js';
+import { firePage, type AlertState } from './monitor-page.js';
+import {
+  LATE_STEPS_NOT_RUN,
+  decideCycle,
+  isBlocked,
+  probeDatabase,
+  type CheckKey,
+  type CheckResults,
+} from './monitor-cycle.js';
 import { formatAgentActivity } from '../lib/agent-activity-format.js';
 import { getPerformanceStatsAsync, getMerkleBatchSummary, dbQuery } from '../lib/performance-db.js';
 import { formatMerkleAnchoring } from '../lib/merkle-anchor-format.js';
@@ -42,7 +50,6 @@ import {
   GAS_LOW_CONFIRMATIONS,
   type GasRead,
 } from '../lib/gas-wallet-quorum.js';
-import { effectiveFailThreshold, classifyProbeFailure } from '../lib/probe-failure-class.js';
 import {
   FETCH_THROW_STATUS,
   serverHealthProbeAlert,
@@ -78,7 +85,6 @@ const BASE_RPCS = [
   'https://1rpc.io/base',        // Automata
 ];
 const STATE_FILE = '/tmp/algovault-monitor-state.json';
-// DEDUP_WINDOW_MS (30 min) lives in monitor-page.ts with shouldAlert/markAlerted — value unchanged.
 const FETCH_TIMEOUT = 5_000;
 /**
  * Per-attempt budget for the PFE probe. **DO NOT RAISE THIS TO FIX A PAGE.**
@@ -175,7 +181,7 @@ async function fetchJson(
 //             Catches sub-second to ~10s network blips at Hetzner.
 //
 //   Layer 2 — cross-cron-cycle consecutive-fail counter (this state
-//             struct). A check must fail for ≥ FAIL_THRESHOLDS[key]
+//             struct, decided in monitor-cycle.ts). A check must fail for ≥ FAIL_THRESHOLDS[key]
 //             consecutive cron runs (every 2 min) before any alert
 //             fires. On recovery, the counter resets to 0 SILENTLY —
 //             no "exchange recovered" follow-up alert (per operator
@@ -200,10 +206,10 @@ async function fetchJson(
 //                  is the headline fix.
 //
 //   1 (= immediate) — slow-moving signals (backfill queue depth, PFE
-//                     win-rate drop) that don't flap. The 30-min
-//                     dedup window stops repeats; we want first-cycle
-//                     visibility on these.
-const FAIL_THRESHOLDS: Record<string, number> = {
+//                     win-rate drop) that don't flap. The reminder
+//                     ladder (monitor-cycle.ts) spaces the repeats; we
+//                     want first-cycle visibility on these.
+const FAIL_THRESHOLDS: Record<CheckKey, number> = {
   server_health: 2,
   facilitator: 2,
   database: 2,
@@ -239,6 +245,7 @@ function loadState(): AlertState {
     // have `lastAlerted`. Default `consecutiveFails` to {} so a fresh
     // deploy doesn't crash on missing field.
     return {
+      ...raw,
       lastAlerted: raw.lastAlerted ?? {},
       consecutiveFails: raw.consecutiveFails ?? {},
     };
@@ -248,12 +255,7 @@ function loadState(): AlertState {
 }
 
 function saveState(state: AlertState): void {
-  // Prune zero-valued consecutiveFails entries — keeps the state file
-  // tidy when checks toggle in-and-out of failure. lastAlerted is
-  // pruned by age (2h) elsewhere in runCritical.
-  for (const [k, v] of Object.entries(state.consecutiveFails)) {
-    if (v === 0) delete state.consecutiveFails[k];
-  }
+  // decideCycle drops what a pass cleared and the dedup entries no longer needed.
   fs.writeFileSync(STATE_FILE, JSON.stringify(state));
 }
 
@@ -406,6 +408,7 @@ async function checkGasWallet(): Promise<{ error: string | null; balance: number
 }
 
 async function checkDatabase(): Promise<string | null> {
+  if (process.env.DATABASE_URL) return probeDatabase(process.env.DATABASE_URL);
   try {
     await dbQuery('SELECT 1');
     return null;
@@ -606,11 +609,13 @@ async function runCritical(): Promise<void> {
   let pfeMemo: PfeProbeVerdict | null = null;
   const pfeOnce = async (): Promise<PfeProbeVerdict> => (pfeMemo ??= await checkPfeWinRate());
 
-  const checks: [string, () => Promise<string | null>][] = [
+  // `database` runs first: while it fails, the checks that read it do not run (CHECK_READS in
+  // monitor-cycle.ts, which also types the keys — a check it does not declare does not compile).
+  const checks: [CheckKey, () => Promise<string | null>][] = [
+    ['database', checkDatabase],
     ['server_health', checkServerHealth],
     ['facilitator', checkFacilitator],
     ['gas_wallet', async () => (await checkGasWallet()).error],
-    ['database', checkDatabase],
     ['exchanges', checkExchanges],
     ['backfill', async () => (await checkBackfillQueue()).error],
     // ONE fetch per cycle, memoised, reported down TWO independent channels —
@@ -622,96 +627,50 @@ async function runCritical(): Promise<void> {
     ['seed_attempt_freshness', checkSeedAttemptFreshness],
   ];
 
-  let alertCount = 0;
-  let recoveredCount = 0;
-  let suppressedCount = 0;
-
+  const results: CheckResults = {};
   for (const [key, check] of checks) {
-    const error = await check();
-    // OPS-MONITOR-TRANSIENT-CLASSIFY-W1 — the single chokepoint every check flows
-    // through. A transient / ambiguous failure (ECONNRESET, HTTP 429/5xx, a DB
-    // socket reset during a container recreate) is floored to >= TRANSIENT_MIN_CYCLES
-    // consecutive cycles so a single blip can NEVER page cycle-1, for every current
-    // and future check. A CONFIRMED breach (queue depth > 50k, WR drop) keeps its
-    // configured threshold — incl. the intended cycle-1 visibility for slow signals.
-    const threshold = effectiveFailThreshold(FAIL_THRESHOLDS[key] ?? 1, error);
-
-    if (error) {
-      // Increment consecutive-fail counter and decide whether to alert.
-      const consecutive = (state.consecutiveFails[key] ?? 0) + 1;
-      state.consecutiveFails[key] = consecutive;
-
-      if (consecutive < threshold) {
-        // Auto-recovery window — silently log and wait for next cycle.
-        // Per CLAUDE.md "Detect → Recover → Alert → Escalate": we have
-        // not yet exhausted autonomous recovery, so no Telegram fire.
-        suppressedCount++;
-        console.log(
-          `[monitor] auto-recovery window (${consecutive}/${threshold}, ${classifyProbeFailure(error)}): ${key}: ${error}`,
-        );
-      } else if (shouldAlert(state, key)) {
-        // Threshold met AND outside dedup window — fire.
-        const level = ['server_health', 'facilitator', 'database'].includes(key)
-          ? 'critical'
-          : 'warning';
-        // Annotate sustained-failure messages so the operator can tell
-        // first-fire from a re-fire after dedup window expiry.
-        const sustainedMin = consecutive * 2; // cron runs every 2 min
-        const msg = consecutive === threshold
-          ? error
-          : `${error} (sustained ≥${sustainedMin}min, ${consecutive} consecutive cycles)`;
-        // OPS-DIGEST-DELIVERY-DURABLE-W1 CH1: marked ONLY when delivered. An undelivered
-        // page logs PAGE_UNDELIVERED, leaves the counter as set above, and re-fires on the
-        // next 2-minute tick instead of sleeping out a 30-minute dedup window.
-        if (await firePage({ state, key, msg, level })) {
-          alertCount++;
-          console.log(
-            `[monitor] ALERT (${level}, consecutive=${consecutive}): ${error}`,
-          );
-        }
-      } else {
-        // Threshold met but inside the 30-min dedup window — log only.
-        suppressedCount++;
-        console.log(
-          `[monitor] suppressed (dedup, consecutive=${consecutive}): ${key}: ${error}`,
-        );
-      }
-    } else {
-      // Check passed. If it had been failing, log the auto-recovery
-      // (no Telegram fire — operator explicitly opted out of recovery
-      // notices: "no need to send the alert for those that can be
-      // auto recovery"). The console line still goes to the cron log
-      // so we have a forensic trail.
-      const wasFailing = state.consecutiveFails[key] ?? 0;
-      if (wasFailing > 0) {
-        recoveredCount++;
-        console.log(
-          `[monitor] auto-recovered: ${key} (was ${wasFailing} consecutive cycle(s) failing)`,
-        );
-      }
-      state.consecutiveFails[key] = 0;
+    if (isBlocked(key, results)) continue;
+    try {
+      results[key] = await check();
+    } catch (err) {
+      // Every page goes out after the last check, so one that throws must not cost the others theirs.
+      results[key] = `${key} check crashed: ${redactBotToken((err as Error)?.message ?? String(err))}`;
     }
   }
 
-  // Clean up old dedup entries (> 2 hours).
-  const now = Date.now();
-  for (const [key, ts] of Object.entries(state.lastAlerted)) {
-    if (now - ts > 2 * 60 * 60 * 1000) delete state.lastAlerted[key];
+  const { pages, lines, next, suppressed, recovered, databaseDown } = decideCycle({
+    state, results, thresholds: FAIL_THRESHOLDS, nowMs: Date.now(),
+  });
+  for (const line of lines) console.log(line);
+
+  let alertCount = 0;
+  for (const { key, msg, level, error, consecutive } of pages) {
+    // OPS-DIGEST-DELIVERY-DURABLE-W1 CH1: marked ONLY when delivered. An undelivered
+    // page logs PAGE_UNDELIVERED, leaves the counter as set above, and re-fires on the
+    // next 2-minute tick instead of sleeping out a dedup window.
+    if (await firePage({ state: next, key, msg, level })) {
+      alertCount++;
+      console.log(`[monitor] ALERT (${level}, consecutive=${consecutive}): ${error}`);
+    }
   }
 
-  saveState(state);
+  saveState(next);
   console.log(
-    `[monitor] critical done — ${alertCount} alert(s), ${suppressedCount} suppressed, ${recoveredCount} auto-recovered`,
+    `[monitor] critical done — ${alertCount} alert(s), ${suppressed} suppressed, ${recovered} auto-recovered`,
   );
 
   // OPS-DIGEST-DELIVERY-DURABLE-W1 — the late steps run AFTER every check has saved its
   // state, each fail-open and deadline-capped, so no critical check is ever delayed or lost:
   // drain (CH2) → freshness (CH3) → the monitor digest's self catch-up (CH3).
+  if (databaseDown) {
+    for (const line of LATE_STEPS_NOT_RUN) console.log(line);
+    return;
+  }
   await drainDigestStep();
-  await digestFreshnessStep(state);
+  await digestFreshnessStep(next);
   await digestCatchupStep();
-  // The freshness step pages through firePage, which marks state.lastAlerted.
-  saveState(state);
+  // The freshness step pages through firePage, which marks the state.
+  saveState(next);
 }
 
 /** CH3 — one page per missed period, per label; `[monitor] DIGEST_FRESHNESS …` every tick. */
