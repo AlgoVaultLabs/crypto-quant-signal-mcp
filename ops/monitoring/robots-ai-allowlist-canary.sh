@@ -27,7 +27,14 @@
 # Exit: always 0 on the live path (fail-open — a canary outage must not bounce cron). The VERDICT
 # line is the truth; read the token, never the code. `--self-test` is the exception.
 #
-#   ROBOTS_CANARY_VERDICT=OK | BREACH | INDETERMINATE
+#   ROBOTS_CANARY_VERDICT=OK | BREACH | ENDPOINT_DOWN | DEFECT | INDETERMINATE
+#
+# WHICH RED IT IS (OPS-PAGE-TRUTH-W1). The gate checks more than robots.txt, and prints what its RED
+# is about: ROBOTS_ALLOWLIST_RED_KINDS=<kinds>. On 2026-12-15 two catalog links answered 500 because
+# the database was down, and this canary said BREACH and sent the reader to Cloudflare while all 13
+# agents were allowed. Now headline, cause, action and wave id follow the kinds:
+#   allowlist (alone or with others) -> BREACH · endpoint -> ENDPOINT_DOWN · only document -> DEFECT
+#   no kinds line, or a kind not known here -> BREACH, marked "kind unknown": the worst case, said so.
 #
 # INDETERMINATE FIRES. A gate that could not verify is indistinguishable from a healthy one at
 # exit 0, and this one guards a channel whose loss has no other symptom — so "could not check"
@@ -51,25 +58,87 @@ log() { printf '%s [%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ALERT_ID" "$*" 
 # because that combination means the gate died before it could say anything.
 # Echoes: <VERDICT> <detail>
 decide() {
-  local rc="$1" out="$2" token
+  local rc="$1" out="$2" token kinds
   token="$(printf '%s\n' "$out" | sed -n 's/^ROBOTS_ALLOWLIST_VERDICT=\(.*\)$/\1/p' | tail -1)"
   if [ -z "$token" ]; then
     echo "INDETERMINATE gate emitted NO verdict token (rc=$rc) — it died before deciding"; return
   fi
   case "$token" in
     GREEN)         echo "OK gate=GREEN rc=$rc — every allowlisted agent still allowed on /" ;;
-    RED)           echo "BREACH gate=RED rc=$rc — the live file no longer grants our allowlist" ;;
+    RED)
+      kinds="$(printf '%s\n' "$out" | sed -n 's/^ROBOTS_ALLOWLIST_RED_KINDS=\(.*\)$/\1/p' | tail -1)"
+      if [ -z "$kinds" ]; then
+        echo "BREACH gate=RED rc=$rc — kind unknown: the gate printed no kinds line, so it is older than this canary"; return
+      fi
+      if printf '%s\n' "$kinds" | tr ',' '\n' | grep -qvx -e allowlist -e endpoint -e document; then
+        echo "BREACH gate=RED kinds=$kinds rc=$rc — kind unknown to this canary"; return
+      fi
+      case ",$kinds," in
+        *,allowlist,*) echo "BREACH gate=RED kinds=$kinds rc=$rc — the live file no longer grants our allowlist" ;;
+        *,endpoint,*)  echo "ENDPOINT_DOWN gate=RED kinds=$kinds rc=$rc — a link in our API catalog does not answer as it must" ;;
+        *)             echo "DEFECT gate=RED kinds=$kinds rc=$rc — a document or header is not what we publish" ;;
+      esac ;;
     INDETERMINATE) echo "INDETERMINATE gate=INDETERMINATE rc=$rc — could not verify; not a pass" ;;
     *)             echo "INDETERMINATE gate emitted an UNKNOWN token '$token' (rc=$rc)" ;;
   esac
 }
 
-fire() {
+# What the gate measured, for the pages that claim no more than that.
+reasons() { printf '%s\n' "$1" | sed -n 's/^REASON: /- /p'; }
+
+# One sentence about the allowlist, counted from the gate's own per-agent lines.
+agents() {
+  printf '%s\n' "$1" | awk '
+    /^ *[A-Za-z-]+: (allowed|DISALLOWED) \(via / { n++; if ($2 == "allowed") a++ }
+    END {
+      if (!n) print "This run did not read the allowlist."
+      else if (a == n) printf "The robots.txt allowlist is intact: %d of %d agents allowed on /.\n", a, n
+      else printf "robots.txt allows %d of %d agents on /.\n", a, n
+    }'
+}
+
+# The page, from the verdict alone: one headline, one cause, one action, one wave id for each.
+body() {
   local verdict="$1" detail="$2" evidence="$3"
-  if [ ! -x "$SEND" ]; then
-    log "FAIL_OPEN: wrapper not executable at $SEND — operator NOT notified"; return
-  fi
-  printf '%s\n' "$(cat <<EOF
+  case "$verdict" in
+    ENDPOINT_DOWN) cat <<EOF
+<b>AlgoVault API catalog: a link we publish is down (${verdict})</b>
+
+${detail}
+
+What the gate found:
+$(reasons "$evidence")
+
+$(agents "$evidence")
+
+Cause: look at the API and its database, they serve these links. Nothing at the edge needs a change.
+
+Action: on signal-1, check that the app container and Postgres are up (docker ps;
+/var/log/algovault-service-restart.log). A database page from the monitor in the same hours is the
+same fault: fix that one, and the next daily run clears this.
+
+Verify locally with: npm run check:robots
+
+recommended_wave: OPS-CATALOG-ENDPOINT-RESTORE-W{NEXT}
+EOF
+      ;;
+    DEFECT) cat <<EOF
+<b>algovault.com: a discovery document or header is wrong (${verdict})</b>
+
+${detail}
+
+What the gate found:
+$(reasons "$evidence")
+
+$(agents "$evidence")
+
+The gate claims no cause. Action: correct what the lines above name, in the repo or the Caddyfile,
+then run it again: npm run check:robots
+
+recommended_wave: OPS-DISCOVERY-DOCUMENT-RESTORE-W{NEXT}
+EOF
+      ;;
+    *) cat <<EOF
 <b>robots.txt AI-crawler allowlist: ${verdict}</b>
 
 ${detail}
@@ -94,7 +163,15 @@ Verify locally with: npm run check:robots
 
 recommended_wave: OPS-ROBOTS-ALLOWLIST-RESTORE-W{NEXT}
 EOF
-)" | "$SEND" "$ALERT_ID" CRITICAL_PERSISTENT - 2>>"$LOG" || log "FAIL_OPEN: send_telegram invocation failed"
+      ;;
+  esac
+}
+
+fire() {
+  if [ ! -x "$SEND" ]; then
+    log "FAIL_OPEN: wrapper not executable at $SEND — operator NOT notified"; return
+  fi
+  body "$1" "$2" "$3" | "$SEND" "$ALERT_ID" CRITICAL_PERSISTENT - 2>>"$LOG" || log "FAIL_OPEN: send_telegram invocation failed"
 }
 
 # --- two-way self-test, vacuity-guarded --------------------------------------------------------
@@ -112,12 +189,21 @@ if [ "${1:-}" = "--self-test" ]; then
 ROBOTS_ALLOWLIST_VERDICT=GREEN' "gate GREEN — must NOT page"
   expect BREACH        1 'GPTBot: DISALLOWED
 REASON: disallowed on /: GPTBot
-ROBOTS_ALLOWLIST_VERDICT=RED' "gate RED — must page"
+ROBOTS_ALLOWLIST_RED_KINDS=allowlist
+ROBOTS_ALLOWLIST_VERDICT=RED' "an agent disallowed — must page"
+  expect BREACH        1 'ROBOTS_ALLOWLIST_RED_KINDS=endpoint,allowlist
+ROBOTS_ALLOWLIST_VERDICT=RED' "an agent disallowed beside a dead link — still the breach"
+  expect ENDPOINT_DOWN 1 'ROBOTS_ALLOWLIST_RED_KINDS=document,endpoint
+ROBOTS_ALLOWLIST_VERDICT=RED' "a dead catalog link, no agent touched"
+  expect DEFECT        1 'ROBOTS_ALLOWLIST_RED_KINDS=document
+ROBOTS_ALLOWLIST_VERDICT=RED' "only a document or header"
+  expect "BREACH gate=RED kinds=endpoint,quota rc=1 — kind unknown" 1 'ROBOTS_ALLOWLIST_RED_KINDS=endpoint,quota
+ROBOTS_ALLOWLIST_VERDICT=RED' "a kind this canary does not know — the worst case, marked"
   expect INDETERMINATE 3 'REASON: non-2xx: HTTP 503
 ROBOTS_ALLOWLIST_VERDICT=INDETERMINATE' "gate could not verify — must page"
   expect INDETERMINATE 0 'some noise but no token at all' "no token at exit 0 — the dark-guard case"
   expect INDETERMINATE 1 'ROBOTS_ALLOWLIST_VERDICT=BANANA' "unknown token — never read as a pass"
-  expect BREACH        0 'ROBOTS_ALLOWLIST_VERDICT=RED' "token wins over a passing exit code"
+  expect "BREACH gate=RED rc=0 — kind unknown" 0 'ROBOTS_ALLOWLIST_VERDICT=RED' "no kinds line (an older gate), and the token wins over a passing exit code"
   expect OK            9 'ROBOTS_ALLOWLIST_VERDICT=GREEN' "token wins over a failing exit code"
 
   # The branch that matters most: does a BREACH actually INVOKE the wrapper, with the contract's
@@ -133,7 +219,7 @@ cat >> "$CAPTURE"
 PROBE
   chmod +x "$probe_dir/fake-send.sh"
   bash -c 'SEND="'"$probe_dir"'/fake-send.sh"; export CAPTURE="'"$probe_dir"'/captured.txt"
-           '"$(declare -f fire log)"'
+           '"$(declare -f fire body reasons agents log)"'
            LOG=/dev/null; ALERT_ID=ROBOTS_AI_ALLOWLIST
            fire BREACH "gate=RED — the live file no longer grants our allowlist" "GPTBot: DISALLOWED"' >/dev/null 2>&1
   checked=$((checked + 1))
@@ -153,14 +239,30 @@ PROBE
       || { echo "  ✗ body lost the remediation"; fails+=("wrapper-remediation"); }
   fi
 
+  echo "--- each verdict names its own cause and its own wave ---"
+  red='  GPTBot: allowed (via exact, 1 group)
+  CCBot: allowed (via exact, 1 group)
+REASON: catalog href https://x.test/a returned HTTP 500'
+  say() { checked=$((checked + 1)); if [ "$1" = 1 ]; then printf '  ✓ %s\n' "$2"; else printf '  ✗ %s\n' "$2"; fails+=("$2"); fi; }
+  has() { case "$1" in *"$2"*) echo 1 ;; *) echo 0 ;; esac; }
+  for v in ENDPOINT_DOWN DEFECT; do
+    page="$(body "$v" "detail" "$red")"
+    say "$(has "$page" '- catalog href https://x.test/a returned HTTP 500')" "$v carries the gate's reason"
+    say "$(has "$page" '2 of 2 agents allowed')" "$v says how many agents are allowed"
+    say "$([ "$(has "$page" Cloudflare)$(has "$page" BREACH)" = 00 ] && echo 1 || echo 0)" "$v blames no edge setting"
+  done
+  say "$(has "$(body ENDPOINT_DOWN d 'REASON: x')" 'did not read the allowlist')" "no agent line, no claim about the allowlist"
+  waves="$(for v in BREACH ENDPOINT_DOWN DEFECT; do body "$v" d "$red" | sed -n 's/^recommended_wave: //p'; done)"
+  say "$([ "$(printf '%s\n' "$waves" | grep -c '^OPS-[A-Z-]*-W{NEXT}$')" = 3 ] && [ "$(printf '%s\n' "$waves" | sort -u | wc -l | tr -d ' ')" = 3 ] && echo 1 || echo 0)" "three remedies, three templated wave ids"
+
   # Vacuity guard: a self-test that asserts nothing must never report a pass.
-  if [ "$checked" -lt 8 ]; then
-    echo "SELF_TEST_VERDICT=INDETERMINATE — only $checked assertions ran (expected >= 8)"; exit 3
+  if [ "$checked" -lt 20 ]; then
+    echo "SELF_TEST_VERDICT=INDETERMINATE — only $checked assertions ran (expected >= 20)"; exit 3
   fi
   if [ "${#fails[@]}" -gt 0 ]; then
     echo "SELF_TEST_VERDICT=FAIL — ${#fails[@]}/$checked: ${fails[*]}"; exit 1
   fi
-  echo "SELF_TEST_VERDICT=PASS — $checked assertions (2 must-fire, 2 must-not-fire, 3 indeterminate, wrapper path proven)"
+  echo "SELF_TEST_VERDICT=PASS — $checked assertions (decisions, wrapper path, page bodies)"
   exit 0
 fi
 
@@ -183,10 +285,7 @@ VERDICT="${RESULT%% *}"
 log "VERDICT=$VERDICT ${RESULT#* }"
 printf '%s\n' "$OUT" | sed 's/^/    /' | tee -a "$LOG" >/dev/null 2>&1 || true
 
-case "$VERDICT" in
-  BREACH)        fire BREACH "${RESULT#* }" "$OUT" ;;
-  INDETERMINATE) fire INDETERMINATE "${RESULT#* }" "$OUT" ;;
-esac
+[ "$VERDICT" = OK ] || fire "$VERDICT" "${RESULT#* }" "$OUT"
 
 echo "ROBOTS_CANARY_VERDICT=$VERDICT"
 exit 0

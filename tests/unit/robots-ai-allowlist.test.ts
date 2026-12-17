@@ -10,6 +10,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { AI_CRAWLER_ALLOWLIST, CONTENT_SIGNAL_VALUE } from '../../src/lib/ai-crawler-allowlist.js';
 import {
   ALLOWLIST_SOURCE,
@@ -35,6 +38,7 @@ import {
   CATALOG_MEDIA_TYPE_PREFIX,
   CATALOG_URL,
   EXPIRES_MIN_DAYS,
+  RED_KINDS,
   LINK_REL_API_CATALOG,
   SECURITY_TXT_URL,
   evaluateApexLinkAndSignal,
@@ -46,6 +50,7 @@ import {
   evaluateSecurityTxt,
   hasRelApiCatalog,
   parseSseData,
+  renderResult,
 } from '../../scripts/check-robots-ai-allowlist.mjs';
 import {
   DOCUMENTS,
@@ -910,5 +915,132 @@ describe('W1 — /.well-known/ discovery documents', () => {
     expect(combineVerdicts([green, evaluateSecurityTxt(200, 'text/plain', goodSecTxt('nope'), NOW)]).verdict)
       .toBe('INDETERMINATE');
     expect(VERDICT_EXIT.INDETERMINATE).toBe(3);
+  });
+});
+
+/**
+ * OPS-PAGE-TRUTH-W1 — the page names what is really down.
+ *
+ * On 2026-12-15T01:27Z the database was stopped, so two catalog links answered 500 while all 13
+ * agents were allowed. The canary knew only RED, so it said BREACH and blamed Cloudflare. Every RED
+ * result now carries its kind where it is built, the gate prints the kinds, and the canary picks
+ * headline, cause and action from them. The fixture is the gate's real output of that run plus the
+ * one kinds line; the first test below proves the gate prints that line for those results.
+ */
+describe('OPS-PAGE-TRUTH-W1 — a RED says what kind it is', () => {
+  const FIXTURE = readFileSync(join(REPO_ROOT, 'tests', 'fixtures', 'robots-gate-2026-12-15.txt'), 'utf8');
+  const CANARY = join(REPO_ROOT, 'ops', 'monitoring', 'robots-ai-allowlist-canary.sh');
+  const PERF = 'https://algovault.com/api/performance-public';
+  const MERKLE = 'https://algovault.com/api/merkle-batches';
+  const blocked = 'User-agent: GPTBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n';
+
+  /** Run the whole canary over a gate output: `cat <file>` stands in for `node <gate>`. */
+  const page = (gateOutput: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'robots-canary-'));
+    try {
+      writeFileSync(join(dir, 'gate.txt'), gateOutput);
+      writeFileSync(join(dir, 'send.sh'), '#!/usr/bin/env bash\nprintf "%s|%s\\n" "$1" "$2" >> "$(dirname "$0")/sent.txt"; cat >> "$(dirname "$0")/sent.txt"\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'sent.txt'), '');
+      const r = spawnSync('bash', [CANARY], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          ROBOTS_CANARY_NODE: 'cat', ROBOTS_CANARY_GATE: join(dir, 'gate.txt'),
+          ROBOTS_CANARY_WRAPPER: join(dir, 'send.sh'), ROBOTS_CANARY_LOG: join(dir, 'log.txt'),
+        },
+      });
+      expect(r.status).toBe(0);
+      return { verdict: r.stdout.trim().split('\n').at(-1), sent: readFileSync(join(dir, 'sent.txt'), 'utf8') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('the gate prints the fixture\'s reasons, kinds and verdict for that night\'s two dead links', () => {
+    const out = renderResult(combineVerdicts([
+      evaluate(LIVE_ROBOTS, [...AI_CRAWLER_ALLOWLIST]), evaluateCatalogHref(PERF, 500), evaluateCatalogHref(MERKLE, 500),
+    ]));
+    const tail = FIXTURE.trim().split('\n').slice(-4);
+    expect(tail[2]).toBe('ROBOTS_ALLOWLIST_RED_KINDS=endpoint');
+    expect(out.slice(-4)).toEqual(tail);
+  });
+
+  it('AC4: that output is ENDPOINT_DOWN — both links named, and nothing about Cloudflare or a breach', () => {
+    const { verdict, sent } = page(FIXTURE);
+    expect(verdict).toBe('ROBOTS_CANARY_VERDICT=ENDPOINT_DOWN');
+    expect(sent).toContain('ROBOTS_AI_ALLOWLIST|CRITICAL_PERSISTENT');
+    for (const link of [PERF, MERKLE]) expect(sent).toContain(`${link} returned HTTP 500`);
+    expect(sent).toContain('13 of 13 agents');
+    expect(sent).toContain('recommended_wave: OPS-CATALOG-ENDPOINT-RESTORE-W{NEXT}');
+    expect(sent).not.toMatch(/cloudflare|breach/i);
+  });
+
+  it('a disallowed agent is a BREACH, alone or beside a dead link', () => {
+    const disallowed = evaluate(blocked, [...AI_CRAWLER_ALLOWLIST]);
+    for (const results of [[disallowed], [disallowed, evaluateCatalogHref(PERF, 500)]]) {
+      const { verdict, sent } = page(renderResult(combineVerdicts(results)).join('\n'));
+      expect(verdict).toBe('ROBOTS_CANARY_VERDICT=BREACH');
+      expect(sent).toContain('Cloudflare');
+      expect(sent).toContain('disallowed on /: GPTBot');
+      expect(sent).toContain('recommended_wave: OPS-ROBOTS-ALLOWLIST-RESTORE-W{NEXT}');
+    }
+  });
+
+  it('only documents → DEFECT: the reasons, and no cause claimed', () => {
+    const { verdict, sent } = page(renderResult(combineVerdicts([evaluate(LIVE_ROBOTS, [...AI_CRAWLER_ALLOWLIST]), evaluateHeader(null, CONTENT_SIGNAL_VALUE)])).join('\n'));
+    expect(verdict).toBe('ROBOTS_CANARY_VERDICT=DEFECT');
+    expect(sent).toContain('`Content-Signal` ABSENT on the apex response');
+    expect(sent).not.toMatch(/cloudflare|breach|database/i);
+    expect(sent).toMatch(/recommended_wave: OPS-(?!ROBOTS-ALLOWLIST|CATALOG-ENDPOINT)[A-Z-]+-W\{NEXT\}/);
+  });
+
+  it('a RED without a kinds line, or with a kind the canary does not know, is a BREACH marked "kind unknown"', () => {
+    const old = FIXTURE.replace(/^ROBOTS_ALLOWLIST_RED_KINDS=.*\n/m, '');
+    const strange = FIXTURE.replace('RED_KINDS=endpoint', 'RED_KINDS=endpoint,quota');
+    for (const out of [old, strange]) {
+      const { verdict, sent } = page(out);
+      expect(verdict).toBe('ROBOTS_CANARY_VERDICT=BREACH');
+      expect(sent).toContain('kind unknown');
+    }
+  });
+
+  it('a page never says the allowlist is intact when the gate did not resolve the agents', () => {
+    const { verdict, sent } = page(renderResult(combineVerdicts([evaluateCatalogHref(PERF, 500)])).join('\n'));
+    expect(verdict).toBe('ROBOTS_CANARY_VERDICT=ENDPOINT_DOWN');
+    expect(sent).toContain('did not read the allowlist');
+    expect(sent).not.toMatch(/intact/);
+  });
+
+  it('GREEN prints no kinds line and pages nobody', () => {
+    const out = renderResult(combineVerdicts([evaluate(LIVE_ROBOTS, [...AI_CRAWLER_ALLOWLIST])]));
+    expect(out.join('\n')).not.toContain('RED_KINDS');
+    expect(page(out.join('\n'))).toEqual({ verdict: 'ROBOTS_CANARY_VERDICT=OK', sent: '' });
+  });
+
+  it('each kind is set where the result is built', () => {
+    expect(evaluate(blocked, ['GPTBot']).kinds).toEqual(['allowlist']);
+    expect(evaluate(`# ${CF_MANAGED_MARKER}\n${LIVE_ROBOTS}`, ['GPTBot']).kinds).toEqual(['allowlist']);
+    const noSignal = LIVE_ROBOTS.replace(/^.*content-signal.*$/gim, '');
+    expect(evaluateApexSignals(noSignal, CONTENT_SIGNAL_VALUE).kinds).toEqual(['document']);
+    expect(evaluateApexSignals(`${LIVE_ROBOTS}\nDisallow: ${WELL_KNOWN_BLANKET}\n`, CONTENT_SIGNAL_VALUE).kinds).toEqual(['allowlist']);
+    expect(evaluateApexSignals(`${noSignal}\nDisallow: ${WELL_KNOWN_BLANKET}\n`, CONTENT_SIGNAL_VALUE).kinds).toEqual(['document', 'allowlist']);
+    expect(evaluateCatalogHref(PERF, 404).kinds).toEqual(['endpoint']);
+    for (const [status, body] of [[500, ''], [200, '{"error":{"code":1}}'], [200, '{}']] as const) {
+      expect(evaluateMcpProbe('https://api.algovault.com/mcp', status, body).kinds).toEqual(['endpoint']);
+    }
+    for (const r of [
+      evaluateLlms(`x${LLMS_FORBIDDEN_PATH}`), evaluateRobotsReachable('h', 404), evaluateRedirect('h', 200, null, '/'),
+      evaluateSecurityTxt(404, '', '', NOW), evaluateCatalogDocument(404, '', ''), evaluateCatalogHeadLink(null),
+      evaluateApexLinkAndSignal(null, null, 'x'), evaluateCatalogRedirect(200, null),
+    ]) expect(r.kinds).toEqual(['document']);
+  });
+
+  it('a new RED without a kind fails here, and at run time is never read as harmless', () => {
+    const src = readFileSync(join(REPO_ROOT, 'scripts', 'check-robots-ai-allowlist.mjs'), 'utf8');
+    const reds = src.split('\n').filter((l) => /verdict: (.*\? )?'RED'/.test(l) && !l.includes('all.some'));
+    expect(reds.length).toBeGreaterThan(30);
+    expect(reds.filter((l) => !/kinds/.test(l))).toEqual([]);
+    expect(combineVerdicts([{ verdict: 'RED', lines: [], reasons: ['r'] }]).kinds).toEqual(['unknown']);
+    expect([...RED_KINDS]).toEqual(['allowlist', 'endpoint', 'document']);
   });
 });

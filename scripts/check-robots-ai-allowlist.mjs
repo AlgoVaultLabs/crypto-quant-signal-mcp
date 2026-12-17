@@ -14,6 +14,7 @@
  *
  * VERDICT TOKEN (the contract — callers gate on the TOKEN, never the bare exit code):
  *   ROBOTS_ALLOWLIST_VERDICT=GREEN | RED | INDETERMINATE
+ * A RED is preceded by ROBOTS_ALLOWLIST_RED_KINDS=<allowlist|endpoint|document, comma-joined>.
  * EXIT CODES: 0 = GREEN, 1 = RED, 3 = INDETERMINATE.
  * 3 is the token-law default for a NEW gate (this script deploys no prior code for
  * "could not verify"), and it is deliberately NOT aligned to any other script's spread.
@@ -79,6 +80,15 @@ export const FETCH_TIMEOUT_MS = 15000;
 export const CF_MANAGED_MARKER = 'BEGIN Cloudflare Managed content';
 
 export const VERDICT_EXIT = Object.freeze({ GREEN: 0, RED: 1, INDETERMINATE: 3 });
+
+/**
+ * What a RED is about (OPS-PAGE-TRUTH-W1). Each check names its kind beside the RED it builds, and
+ * the canary picks headline, cause and action from the union:
+ *   allowlist — an agent is disallowed, the edge owns the file, or /.well-known/ is blocked;
+ *   endpoint  — a catalog link answers with the wrong status or reply;
+ *   document  — everything else this gate reads (headers, redirects, llms.txt, the documents).
+ */
+export const RED_KINDS = Object.freeze(['allowlist', 'endpoint', 'document']);
 
 /** A blanket disallow of the agent-discovery directory. Its PRESENCE is RED; the narrow
  *  `/.well-known/acme-challenge/` form is fine and must not match. */
@@ -276,7 +286,7 @@ export function evaluate(body, allowlist) {
     reasons.push(`disallowed on /: ${disallowed.join(', ')}`);
   }
   return {
-    verdict: reasons.length > 0 ? 'RED' : 'GREEN',
+    verdict: reasons.length > 0 ? 'RED' : 'GREEN', kinds: reasons.length > 0 ? ['allowlist'] : [],
     lines,
     disallowed,
     reasons,
@@ -296,6 +306,7 @@ export function evaluate(body, allowlist) {
 export function evaluateApexSignals(body, expectedSignal) {
   const lines = [];
   const reasons = [];
+  const kinds = [];
   const text = String(body ?? '');
 
   if (!expectedSignal) {
@@ -311,11 +322,13 @@ export function evaluateApexSignals(body, expectedSignal) {
   if (!m) {
     reasons.push('content-signal: LINE ABSENT from the apex robots.txt');
     lines.push('content-signal: MISSING');
+    kinds.push('document');
   } else {
     const got = m[1].trim();
     if (got !== expectedSignal) {
       reasons.push(`content-signal: VALUE MISMATCH — got "${got}", expected "${expectedSignal}"`);
       lines.push(`content-signal: MISMATCHED ("${got}")`);
+      kinds.push('document');
     } else {
       lines.push(`content-signal: ok ("${got}")`);
     }
@@ -331,11 +344,12 @@ export function evaluateApexSignals(body, expectedSignal) {
   if (blanket.test(text)) {
     reasons.push('well-known: BLANKET `Disallow: /.well-known/` present — agent discovery blocked');
     lines.push('well-known: BLOCKED (blanket disallow)');
+    kinds.push('allowlist');
   } else {
     lines.push('well-known: open (no blanket disallow)');
   }
 
-  return { verdict: reasons.length ? 'RED' : 'GREEN', lines, reasons };
+  return { verdict: reasons.length ? 'RED' : 'GREEN', kinds, lines, reasons };
 }
 
 /** W2 response-header check. PURE. `headerValue` is null when the header was absent. */
@@ -349,7 +363,7 @@ export function evaluateHeader(headerValue, expectedSignal) {
   }
   if (headerValue === null || headerValue === undefined) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: ['header Content-Signal: MISSING'],
       reasons: ['header: `Content-Signal` ABSENT on the apex response'],
     };
@@ -357,7 +371,7 @@ export function evaluateHeader(headerValue, expectedSignal) {
   const got = String(headerValue).trim();
   if (got !== expectedSignal) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`header Content-Signal: MISMATCHED ("${got}")`],
       reasons: [`header: VALUE MISMATCH — got "${got}", expected "${expectedSignal}"`],
     };
@@ -378,7 +392,7 @@ export function evaluateLlms(body) {
   const n = text.split(LLMS_FORBIDDEN_PATH).length - 1;
   if (n > 0) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`llms.txt: ${n} REDIRECT HOP(S)`],
       reasons: [`llms.txt: ${n} occurrence(s) of ${LLMS_FORBIDDEN_PATH} — the agent-ingested SoT points at 301s`],
     };
@@ -392,7 +406,7 @@ export function evaluateRobotsReachable(host, status) {
     return { verdict: 'GREEN', lines: [`${host}/robots.txt: ok (HTTP 200)`], reasons: [] };
   }
   return {
-    verdict: 'RED',
+    verdict: 'RED', kinds: ['document'],
     lines: [`${host}/robots.txt: HTTP ${status}`],
     reasons: [`${host}: robots.txt returned HTTP ${status}, expected 200 — no crawl policy served`],
   };
@@ -407,7 +421,7 @@ export function evaluateRedirect(host, status, location, probePath) {
   const want = `${APEX_ORIGIN}${probePath}`;
   if (status < 300 || status >= 400) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${host}${probePath}: HTTP ${status} (not a redirect)`],
       reasons: [`${host}: expected a 3xx to ${want}, got HTTP ${status}`],
     };
@@ -426,7 +440,7 @@ export function evaluateRedirect(host, status, location, probePath) {
   }
   if (got !== want) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${host}${probePath}: ${status} -> ${raw || '(no Location)'}`],
       reasons: [`${host}: redirect target is "${got || '(none)'}", expected "${want}"`],
     };
@@ -476,14 +490,14 @@ export function evaluateSecurityTxt(status, contentType, body, now) {
   const label = '/.well-known/security.txt';
   if (status !== 200) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: HTTP ${status}`],
       reasons: [`${label}: returned HTTP ${status}, expected 200 — the document is not published`],
     };
   }
   if (!String(contentType ?? '').toLowerCase().startsWith('text/plain')) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: content-type "${contentType ?? '(none)'}"`],
       reasons: [`${label}: content-type must start "text/plain", got "${contentType ?? '(none)'}"`],
     };
@@ -491,7 +505,7 @@ export function evaluateSecurityTxt(status, contentType, body, now) {
   const text = String(body ?? '');
   if (!/^Contact:\s*\S+/m.test(text)) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: no Contact field`],
       reasons: [`${label}: RFC 9116 requires a Contact field; none present`],
     };
@@ -499,7 +513,7 @@ export function evaluateSecurityTxt(status, contentType, body, now) {
   const m = text.match(/^Expires:\s*(\S+)\s*$/m);
   if (!m) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: no Expires field`],
       reasons: [`${label}: RFC 9116 requires an Expires field; none present`],
     };
@@ -515,14 +529,14 @@ export function evaluateSecurityTxt(status, contentType, body, now) {
   const daysLeft = Math.floor((parsed - now) / 86400000);
   if (daysLeft < 0) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: EXPIRED ${Math.abs(daysLeft)}d ago (${m[1]})`],
       reasons: [`${label}: Expires ${m[1]} has already passed — the contact channel reads as unmaintained`],
     };
   }
   if (daysLeft < EXPIRES_MIN_DAYS) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: expires in ${daysLeft}d (${m[1]})`],
       reasons: [`${label}: Expires ${m[1]} is ${daysLeft}d out, under the ${EXPIRES_MIN_DAYS}d renewal margin`],
     };
@@ -547,7 +561,7 @@ export function evaluateCatalogDocument(status, contentType, body) {
   const label = '/.well-known/api-catalog';
   if (status !== 200) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: HTTP ${status}`],
       reasons: [`${label}: returned HTTP ${status}, expected 200 — the catalog is not published`],
     };
@@ -555,7 +569,7 @@ export function evaluateCatalogDocument(status, contentType, body) {
   const ct = String(contentType ?? '').toLowerCase();
   if (!ct.startsWith(CATALOG_MEDIA_TYPE_PREFIX)) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: content-type "${contentType ?? '(none)'}"`],
       reasons: [
         `${label}: content-type must start "${CATALOG_MEDIA_TYPE_PREFIX}" per RFC 9727 §4.2, got "${contentType ?? '(none)'}"`,
@@ -567,7 +581,7 @@ export function evaluateCatalogDocument(status, contentType, body) {
     doc = JSON.parse(String(body ?? ''));
   } catch (err) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: body is not valid JSON`],
       reasons: [`${label}: body did not parse as JSON (${err?.message ?? err})`],
     };
@@ -575,7 +589,7 @@ export function evaluateCatalogDocument(status, contentType, body) {
   const ctx = Array.isArray(doc?.linkset) ? doc.linkset[0] : undefined;
   if (!ctx) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: linkset[0] absent`],
       reasons: [`${label}: body parsed but carries no linkset[0] context object`],
     };
@@ -583,7 +597,7 @@ export function evaluateCatalogDocument(status, contentType, body) {
   const items = Array.isArray(ctx.item) ? ctx.item : [];
   if (items.length === 0) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: linkset[0].item is empty`],
       reasons: [`${label}: linkset[0].item is absent or empty — a catalog naming no API is decorative`],
     };
@@ -612,14 +626,14 @@ export function evaluateCatalogHeadLink(linkHeader) {
   const raw = String(linkHeader ?? '');
   if (!raw) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: no Link header`],
       reasons: [`${label}: RFC 9727 §2 requires a Link header with the api-catalog relation; none present`],
     };
   }
   if (!hasRelApiCatalog(raw)) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: Link "${raw}" lacks rel="${LINK_REL_API_CATALOG}"`],
       reasons: [`${label}: Link header present but carries no ${LINK_REL_API_CATALOG} relation`],
     };
@@ -644,28 +658,28 @@ export function evaluateApexLinkAndSignal(linkHeader, signalHeader, expectedSign
   const signal = String(signalHeader ?? '');
   if (!link) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: no Link header`],
       reasons: [`${label}: apex root carries no Link header; the api-catalog relation is unadvertised`],
     };
   }
   if (!hasRelApiCatalog(link)) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: Link "${link}" lacks rel="${LINK_REL_API_CATALOG}"`],
       reasons: [`${label}: apex Link header carries no ${LINK_REL_API_CATALOG} relation`],
     };
   }
   if (!signal) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: Link ok but Content-Signal absent`],
       reasons: [`${label}: Link header displaced the W2 Content-Signal header — both must be present`],
     };
   }
   if (expectedSignal && signal.trim() !== String(expectedSignal).trim()) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: Content-Signal "${signal}"`],
       reasons: [`${label}: Content-Signal is "${signal}", expected "${expectedSignal}"`],
     };
@@ -682,7 +696,7 @@ export function evaluateCatalogRedirect(status, location) {
   const label = 'api.algovault.com/.well-known/api-catalog';
   if (status !== 301) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: HTTP ${status}`],
       reasons: [`${label}: expected a 301 to ${CATALOG_URL}, got HTTP ${status}`],
     };
@@ -695,7 +709,7 @@ export function evaluateCatalogRedirect(status, location) {
   } catch { /* keep raw; the comparison below reports it */ }
   if (got !== CATALOG_URL) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['document'],
       lines: [`${label}: 301 -> ${raw || '(no Location)'}`],
       reasons: [`${label}: redirect target is "${got || '(none)'}", expected "${CATALOG_URL}"`],
     };
@@ -712,7 +726,7 @@ export function evaluateCatalogHref(href, status) {
     return { verdict: 'GREEN', lines: [`  href ${href}: ok (HTTP 200)`], reasons: [] };
   }
   return {
-    verdict: 'RED',
+    verdict: 'RED', kinds: ['endpoint'],
     lines: [`  href ${href}: HTTP ${status}`],
     reasons: [`catalog href ${href} returned HTTP ${status}, expected 200 — the catalog names a dead endpoint`],
   };
@@ -747,7 +761,7 @@ export function parseSseData(body) {
 export function evaluateMcpProbe(href, status, body) {
   if (status !== 200) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['endpoint'],
       lines: [`  href ${href}: initialize -> HTTP ${status}`],
       reasons: [`catalog href ${href} answered HTTP ${status} to a JSON-RPC initialize, expected 200`],
     };
@@ -772,7 +786,7 @@ export function evaluateMcpProbe(href, status, body) {
   }
   if (rpc?.error) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['endpoint'],
       lines: [`  href ${href}: initialize -> JSON-RPC error ${rpc.error.code ?? '?'}`],
       reasons: [
         `catalog href ${href} answered 200 but the JSON-RPC envelope carries error "${rpc.error.message ?? rpc.error.code}"`,
@@ -781,7 +795,7 @@ export function evaluateMcpProbe(href, status, body) {
   }
   if (!rpc?.result) {
     return {
-      verdict: 'RED',
+      verdict: 'RED', kinds: ['endpoint'],
       lines: [`  href ${href}: initialize -> no result member`],
       reasons: [`catalog href ${href} answered 200 but the JSON-RPC envelope carries neither result nor error`],
     };
@@ -800,6 +814,9 @@ export function evaluateMcpProbe(href, status, body) {
  * RED dominates INDETERMINATE on purpose: if one check definitively found a regression while
  * another could not be verified, the actionable truth is that a regression exists. INDETERMINATE
  * dominates GREEN for the reason the token law gives — could-not-verify is never a pass.
+ *
+ * `kinds` is the union over the RED results only. A RED that names none is `unknown`, which the
+ * canary reads as the worst case — never as one of the milder kinds.
  */
 export function combineVerdicts(results) {
   const all = results.filter(Boolean);
@@ -813,7 +830,9 @@ export function combineVerdicts(results) {
     : all.some((r) => r.verdict === 'INDETERMINATE')
       ? 'INDETERMINATE'
       : 'GREEN';
-  return { verdict, lines, reasons };
+  const red = all.filter((r) => r.verdict === 'RED');
+  const kinds = [...new Set(red.flatMap((r) => (r.kinds?.length ? r.kinds : ['unknown'])))];
+  return { verdict, kinds, lines, reasons };
 }
 
 /** Cache-buster, not a ref form: a CDN edge in front of this file would otherwise let a
@@ -853,11 +872,19 @@ async function fetchLive(url, { redirect = 'follow', method = 'GET', headers = {
   }
 }
 
+/** Everything the gate prints, in order; the verdict is last and a RED's kinds stand right before it. PURE. */
+export function renderResult(result, extraLines = []) {
+  return [
+    ...extraLines,
+    ...result.lines.map((l) => `  ${l}`),
+    ...result.reasons.map((r) => `REASON: ${r}`),
+    ...(result.verdict === 'RED' ? [`ROBOTS_ALLOWLIST_RED_KINDS=${result.kinds.join(',')}`] : []),
+    `ROBOTS_ALLOWLIST_VERDICT=${result.verdict}`,
+  ];
+}
+
 function emit(result, extraLines = []) {
-  for (const l of extraLines) console.log(l);
-  for (const l of result.lines) console.log(`  ${l}`);
-  for (const r of result.reasons) console.log(`REASON: ${r}`);
-  console.log(`ROBOTS_ALLOWLIST_VERDICT=${result.verdict}`);
+  for (const l of renderResult(result, extraLines)) console.log(l);
   return VERDICT_EXIT[result.verdict];
 }
 

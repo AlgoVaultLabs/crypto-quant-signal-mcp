@@ -1,0 +1,39 @@
+checking 4 surface(s): algovault.com, api.algovault.com, plausible.algovault.com, www.algovault.com
+GET https://algovault.com/robots.txt?cb=1797298021656 -> HTTP 200, 3724 B, 36 user-agent group(s)
+checking 13 allowlisted agent(s) for path /:
+checking /.well-known/ discovery documents:
+  href liveness: 5 href(s) from the live catalog
+  Amazonbot: allowed (via exact, 1 group)
+  Applebot-Extended: allowed (via exact, 1 group)
+  Bytespider: allowed (via exact, 1 group)
+  CCBot: allowed (via exact, 1 group)
+  ClaudeBot: allowed (via exact, 1 group)
+  Google-Extended: allowed (via exact, 1 group)
+  GPTBot: allowed (via exact, 1 group)
+  Meta-ExternalAgent: allowed (via exact, 1 group)
+  OAI-SearchBot: allowed (via exact, 1 group)
+  Claude-SearchBot: allowed (via exact, 1 group)
+  PerplexityBot: allowed (via exact, 1 group)
+  Googlebot: allowed (via exact, 1 group)
+  Bingbot: allowed (via exact, 1 group)
+  content-signal: ok ("search=yes, ai-input=yes, ai-train=yes")
+  well-known: open (no blanket disallow)
+  header Content-Signal: ok ("search=yes, ai-input=yes, ai-train=yes")
+  algovault.com/ headers: ok (Link + Content-Signal both present)
+  llms.txt: ok (0 redirect hops)
+  api.algovault.com/robots.txt: ok (HTTP 200)
+  plausible.algovault.com/robots.txt: ok (HTTP 200)
+  www.algovault.com/track-record: ok (301 -> https://algovault.com/track-record)
+  /.well-known/security.txt: ok (HTTP 200, text/plain, Contact + Expires, 179d left)
+  /.well-known/api-catalog: ok (HTTP 200, application/linkset+json, 4 item(s))
+  HEAD /.well-known/api-catalog: ok (Link carries rel="api-catalog")
+    href https://api.algovault.com/mcp: ok (initialize -> result, server v1.37.0)
+    href https://api.algovault.com/api/plans/public: ok (HTTP 200)
+    href https://algovault.com/api/performance-public: HTTP 500
+    href https://algovault.com/api/merkle-batches: HTTP 500
+    href https://algovault.com/docs: ok (HTTP 200)
+  api.algovault.com/.well-known/api-catalog: ok (301 -> https://algovault.com/.well-known/api-catalog)
+REASON: catalog href https://algovault.com/api/performance-public returned HTTP 500, expected 200 — the catalog names a dead endpoint
+REASON: catalog href https://algovault.com/api/merkle-batches returned HTTP 500, expected 200 — the catalog names a dead endpoint
+ROBOTS_ALLOWLIST_RED_KINDS=endpoint
+ROBOTS_ALLOWLIST_VERDICT=RED
