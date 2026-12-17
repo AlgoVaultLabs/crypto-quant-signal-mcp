@@ -1790,7 +1790,7 @@
     {
       "id": "no-docker-exec-crons",
       "what": "The 42 active cron lines on signal-1 that never reach a crypto-quant-signal-mcp-* container. 100 active lines, 46 with a direct `docker exec`, 12 more reaching one through a host script — 58 covered by `rows`, 42 excluded here.",
-      "reason": "`docker compose up -d --build --force-recreate` recreates only the three services in /opt/crypto-quant-signal-mcp/docker-compose.yml. A cron that runs as a host process, or execs into a container belonging to another compose project, is not reachable by this deploy at all — there is nothing for an interlock to protect. Excluded by construction, not by judgement.",
+      "reason": "The deploy (ops/scripts/deploy-recreate.sh) recreates only the two services that /opt/crypto-quant-signal-mcp/docker-compose.yml builds, mcp-server and facilitator. A cron that runs as a host process, or execs into a container belonging to another compose project, is not reachable by this deploy at all — there is nothing for an interlock to protect. Excluded by construction, not by judgement.",
       "re_derivation_command": "crontab -l | grep -vE '^\\s*(#|$)' | grep -v 'docker exec'   # then, for each resolved script path, `grep -E '(^|[;&|]|\\$\\(|\\bexec[[:space:]])[[:space:]]*docker[[:space:]]+exec' <script>` and confirm it is empty",
       "verified_at": "2026-08-29",
       "host": "signal-1",

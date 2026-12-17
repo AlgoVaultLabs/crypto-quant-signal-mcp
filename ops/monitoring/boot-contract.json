@@ -151,9 +151,9 @@
         }
       ],
       "containers": [
-        "crypto-quant-signal-mcp-mcp-server-1",
         "crypto-quant-signal-mcp-postgres-1",
         "crypto-quant-signal-mcp-facilitator-1",
+        "crypto-quant-signal-mcp-mcp-server-1",
         "plausible-ce-plausible-1",
         "plausible-ce-plausible_db-1",
         "plausible-ce-plausible_events_db-1"

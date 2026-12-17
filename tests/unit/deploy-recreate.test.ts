@@ -432,3 +432,21 @@ describe('docker-compose.yml: the parts a deploy never applies are pinned', () =
     expect(r.row('postgres')).toEqual(['old-postgres p-postgres-1 running']);
   });
 });
+
+// ── what the missing label costs ────────────────────────────────────────────
+
+describe('the boot contract, the order in which service-restart.sh starts what is down', () => {
+  // That job goes by a container's depends_on label first and by this list second. `--no-deps` leaves
+  // Postgres out of mcp-server's label, so only the list still says that Postgres comes first.
+  it('lists a dependency before its dependent', () => {
+    const contract = JSON.parse(read('ops/monitoring/boot-contract.json')) as { hosts: Record<string, { containers: string[] }> };
+    const { services } = yaml.load(read('docker-compose.yml')) as { services: Record<string, { depends_on?: object }> };
+    const place = (svc: string) => contract.hosts['signal-1'].containers.indexOf(`crypto-quant-signal-mcp-${svc}-1`);
+    const pairs = Object.entries(services).flatMap(([svc, s]) => Object.keys(s.depends_on ?? {}).map((dep) => [dep, svc]));
+    expect(pairs).toContainEqual(['postgres', 'mcp-server']);
+    for (const [dep, svc] of pairs) {
+      expect(place(dep), `${dep} is not in the contract`).toBeGreaterThanOrEqual(0);
+      expect(place(dep), `${dep} is listed after ${svc}, which depends on it`).toBeLessThan(place(svc));
+    }
+  });
+});
