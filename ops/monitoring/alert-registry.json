@@ -1510,7 +1510,7 @@
       "announce_resolution": false,
       "envelope_adopted": false,
       "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-SERVICE_STOPPED-W{NEXT}",
-      "notes": "OPS-SERVICE-RESTART-W1. One page per episode, sent at its outcome: a declared container was down and this job started it, could not start it, or had to stay out for 15 minutes; or two containers of one service run at once, which this job never ends itself. A worse outcome in the same episode clears and pages once more. --clear after two OK runs, silent, so the next episode can page inside the 24 h cooldown."
+      "notes": "OPS-SERVICE-RESTART-W1, OPS-PAGE-TRUTH-W1. One page per container and failure, sent at its outcome: a declared container was down and this job started it, could not start it, or had to stay out for 15 minutes; or two containers of one service run at once, which this job never ends itself. A worse outcome, or a new failure of a container that was up for two runs in between, clears and pages once more. A page waits in the job's state file until this wrapper's marker says Telegram took it, and one that still waits goes out inside the next. --clear after two OK runs, silent, so the next episode can page inside the 24 h cooldown."
     },
     {
       "alert_id": "SERVICE_RESTART_BLIND",
@@ -1522,7 +1522,7 @@
       "announce_resolution": false,
       "envelope_adopted": false,
       "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-SERVICE_RESTART_BLIND-W{NEXT}",
-      "notes": "OPS-SERVICE-RESTART-W1. Fires on the third INDETERMINATE run in a row (docker, the contract, the deploy signatures, the process table or the uptime is unreadable), and at once when the state file cannot be written, because the start bound lives there. --clear on the first run that can see again."
+      "notes": "OPS-SERVICE-RESTART-W1. Fires on the third INDETERMINATE run in a row (docker, the contract, the deploy signatures, the process table or the uptime is unreadable, or the host has no label), and at once when the state file cannot be written, because the start bound lives there, or when there is no temporary folder to work in. --clear on the first run that can see again."
     }
   ],
   "_envelope_conformance": "OPS-MONITORING-SIGNAL-CONTRACT-W1 CH2. envelope_adopted = the owner emits a conforming DETECTOR_ENVELOPE (ops/monitoring/detector-envelope.schema.json) and its consumer gates on the envelope token. It is a SEPARATE column from adopted on purpose: adopted answers \"does the owner call --clear on its healthy path\", which is a different question, and one boolean meaning two things is the defect this wave is named after. Default FALSE, and every false row names the wave that will migrate it — no silent exemptions, and the gate is never warn-moded to accommodate one. Unadopted rows behave EXACTLY as before this wave, inheriting _unadopted_behaviour verbatim.",
