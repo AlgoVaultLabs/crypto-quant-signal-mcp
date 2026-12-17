@@ -43,8 +43,10 @@
 # ── PAGES ───────────────────────────────────────────────────────────────────────────────────
 #   SERVICE_STOPPED        once per container and failure, at its outcome. A worse outcome (it was
 #                          started, and later cannot be) pages once more. So does a new failure of a
-#                          container that was up for two runs in between. Two OK runs end the episode
-#                          and clear the alert, so the next one can page inside 24 h.
+#                          container that was up for two runs in between. "Not started" (no start
+#                          could be tried) and starts that did not keep it up are two failures: each
+#                          pages once. Two OK runs end the episode and clear the alert, so the next
+#                          one can page inside 24 h.
 #                          The page waits in the state file until the wrapper's marker says that
 #                          Telegram took it: 30 runs in a row, then once an hour. A page that still
 #                          waits goes out inside the next one.
@@ -139,6 +141,7 @@ BLIND_RUNS, OK_RUNS, RESEND_EVERY = 3, 2, 30
 UP = ("running", "restarting", "paused")
 DOWN_STARTABLE = ("created", "exited", "dead")
 RESTARTED, STAYED_OUT, FAILED = 1, 2, 3
+UNTRIED = 4  # a mark beside the rank in ep["paged"]: a page said that no start could be tried
 PAGE_MAX, PENDING_HEAD = 3500, "\nAn earlier page that Telegram did not take:\n"
 
 
@@ -339,8 +342,8 @@ def recent(st, name, now):
 
 
 def new_episode(now):
-    """seen, acted, paged and up are keyed by seen_key(). pending: the page Telegram has not taken,
-    written at pending_at."""
+    """seen, acted, paged and up are keyed by seen_key(). paged holds what told() reads. pending: the
+    page Telegram has not taken, written at pending_at."""
     return {"opened": int(now), "seen": {}, "acted": {}, "paged": {}, "up": {}, "pending": None,
             "pending_at": 0, "resends": 0}
 
@@ -462,6 +465,18 @@ def seen_key(e):
     return e["container"] + (" twice" if e["twice"] else "")
 
 
+def told(e, had):
+    """Has a page of this episode said it? had: the worst rank paged for this container, with UNTRIED.
+    A start that could not be tried and starts that did not help are two failures."""
+    if e["flags"].get("untried"):
+        return bool(had & UNTRIED)
+    return (had & 3) == FAILED if e["rank"] == FAILED else e["rank"] <= had
+
+
+def tell(e, had):
+    return had | UNTRIED if e["flags"].get("untried") else (had & UNTRIED) | e["rank"]
+
+
 def fired_at(marker):
     """When Telegram last took a page: the wrapper writes the time into its marker only then.
     None without a marker; 0 for one that cannot be read."""
@@ -542,14 +557,14 @@ def close(path, now, verdict, why, host, log, rl_dir, events_path, body_path, do
             if e["rank"] == STAYED_OUT and e["twice"] and ep["seen"][seen_key(e)] == now:
                 continue  # one look; FAILED had two
             e["since"] = e["since"] or ep["seen"].get(seen_key(e), now)
-            if e["rank"] > ep["paged"].get(seen_key(e), 0):
+            if not told(e, ep["paged"].get(seen_key(e), 0)):
                 new.append(e)
         page = False
         if new:
             # Saved as pending before anything is sent: a run killed on the way leaves it to the next.
             ep["pending"] = merged(page_body(host, verdict, log, new, now), ep["pending"])
             ep["pending_at"], ep["resends"], page, episode = now, 0, True, True
-            ep["paged"].update({seen_key(e): e["rank"] for e in new})
+            ep["paged"].update({seen_key(e): tell(e, ep["paged"].get(seen_key(e), 0)) for e in new})
             metrics.update({"containers": " ".join(e["container"] for e in new),
                             "outcome": max(e["rank"] for e in new),
                             "since": iso(min(e["since"] for e in new)),
@@ -715,6 +730,9 @@ N_RESTARTED=0 N_FAILED=0 RUN_STOP="" RUN_WHY=""
 give_up() { # give_up <name> <flags> <what the job did>
   N_FAILED=$((N_FAILED + 1)); event "$1" 3 "$2" "$3"; say "SERVICE_ACTION=$1 result=FAILED $3"
 }
+not_started() { # not_started <name> <flags> <why no start could be tried>
+  give_up "$1" "$2 untried" "Not started: $3"
+}
 rename_to() { # rename_to <id> <new name> — sets ERR when docker refuses
   if ERR="$(dk rename "$1" "$2" 2>&1)"; then ERR=""; say "SERVICE_ACTION=$2 result=RENAMED id=${1:0:12}"
   else ERR="renaming a container to $2 failed: $ERR"; return 1; fi
@@ -737,12 +755,12 @@ act_on() { # act_on <name>
   read_facts "${P_ASIDE:-$P_ID}"
   if [ "$F_NEVER" = never ] || [ -n "$P_LEFT" ]; then flags=cut; fi
   if [ -n "$P_OTHERS" ]; then
-    give_up "$name" "$flags" "Not started: $P_OTHERS runs for the same service, and two must never run at once."; return 0
+    not_started "$name" "$flags" "$P_OTHERS runs for the same service, and two must never run at once."; return 0
   fi
   case "$P_KIND" in
-    none)      give_up "$name" absent "Not started: docker has no container of this name."; return 0 ;;
-    ambiguous) give_up "$name" "$flags" "Not started: several half-made containers exist ($P_LEFT), and none can be picked safely."; return 0 ;;
-    stuck)     give_up "$name" "$flags" "Not started: docker reports it as $P_STATE."; return 0 ;;
+    none)      not_started "$name" absent "docker has no container of this name."; return 0 ;;
+    ambiguous) not_started "$name" "$flags" "several half-made containers exist ($P_LEFT), and none can be picked safely."; return 0 ;;
+    stuck)     not_started "$name" "$flags" "docker reports it as $P_STATE."; return 0 ;;
   esac
   if [ -n "$P_ASIDE" ]; then
     # An allow-list: a policy that cannot be read counts as one docker could act on at boot.
@@ -1242,6 +1260,37 @@ PYSTUB
   rm "$W/hold"; echo running > "$W/c/aaa/state"; again 1
   ck "so after it there is no second page for the same two containers" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/1"
 
+  echo "--- could not try a start, and tried without success: two failures"
+  world; trio running; rm -r "$W/c/ddd"; go; again 1
+  ck "absent: one page" "$(verdict)/$(calls)/$(pages SERVICE_STOPPED)" "FAILED//1"
+  add ddd proj-db-1 created db "" error; again 2
+  ck "made again, two starts fail: no page yet" "$(verdict)/$(grep -c '^start' "$W/calls")/$(pages SERVICE_STOPPED)" "FAILED/2/1"
+  again 1
+  ck "the third one spends the bound: a second page" "$(verdict)/$(grep -c '^start' "$W/calls")/$(pages SERVICE_STOPPED)/$(delivered)" "FAILED/3/2/2"
+  ck_has "that says what failed now" "$(last_page)" "Could not restart it: 3 starts in 6 h. The last one: Error response from daemon: Address already in use"
+  again 2; rm -r "$W/c/ddd"; again 2
+  ck "each of the two pages once, also when the first comes back" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/2"
+  world; trio exited running running error; add 1aa proj-db-2 running db; go; again 1
+  ck_has "another one runs for the service: not started" "$(last_page)" "Not started: proj-db-2 runs for the same service"
+  echo exited > "$W/c/1aa/state"; again 3
+  ck "that one stops, and the starts fail up to the bound: a second page" "$(verdict)/$(grep -c '^start' "$W/calls")/$(pages SERVICE_STOPPED)" "FAILED/3/2"
+  ck_has "that says it could not restart" "$(last_page)" "Could not restart it: 3 starts in 6 h"
+  world; trio exited running running error; go; again 2; rm -r "$W/c/ddd"; again 2
+  ck "the other way round: the starts failed, then it is absent" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/2"
+  ck_has "and the page says so" "$(last_page)" "Not started: docker has no container of this name."
+  add ddd proj-db-1 created db "" error; again 2
+  ck "made again with the bound spent: the first page has said that" "$(verdict)/$(grep -c '^start' "$W/calls")/$(pages SERVICE_STOPPED)" "FAILED/3/2"
+  world; trio running; rm -r "$W/c/ddd"; go
+  add 1aa 0123456789ab_proj-db-1 created db; add 1bb 1123456789ab_proj-db-1 created db; again 1
+  ck_has "absent, then two half-made ones" "$OUT" "Not started: several half-made containers exist"
+  ck "is still a start this job could not try: no page" "$(verdict)/$(pages SERVICE_STOPPED)" "FAILED/1"
+  printf '%s\n' /sbin/init "docker compose up -d" > "$W/ps"; again 9
+  ck "nor does staying out of it for 16 minutes page" "$(verdict)/$(pages SERVICE_STOPPED)" "DEFERRED/1"
+  echo /sbin/init > "$W/ps"; rm -r "$W/c/1bb"; again 1
+  ck "nor does the start that works" "$(verdict)/$(pages SERVICE_STOPPED)" "RESTARTED/1"
+  again 2
+  ck "two OK runs end the episode without one" "$(verdict)/$(pages SERVICE_STOPPED)/$(clears SERVICE_STOPPED)" "OK/1/1"
+
   echo "--- the old container that was set aside"
   world; trio exited; add 1aa 0123456789ab_proj-db-1 created db "" dies; go
   ck "the new one dies on its first start: no page yet" "$(verdict)/$(calls)/$(pages SERVICE_STOPPED)" "FAILED/rename ddd proj-db-1.cut-ddd;rename 1aa proj-db-1;start proj-db-1;/0"
@@ -1456,8 +1505,8 @@ COMMANDS=docker ps python3 sleep date timeout
 DEFAULTS
 
   rm -rf "$tmp"
-  if [ "$n" -lt 449 ]; then
-    echo "SELF-TEST: only $n checks ran (expected at least 449)"; echo "SELF_TEST_VERDICT=INDETERMINATE"; return 3
+  if [ "$n" -lt 500 ]; then
+    echo "SELF-TEST: only $n checks ran (expected at least 500)"; echo "SELF_TEST_VERDICT=INDETERMINATE"; return 3
   fi
   if [ "$fails" -gt 0 ]; then echo "SELF-TEST: $fails of $n failed"; echo "SELF_TEST_VERDICT=FAIL"; return 1; fi
   echo "SELF-TEST: $n checks"; echo "SELF_TEST_VERDICT=PASS"; return 0
