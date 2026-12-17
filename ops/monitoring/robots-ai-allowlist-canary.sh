@@ -24,6 +24,11 @@
 # For a REPEATED smoke use ALGOVAULT_TG_TEST_INERT=1 (suppresses BEFORE the cooldown gate and
 # writes NO marker). DRY_RUN_TG=1 DOES write the marker, so back-to-back dry runs false-green.
 #
+# Every verdict pages under one alert id, so one page's cooldown would hold back a different one: a
+# BREACH the day after an ENDPOINT_DOWN. An OK run therefore calls the wrapper's --clear, and so does
+# a run whose verdict is not the last run's (the newest VERDICT= line of this log), before it pages.
+# No line, or no readable log: clear, toward noise. The same verdict again keeps the cooldown.
+#
 # Exit: always 0 on the live path (fail-open — a canary outage must not bounce cron). The VERDICT
 # line is the truth; read the token, never the code. `--self-test` is the exception.
 #
@@ -171,7 +176,17 @@ fire() {
   if [ ! -x "$SEND" ]; then
     log "FAIL_OPEN: wrapper not executable at $SEND — operator NOT notified"; return
   fi
-  body "$1" "$2" "$3" | "$SEND" "$ALERT_ID" CRITICAL_PERSISTENT - 2>>"$LOG" || log "FAIL_OPEN: send_telegram invocation failed"
+  # No redirect to $LOG: one that cannot be opened would keep the page from going out.
+  body "$1" "$2" "$3" | "$SEND" "$ALERT_ID" CRITICAL_PERSISTENT - || log "FAIL_OPEN: send_telegram invocation failed"
+}
+
+last_verdict() { sed -n "s/^[^ ]* \[$ALERT_ID\] VERDICT=\([A-Z_]*\).*/\1/p" "$LOG" 2>/dev/null | tail -1; }
+
+clear_alert() { # clear_alert <reason>
+  if [ ! -x "$SEND" ]; then
+    log "FAIL_OPEN: wrapper not executable at $SEND — the alert was not cleared"; return
+  fi
+  "$SEND" --clear "$ALERT_ID" "$1" </dev/null || log "FAIL_OPEN: send_telegram --clear failed"
 }
 
 # --- two-way self-test, vacuity-guarded --------------------------------------------------------
@@ -255,28 +270,62 @@ REASON: catalog href https://x.test/a returned HTTP 500'
   waves="$(for v in BREACH ENDPOINT_DOWN DEFECT; do body "$v" d "$red" | sed -n 's/^recommended_wave: //p'; done)"
   say "$([ "$(printf '%s\n' "$waves" | grep -c '^OPS-[A-Z-]*-W{NEXT}$')" = 3 ] && [ "$(printf '%s\n' "$waves" | sort -u | wc -l | tr -d ' ')" = 3 ] && echo 1 || echo 0)" "three remedies, three templated wave ids"
 
+  echo "--- what the wrapper is told, one daily run after another ---"
+  cat > "$probe_dir/recorder.sh" <<'PROBE'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "--clear ROBOTS_AI_ALLOWLIST") printf 'clear;' ;;
+  "ROBOTS_AI_ALLOWLIST CRITICAL_PERSISTENT") cat > /dev/null; printf 'page;' ;;
+  *) printf 'wrong call: %s;' "$*" ;;
+esac >> "$CALLS"
+PROBE
+  chmod +x "$probe_dir/recorder.sh"
+  export CALLS="$probe_dir/calls"
+  # Whole runs of this script as cron makes them, `cat` standing in for node. Prints the last run's calls.
+  calls_of() { # calls_of <log> <the gate's RED kinds, or GREEN, or GONE>...
+    local log="$1" run; shift
+    for run in "$@"; do
+      : > "$CALLS"; rm -f "$probe_dir/gate"
+      case "$run" in
+        GONE) ;;
+        GREEN) echo ROBOTS_ALLOWLIST_VERDICT=GREEN > "$probe_dir/gate" ;;
+        *) printf 'ROBOTS_ALLOWLIST_RED_KINDS=%s\nROBOTS_ALLOWLIST_VERDICT=RED\n' "$run" > "$probe_dir/gate" ;;
+      esac
+      ROBOTS_CANARY_WRAPPER="$probe_dir/recorder.sh" ROBOTS_CANARY_LOG="$log" ROBOTS_CANARY_GATE="$probe_dir/gate" \
+        ROBOTS_CANARY_NODE=cat bash "$0" >> "$probe_dir/cron.log" 2>&1
+    done
+    cat "$CALLS"
+  }
+  told() { say "$([ "$2" = "$3" ] && echo 1 || echo 0)" "$1 — told: ${3:-nothing}"; } # told <what> <want> <got>
+  told "ENDPOINT_DOWN, then BREACH: clear, then page" "clear;page;" "$(calls_of "$probe_dir/1" endpoint allowlist)"
+  told "BREACH, then BREACH: the page call only, the cooldown stays" "page;" "$(calls_of "$probe_dir/2" allowlist allowlist)"
+  told "BREACH, then OK: clear, and no page call" "clear;" "$(calls_of "$probe_dir/3" allowlist GREEN)"
+  told "BREACH, OK, BREACH: clear, then page" "clear;page;" "$(calls_of "$probe_dir/4" allowlist GREEN allowlist)"
+  told "no log yet: clear, then page" "clear;page;" "$(calls_of "$probe_dir/5" allowlist)"
+  told "a log that cannot be read: clear, then page, every time" "clear;page;" "$(calls_of "$probe_dir/none/6" allowlist allowlist)"
+  told "BREACH, then the gate is gone: clear, then page" "clear;page;" "$(calls_of "$probe_dir/7" allowlist GONE)"
+  told "the gate is gone twice: the page call only" "page;" "$(calls_of "$probe_dir/8" GONE GONE)"
+
   # Vacuity guard: a self-test that asserts nothing must never report a pass.
-  if [ "$checked" -lt 20 ]; then
-    echo "SELF_TEST_VERDICT=INDETERMINATE — only $checked assertions ran (expected >= 20)"; exit 3
+  if [ "$checked" -lt 28 ]; then
+    echo "SELF_TEST_VERDICT=INDETERMINATE — only $checked assertions ran (expected >= 28)"; exit 3
   fi
   if [ "${#fails[@]}" -gt 0 ]; then
     echo "SELF_TEST_VERDICT=FAIL — ${#fails[@]}/$checked: ${fails[*]}"; exit 1
   fi
-  echo "SELF_TEST_VERDICT=PASS — $checked assertions (decisions, wrapper path, page bodies)"
+  echo "SELF_TEST_VERDICT=PASS — $checked assertions (decisions, wrapper path, page bodies, clears)"
   exit 0
 fi
 
 # --- live path ---------------------------------------------------------------------------------
-if [ ! -f "$GATE" ]; then
-  log "VERDICT=INDETERMINATE gate absent at $GATE — cannot verify"
-  fire INDETERMINATE "The gate script is missing at ${GATE}, so the allowlist was NOT checked." \
-    "(no output — script absent)"
-  echo "ROBOTS_CANARY_VERDICT=INDETERMINATE"
-  exit 0
+LAST="$(last_verdict)"   # read before this run writes its own line
+if [ -f "$GATE" ]; then
+  OUT="$("$NODE_BIN" "$GATE" 2>&1)"; RC=$?
+  RESULT="$(decide "$RC" "$OUT")"
+else
+  OUT="(no output — script absent)"
+  RESULT="INDETERMINATE The gate script is missing at ${GATE}, so the allowlist was NOT checked."
 fi
-
-OUT="$("$NODE_BIN" "$GATE" 2>&1)"; RC=$?
-RESULT="$(decide "$RC" "$OUT")"
 VERDICT="${RESULT%% *}"
 
 # POSITIVE per-run output on EVERY path: a run silently skipped by a load error must not look
@@ -285,7 +334,12 @@ VERDICT="${RESULT%% *}"
 log "VERDICT=$VERDICT ${RESULT#* }"
 printf '%s\n' "$OUT" | sed 's/^/    /' | tee -a "$LOG" >/dev/null 2>&1 || true
 
-[ "$VERDICT" = OK ] || fire "$VERDICT" "${RESULT#* }" "$OUT"
+if [ "$VERDICT" = OK ]; then
+  clear_alert "the gate is green"
+else
+  [ "$VERDICT" = "$LAST" ] || clear_alert "the verdict is now $VERDICT, it was ${LAST:-not known}"
+  fire "$VERDICT" "${RESULT#* }" "$OUT"
+fi
 
 echo "ROBOTS_CANARY_VERDICT=$VERDICT"
 exit 0
