@@ -1038,9 +1038,8 @@
       "hosts": [
         "signal-1"
       ],
-      "adopted": false,
+      "adopted": true,
       "announce_resolution": false,
-      "follow_up_wave": "OPS-ALERT-ADOPT-ROBOTS_AI_ALLOWLIST-W{NEXT}",
       "envelope_adopted": false,
       "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-ROBOTS_AI_ALLOWLIST-W{NEXT}"
     },
@@ -1065,7 +1064,7 @@
       "adopted": true,
       "announce_resolution": false,
       "envelope_adopted": true,
-      "notes": "RE-HOMED 2026-10-03 by SIGNAL-VERDICT-RULE-REGISTRY-W1 CH3 R2: now fires only on the three OPERATIONAL bounds (B volume ceiling, C concentration, D emission gap) on the registry arm (verdict_rule_version >= 2) against the frozen v1 arm; trigger A (edge floor) is retired. The id is a HISTORICAL label kept for marker and registry continuity — the body names no change under test and gives the registry kill switch (VERDICT_RULE_FORCE_M=1), never v1. Original: SIGNAL-TREND-MODE-ENABLE-W1 CH2. Fires when TREND_MODE=on breaches a PRE-DECLARED rollback trigger (edge floor / edge-vs-long / volume ceiling / cell concentration / emission gap). adopted=true: the gate calls --clear on its healthy path, because send_telegram.sh writes its cooldown marker on a delivered fire and nothing else removes it, so a healed breach would pin the channel's last word to the worst thing that ever happened. announce_resolution stays FALSE per the law's default — a trigger flapping back is chatter, and the operator action here is a ROLLBACK DECISION, not an acknowledgement of a blip."
+      "notes": "RE-HOMED 2026-10-03 by SIGNAL-VERDICT-RULE-REGISTRY-W1 CH3 R2: now fires only on the three OPERATIONAL bounds (B volume ceiling, C concentration, D emission gap) on the registry arm (verdict_rule_version >= 2) against the frozen v1 arm; trigger A (edge floor) is retired. The id is a HISTORICAL label kept for marker and registry continuity — the body names no change under test; for B and C it gives the registry kill switch (VERDICT_RULE_FORCE_M=1), never v1, and for a gap (D) it gives none (OPS-PAGE-TRUTH-W1). Original: SIGNAL-TREND-MODE-ENABLE-W1 CH2. Fires when TREND_MODE=on breaches a PRE-DECLARED rollback trigger (edge floor / edge-vs-long / volume ceiling / cell concentration / emission gap). adopted=true: the gate calls --clear on its healthy path, because send_telegram.sh writes its cooldown marker on a delivered fire and nothing else removes it, so a healed breach would pin the channel's last word to the worst thing that ever happened. announce_resolution stays FALSE per the law's default — a trigger flapping back is chatter, and the operator action here is a ROLLBACK DECISION, not an acknowledgement of a blip."
     },
     {
       "alert_id": "TREND_MODE_READOUT_DUE",
@@ -1510,7 +1509,7 @@
       "announce_resolution": false,
       "envelope_adopted": false,
       "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-SERVICE_STOPPED-W{NEXT}",
-      "notes": "OPS-SERVICE-RESTART-W1, OPS-PAGE-TRUTH-W1. One page per container and failure, sent at its outcome: a declared container was down and this job started it, could not start it, or had to stay out for 15 minutes; or two containers of one service run at once, which this job never ends itself. A worse outcome, or a new failure of a container that was up for two runs in between, clears and pages once more. A page waits in the job's state file until this wrapper's marker says Telegram took it, and one that still waits goes out inside the next. --clear after two OK runs, silent, so the next episode can page inside the 24 h cooldown."
+      "notes": "OPS-SERVICE-RESTART-W1, OPS-PAGE-TRUTH-W1. One page per container and failure, sent at its outcome: a declared container was down and this job started it, could not start it, or had to stay out for 15 minutes; or two containers of one service run at once, which this job never ends itself. A start that could not be tried and starts that did not keep it up are two failures. A worse outcome, or a new failure of a container that was up for two runs in between, clears and pages once more. A page waits in the job's state file until this wrapper's marker says Telegram took it, and one that still waits goes out inside the next. --clear after two OK runs, silent, so the next episode can page inside the 24 h cooldown."
     },
     {
       "alert_id": "SERVICE_RESTART_BLIND",
