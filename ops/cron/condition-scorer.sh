@@ -9,7 +9,8 @@
 #
 # ── Arguments: passed through ───────────────────────────────────────────────
 #   --cache DIR   the container's writable archive cache (required)
-#   --rho FILE    T4's registered ρ̂ file, sha-checked against REGISTERED.rhoSha256 (needed once a condition is unsealed)
+#   --rho FILE    T4's registered ρ̂ file, sha-checked against REGISTERED.rhoSha256 (needed once a condition is unsealed);
+#                 unless the caller passes one, this wrapper delivers the host's copy (rho-deliver.sh) and passes it
 #   --dry-run     write nothing (never WROTE)
 #
 # ── Seals, refused in code (src/scripts/expectancy/registry/registry-spec.ts sealOf) ───────────────────────────
@@ -50,6 +51,11 @@ if [ "$(docker inspect -f '{{.State.Running}}' "$CTR" 2>/dev/null)" != "true" ];
   echo "CONDITION_SCORER_VERDICT=INDETERMINATE — container $CTR not running"
   exit 3
 fi
+
+case " $* " in
+  *" --rho "*) ;;
+  *) if rho="$(bash "$(dirname "${BASH_SOURCE[0]}")/rho-deliver.sh" "$CTR")"; then set -- "$@" --rho "$rho"; fi ;;
+esac
 
 echo "[condition-scorer] $(date -u +%FT%TZ) start (heap cap ${SCORER_HEAP_MB} MB)"
 out="$(docker exec "$CTR" node --max-old-space-size="$SCORER_HEAP_MB" dist/scripts/expectancy/registry/condition-scorer.js "$@" 2>&1)"
