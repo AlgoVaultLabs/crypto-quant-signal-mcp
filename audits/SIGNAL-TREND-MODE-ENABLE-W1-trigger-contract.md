@@ -68,12 +68,22 @@ this comparison as `NOT_IDENTIFIABLE` rather than reporting a number.
 | ~~A2~~ | ~~Edge-vs-long floor~~ | **RETIRED, not migrated.** Its basis is mix-coupled: it reported **+0.44pp improvement** on the same rows and the same day A reported a 5.08pp regression, purely because BUY share fell 99.5% → 80.9%. Migrating it to the mix-matched null yields a second copy of A, which is a second derivation of one value. Survives as a diagnostic | — | — | — |
 | **B** | Volume ceiling — `purpose: OPERATIONAL_BOUND` | `TRENDING_*` recorded rows/day | **> 8×** the v1 daily rate, sustained **3 consecutive days** | 3-day sustained | n/a |
 | **C** | Cell concentration — `OPERATIONAL_BOUND` | share of emissions in `4h` + `1d` | **> 3×** the v1 share | rolling | **2,000** v2 rows |
-| **D** | Emission gap — `OPERATIONAL_BOUND` | max inter-arrival gap | **> 2×** the v1 maximum | 24 h | n/a |
+| **D** | Emission gap — `OPERATIONAL_BOUND` | max inter-arrival gap | **> 2×** the v1 maximum | 26 h | n/a |
 
 **B, C and D deliberately compare against a prior window and are declared `OPERATIONAL_BOUND` for
 it.** They are anomaly and liveness bounds, not effect claims — and an `OPERATIONAL_BOUND` is
 **forbidden from naming the change under test in its alert body**, because a bound that names the
 change reads as an effect claim to the operator receiving the page.
+
+**⚠️ AMENDED 2026-12-17 by `OPS-PAGE-TRUTH-W1`: D's window is 26 hours, and the gate now applies it.**
+Row D declared 24 h from the start, and the gate never had a window: it took the largest gap since
+the flip. The database outage of 2026-12-14 (over six hours, and over by 02:30Z the next morning)
+would therefore have failed every later daily run while signals flowed. D now judges the gaps that
+ENDED in the last 26 h: the job's 24 h plus 2 h, so that a late run leaves no hour unjudged. A gap
+that began before the window is measured whole. This amendment was made after the outage breached D,
+and it is recorded with it. It moves no threshold: the multiple stays 2× and the comparator stays the
+whole frozen v1 arm. It is a liveness bound and no effect claim, and a gap in the window still fails
+the run that first sees it. A day without one registry signal is `INDETERMINATE`, never PASS.
 
 **Aggregation is PER_CLUSTER, never pooled.** Measured 2026-09-02: pooled excess **−1.25pp** vs
 unweighted daily mean **+0.21pp** — pooling **flipped the sign**, because it weights the busiest day

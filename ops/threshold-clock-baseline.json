@@ -726,13 +726,6 @@
     {
       "kind": "threshold",
       "file": "ops/monitoring/trend-mode-readout-gate.py",
-      "site": "ops/monitoring/trend-mode-readout-gate.py::evaluate::g2 > limit",
-      "owner": "SIGNAL-TREND-MODE-ENABLE-W1",
-      "reason": "pre-existing paging-canary threshold at OPS-THRESHOLD-CLOCK-W1 (2026-11-12) — register its revisit (# threshold-revisit: <owed-reads id>) or exempt it with a reason when this canary is next touched"
-    },
-    {
-      "kind": "threshold",
-      "file": "ops/monitoring/trend-mode-readout-gate.py",
       "site": "ops/monitoring/trend-mode-readout-gate.py::evaluate::len(recent) < VOLUME_SUSTAIN_DAYS",
       "owner": "SIGNAL-TREND-MODE-ENABLE-W1",
       "reason": "pre-existing paging-canary threshold at OPS-THRESHOLD-CLOCK-W1 (2026-11-12) — register its revisit (# threshold-revisit: <owed-reads id>) or exempt it with a reason when this canary is next touched"

@@ -16,6 +16,9 @@ claims, so the alert body names no change under test.
   * `TREND_MODE_READOUT_DUE` (once-ever, flip + 30 d) is RETIRED: it fired once, at
     2026-10-01T07:19:01Z (marker `/var/lib/algovault-monitoring/trend-mode-readout-due.fired`, kept
     as evidence), and the readout it scheduled was delivered (`SIGNAL-TREND-MODE-READOUT-W1`).
+  * D judges the gaps that ENDED in the last 26 h (OPS-PAGE-TRUTH-W1). It took the largest gap since
+    2026-08-31, so the database outage of 2026-12-14 would have failed every later run. A silence
+    that has not ended yet is the signal monitor's seed check, not this job's.
 The history below is kept as written; where it describes A or the readout, it is history.
 
 ── ORIGINAL HEADER ──────────────────────────────────────────────────────────────────────────────
@@ -86,7 +89,8 @@ VOLUME_CEILING_MULT = 8.0     # B   TRENDING_* rows/day above this multiple of v
 VOLUME_SUSTAIN_DAYS = 3       # B   consecutive days
 CONCENTRATION_MULT = 3.0      # C   4h+1d share above this multiple of v1's
 CONCENTRATION_MIN_N = 2000    # C   minimum v2 rows
-GAP_MULT = 2.0                # D   emission gap above this multiple of v1's max
+GAP_MULT = 2.0                # D   emission gap above this multiple of v1's max. # threshold-exempt: a liveness bound fixed in the trigger contract, not a calibration
+GAP_WINDOW_H = 26             # D   only gaps that ended this recently: the job's 24 h and 2 h margin
 LOW_POWER_CELL_MIN_N = 30     # any per-cell figure below this is INDETERMINATE, never PASS
 
 POP = "regime_rule_version = 3 AND exchange <> 'BITMART'"
@@ -122,12 +126,18 @@ WHERE {POP} AND regime IN ('TRENDING_UP','TRENDING_DOWN')
 GROUP BY 1,2 ORDER BY 1,2
 """
 
-MAX_GAP_SQL = f"""
-WITH g AS (SELECT {ARM} AS a,
-                  created_at - lag(created_at) OVER (PARTITION BY {ARM}
-                                                     ORDER BY created_at) AS gap
-           FROM signals WHERE {POP})
-SELECT a, coalesce(max(gap), -1) FROM g WHERE gap IS NOT NULL GROUP BY a ORDER BY a
+def max_gap_sql(now: datetime) -> str:
+    """arm | longest gap in seconds | its begin | its end. The lag runs over every row first, so a gap
+    that began before the window is measured whole. v1 is frozen: all of it is the comparator."""
+    since = int(now.timestamp()) - GAP_WINDOW_H * 3600
+    return f"""
+WITH g AS (SELECT {ARM} AS a, created_at AS ended,
+                  lag(created_at) OVER (PARTITION BY {ARM} ORDER BY created_at) AS began
+           FROM signals WHERE {POP}),
+     r AS (SELECT a, began, ended,
+                  row_number() OVER (PARTITION BY a ORDER BY ended - began DESC, ended DESC) AS k
+           FROM g WHERE began IS NOT NULL AND (a = 1 OR ended >= {since}))
+SELECT a, ended - began, began, ended FROM r WHERE k = 1 ORDER BY a
 """
 
 
@@ -157,6 +167,10 @@ def psql(sql: str) -> list[list[str]]:
 
 def _f(x: str) -> float:
     return float(x) if x not in ("", "NULL") else 0.0
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Arm:
@@ -276,14 +290,18 @@ def evaluate(v1: Arm | None, v2: Arm | None, daily: dict, gaps: dict, now: datet
         f"not a powered test"))
 
     # ── D — operator-visible anomaly (emission liveness) ──
-    g1, g2 = gaps.get(1, -1), gaps.get(2, -1)
-    if g1 <= 0 or g2 <= 0:
-        checks.append(Check("D_emission_gap", INDET, "gap unavailable on one arm"))
+    # gaps: arm -> (seconds, begin, end), see max_gap_sql().
+    if 1 not in gaps:
+        checks.append(Check("D_emission_gap", INDET, "no gap on the v1 arm — the comparator is missing"))
+    elif 2 not in gaps:
+        checks.append(Check("D_emission_gap", INDET, f"no registry signal in the last {GAP_WINDOW_H} h"))
     else:
-        limit = GAP_MULT * g1
+        g1, (g2, began, ended) = gaps[1][0], gaps[2]
+        gap_limit = GAP_MULT * g1
         ev["registry_max_gap_s"] = g2
-        checks.append(Check("D_emission_gap", FAIL if g2 > limit else PASS,
-                            f"registry max gap {g2}s vs limit {limit:.0f}s ({GAP_MULT}x v1 max {g1}s)"))
+        checks.append(Check("D_emission_gap", FAIL if g2 > gap_limit else PASS,
+                            f"longest registry gap of the last {GAP_WINDOW_H} h: {g2}s vs limit {gap_limit:.0f}s "
+                            f"({GAP_MULT}x v1 max {g1}s), from {_iso(began)} to {_iso(ended)}"))
     return checks, ev
 
 
@@ -298,20 +316,27 @@ def fold(checks: list[Check]) -> str:
 
 def fail_body(checks: list[Check]) -> str:
     """The page for a breached OPERATIONAL bound. It names no change under test — a bound that names
-    one reads as an effect claim (population-comparison registry, OPERATIONAL_BOUND) — and it gives
-    the one lever that exists: the registry kill switch, which forces every cell to rule M and can
-    never select v1 (rollback denied)."""
-    return "\n".join([f"🛑 {ALERT_ID_BREACH}", ""]
-                     + [f"{c.verdict}  {c.name}: {c.detail}" for c in checks]
-                     + ["",
-                        "An OPERATIONAL bound on the registry arm breached (volume, concentration or",
-                        "emission gap). This job changes nothing.",
-                        "Operator: read rule_config_id on recent signals rows. If any cell is switched,",
-                        "VERDICT_RULE_FORCE_M=1 in /opt/crypto-quant-signal-mcp/.env, then",
-                        "  cd /opt/crypto-quant-signal-mcp && docker compose up -d mcp-server",
-                        "  (`docker compose restart` does NOT reload env_file — do not use it)",
-                        "forces every cell back to rule M. With every cell already on M, investigate the",
-                        "emission path; rule v1 cannot be selected."])
+    one reads as an effect claim (population-comparison registry, OPERATIONAL_BOUND). A gap is an
+    outage and gets no lever. For volume and concentration it gives the one lever that exists: the
+    registry kill switch, which forces every cell to rule M and can never select v1 (rollback denied)."""
+    failed = {c.name for c in checks if c.verdict == FAIL}
+    out = [f"🛑 {ALERT_ID_BREACH}", ""] + [f"{c.verdict}  {c.name}: {c.detail}" for c in checks]
+    out += ["",
+            "An OPERATIONAL bound on the registry arm breached (volume, concentration or",
+            "emission gap). This job changes nothing."]
+    if "D_emission_gap" in failed:
+        out += ["A gap here is a gap in every venue at once. That is an outage, not a rule: read what the",
+                "database, the server and the seed jobs did between those two times",
+                "(/var/log/algovault-monitor.log). One that is over needs no action here: it stops",
+                f"counting {GAP_WINDOW_H} h after it ended."]
+    if failed - {"D_emission_gap"}:
+        out += ["Operator: read rule_config_id on recent signals rows. If any cell is switched,",
+                "VERDICT_RULE_FORCE_M=1 in /opt/crypto-quant-signal-mcp/.env, then",
+                "  cd /opt/crypto-quant-signal-mcp && docker compose up -d mcp-server",
+                "  (`docker compose restart` does NOT reload env_file — do not use it)",
+                "forces every cell back to rule M. With every cell already on M, investigate the",
+                "emission path; rule v1 cannot be selected."]
+    return "\n".join(out)
 
 
 def build_envelope(verdict: str, ev: dict, now: datetime, run_id: str,
@@ -343,7 +368,7 @@ def main(argv: list[str]) -> int:
         daily: dict[int, dict[str, int]] = {}
         for r in psql(DAILY_TRENDING_SQL):
             daily.setdefault(int(r[0]), {})[r[1]] = int(r[2])
-        gaps = {int(r[0]): int(_f(r[1])) for r in psql(MAX_GAP_SQL)}
+        gaps = {int(r[0]): tuple(int(_f(x)) for x in r[1:4]) for r in psql(max_gap_sql(now))}
     except Indeterminate as exc:
         print(f"[{DETECTOR}] could not read the corpus: {exc}")
         print(f"TREND_MODE_READOUT_VERDICT={INDET}")
@@ -360,8 +385,7 @@ def main(argv: list[str]) -> int:
 
     window = ("1970-01-01T00:00:00Z", now.strftime("%Y-%m-%dT%H:%M:%SZ"))
     if v2 is not None and v2.n:
-        window = (datetime.fromtimestamp(v2.first_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  datetime.fromtimestamp(v2.last_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        window = (_iso(v2.first_at), _iso(v2.last_at))
     env = build_envelope(verdict, ev, now, run_id, started, window)
     errs = de.validate(env, de.load_schema())
     if errs:
@@ -434,7 +458,8 @@ def _self_test() -> int:
     day = 86400
     v1 = Arm(_row(1, 28616, 26559, 12453, 12442, 13806, 18769, 1116, 33, 0, 9 * day))
     daily_ok = {2: {"2026-10-01": 2000, "2026-10-02": 2100, "2026-10-03": 2050}}
-    gaps_ok = {1: 1136, 2: 900}
+    at = int(now.timestamp())
+    gaps_ok = {1: (1136, 0, 1136), 2: (900, at - 1800, at - 900)}
 
     # 1. an empty registry arm is a FACT, not vacuity → PASS with a positive line
     checks, _ = evaluate(v1, None, {}, gaps_ok, now)
@@ -468,7 +493,12 @@ def _self_test() -> int:
               for c in evaluate(v1, v2_conc, daily_ok, gaps_ok, now)[0]))
     check("D fires on an emission gap",
           any(c.name == "D_emission_gap" and c.verdict == FAIL
-              for c in evaluate(v1, v2_ok, daily_ok, {1: 1136, 2: 5000}, now)[0]))
+              for c in evaluate(v1, v2_ok, daily_ok, {**gaps_ok, 2: (5000, at - 5900, at - 900)}, now)[0]))
+    d_of = lambda gaps: next(c for c in evaluate(v1, v2_ok, daily_ok, gaps, now)[0] if c.name == "D_emission_gap")
+    check("D's limit is the v1 maximum times the multiple, exclusive",
+          d_of({**gaps_ok, 2: (2272, 0, 2272)}).verdict == PASS and d_of({**gaps_ok, 2: (2273, 0, 2273)}).verdict == FAIL)
+    check("D with no gap in its window, or no v1 gap, is INDETERMINATE",
+          d_of({1: gaps_ok[1]}).verdict == INDET and d_of({2: gaps_ok[2]}).verdict == INDET)
 
     # 5. INDETERMINATE never folds to PASS
     v2_thin = Arm(_row(2, 100, 100, 50, 50, 50, 60, 5, 2, 0, day))
@@ -479,12 +509,17 @@ def _self_test() -> int:
 
     # 6. THE BYPASSED ARTIFACTS — the SQL strings, the page body, the envelope
     for name, sql in (("ARMS_SQL", ARMS_SQL), ("DAILY_TRENDING_SQL", DAILY_TRENDING_SQL),
-                      ("MAX_GAP_SQL", MAX_GAP_SQL)):
+                      ("max_gap_sql", max_gap_sql(now))):
         check(f"{name} holds both arms on one instrument (regime_rule_version=3, no BITMART)",
               "regime_rule_version = 3" in sql and "BITMART" in sql)
         check(f"{name} maps every registry version (2, 3, …) into ONE arm against frozen v1",
               "verdict_rule_version >= 2" in sql)
-    body = fail_body([Check("D_emission_gap", FAIL, "x")])
+    check("max_gap_sql bounds the registry arm to the window and leaves v1 whole",
+          f"a = 1 OR ended >= {at - 26 * 3600}" in max_gap_sql(now))
+    gap_body = fail_body([Check("D_emission_gap", FAIL, "x"), Check("B_volume_ceiling", PASS, "x")])
+    check("a gap pages as an outage and offers no rule lever",
+          "gap in every venue at once" in gap_body and "VERDICT_RULE_FORCE_M" not in gap_body and "rule v1" not in gap_body)
+    body = fail_body([Check("D_emission_gap", FAIL, "x"), Check("B_volume_ceiling", FAIL, "x")])
     # The first line is the alert id, a HISTORICAL label kept so markers and the registry row stay
     # continuous; the body below it is what an operator reads as a claim.
     prose = body.split("\n", 1)[1]
@@ -518,6 +553,9 @@ def _self_test() -> int:
         txt = contract.read_text()
         check("contract mirrors the volume multiple", f"{int(VOLUME_CEILING_MULT)}×" in txt)
         check("contract mirrors the concentration multiple", f"{int(CONCENTRATION_MULT)}×" in txt)
+        row_d = next((ln for ln in txt.splitlines() if ln.startswith("| **D** |")), "")
+        check("contract mirrors the gap multiple and window",
+              f"{int(GAP_MULT)}×" in row_d and f"| {GAP_WINDOW_H} h |" in row_d)
     else:
         print("  ok   contract absent and not in a checkout — host install, mirror check N/A")
 

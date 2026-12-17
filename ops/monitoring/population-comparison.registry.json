@@ -134,7 +134,7 @@
       "purpose": "OPERATIONAL_BOUND",
       "basis": "PRIOR_WINDOW_RATE",
       "owner_wave": "EDGE-POPULATION-COMPARISON-W1",
-      "note": "Liveness. Max inter-arrival gap vs the v1-window maximum."
+      "note": "Liveness. Longest inter-arrival gap that ended in the last 26 h vs the v1-window maximum (window applied by OPS-PAGE-TRUTH-W1, 2026-12-17; the contract had declared one and the gate had none). Its page calls a breach an outage and offers no rule change."
     },
 
     {
