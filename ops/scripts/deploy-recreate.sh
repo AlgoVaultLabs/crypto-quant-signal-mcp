@@ -18,7 +18,7 @@
 #
 # `--force-recreate` stays in the arguments of both roles. It is how kernel-auto-reboot.sh and
 # service-restart.sh on the host see that a deploy is running.
-# The callers (.github/workflows/deploy.yml, scripts/deploy-direct.sh) wait for a running unit before
+# The callers (.github/workflows/deploy.yml, scripts/deploy-direct.sh) wait for a running deploy before
 # their `git reset`, which would move the tree under its build.
 #
 # What compose and systemd do in each case below was measured on aoe-1: vault
@@ -93,8 +93,13 @@ follow() {
 
 # ── the unit ────────────────────────────────────────────────────────────────
 
-# One line per service: project|service|container name|built or stateful|mounts or -
-# The config holds this project's secrets. It goes through this pipe and nowhere else.
+# A compose that outlived its unit is a running deploy too. KillMode=process lets it finish when only the
+# unit's shell is stopped. It begins with docker or with its compose plugin; a shell that quotes the same
+# text does not. The callers carry this pattern as well, and the tests hold the three together.
+live_compose() { pgrep -af '^(/[^ ]*/)?docker(-compose)? compose u[p] -d --build --force-recreate --no-deps '; }
+
+# The compose file as JSON in, one line per service out:
+# project|service|container name|built or stateful|mounts or -
 plan() {
   python3 -I -S -c '
 import json, re, sys
@@ -157,7 +162,7 @@ report_stateful() {
     if [ "$want" = "$have" ]; then state=same; else state=differs; fi
   fi
   echo "STATEFUL_CONFIG=$1 $state"
-  [ "$state" != differs ] || echo "::warning::$1 does not run what docker-compose.yml asks for. A deploy never applies that. In a maintenance window, in $ROOT: docker compose up -d --no-deps $1"
+  [ "$state" != differs ] || echo "::warning::$1 does not run what docker-compose.yml asks for. A deploy never applies that. In a maintenance window, in $ROOT: docker compose up -d --no-deps $1. Until then, name the service and add --no-deps in any other docker compose up there, or it recreates $1"
   others="$(printf '%s\n' "$rows" | extras "$(name_of "$1")")"
   [ -z "$others" ] || echo "::warning::$1 has a container beside the one that runs: $others. A deploy never removes it. When nobody needs it: docker rm <name>"
 }
@@ -171,8 +176,16 @@ in_unit() {
     || refuse "systemd cannot list its units, so another deploy may be running"
   others="$(printf '%s\n' "$busy" | awk -v me="${DEPLOY_RECREATE_UNIT:-}.service" 'NF && $1 != me {print $1}')"
   [ -z "$others" ] || refuse "another deploy is running: $others"
+  others="$(live_compose)"
+  case $? in
+    0) refuse "the compose of another deploy is still at work: $others" ;;
+    1) ;;
+    *) refuse "pgrep cannot list the processes, so another deploy may be running" ;;
+  esac
 
-  PLAN="$(compose config --format json 2>/dev/null | plan)" || refuse "cannot read the compose file in $ROOT"
+  # The two flags keep the values of .env and of the env files out of the config, so that no secret
+  # reaches this script.
+  PLAN="$(compose config --format json --no-interpolate --no-env-resolution 2>/dev/null | plan)" || refuse "cannot read the compose file in $ROOT"
   BUILT="$(services built)"
   STATEFUL="$(services stateful)"
   [ -n "$BUILT" ] || refuse "the compose file builds no service"

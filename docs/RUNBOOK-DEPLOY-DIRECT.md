@@ -59,8 +59,8 @@ services with a `build:` block. Postgres is started if it is down, and otherwise
 left alone.
 
 The work runs in a systemd unit on the host, so a deploy whose client dies still
-finishes. A deploy that starts meanwhile waits up to 5 minutes for it. On the
-host:
+finishes. A deploy that starts meanwhile waits up to 5 minutes for it, then
+refuses. On the host:
 
 ```bash
 systemctl list-units 'algovault-cqsm-deploy-*'                 # "active running" = one is at work
@@ -73,8 +73,22 @@ The last line of the log is the verdict:
 |---|---|---|
 | `OK` | Recreated, and every service runs. | Nothing. |
 | `FAILED` | A step failed. After a failed build the old containers still run. | The lines above the verdict name the step and what runs now. Fix it and deploy again. |
-| `REFUSED` | No container was touched. | The line above the verdict gives the reason. If another deploy is running, wait for it. |
+| `REFUSED` | No container was touched. | The lines above the verdict give the reason. If another deploy is running, wait for it, or abort it as shown below. |
 | `INDETERMINATE` | The unit left no verdict, or this client was stopped first. | Read the unit's journal. If it is still at work, let it finish. |
+
+**To abort a deploy**, end every process of its unit:
+
+```bash
+systemctl kill --kill-whom=all <unit>
+cd /opt/crypto-quant-signal-mcp && docker compose ps -a        # mcp-server or facilitator may be down now
+```
+
+Then deploy again. That starts what is down and clears what the cut left.
+
+`systemctl stop` does not abort a deploy. It ends the unit's shell, compose goes
+on, and the next deploy waits for that compose. Find its unit by the process id in
+the waiting deploy's message: `systemctl status <pid>`. Leave an `inactive` unit
+alone when no `docker compose` is among its processes: it holds a cron repair.
 
 ---
 
@@ -91,12 +105,21 @@ change turns that test red before it can land. Make it in a maintenance window:
   cd /opt/crypto-quant-signal-mcp && docker compose up -d --no-deps postgres
   ```
 
+  Until then, name the service and add `--no-deps` in any other
+  `docker compose up` there, as in `docker compose up -d --no-deps mcp-server`.
+  Without it compose recreates Postgres too.
+
 - **A network Postgres uses.** The host comes first, because the deploy would
   leave `mcp-server` down. Put the new `docker-compose.yml` in
   `/opt/crypto-quant-signal-mcp`, run `docker compose up -d` there (it restarts
   Postgres), then land it with the pin updated. If a deploy already broke on such
   a change, run `docker compose down`, then `docker compose up -d`. A second
   `up -d` alone stops Postgres as well.
+
+**After a compose upgrade on the host**, run `docker compose up -d` there in a
+maintenance window, before the next deploy. If the upgrade changed the hash that
+compose keeps for a network, that deploy would stop `mcp-server` and
+`facilitator` and leave them down.
 
 ---
 

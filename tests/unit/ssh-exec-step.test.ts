@@ -48,7 +48,7 @@ const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('he
  * ops/scripts/deploy-recreate.sh, which leaves Postgres running and outlives the SSH client.
  */
 const BASE_SCRIPTS = {
-  'Deploy via SSH': { bytes: 10974, sha256: '66beb750e77f9595798bc623ac7126e5a88bbee6abf932c77e9d3bd32e14ed0f' },
+  'Deploy via SSH': { bytes: 11250, sha256: '1eb4f1bd6db390f2cdda2b3d35d41ddc7f44523df3f7b3cead357aac5e543b1b' },
   'Post-deploy x402 claim-liveness prober (fail-closed)': {
     bytes: 56,
     sha256: '4825f75798825fff349aa5f875fa520fdca7bfe0ddad7e2829ae6c69c2c0a027',

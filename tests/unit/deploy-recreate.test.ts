@@ -3,9 +3,9 @@
  * callers that run it (deploy.yml, scripts/deploy-direct.sh).
  *
  * The committed script runs unmodified in a throwaway checkout. Its PATH holds nothing but fakes of
- * docker, systemd-run, systemctl, journalctl, timeout and sleep, plus the few real tools it needs. The
- * fake docker keeps one table of containers and does to it what the real one was MEASURED to do on
- * aoe-1 (vault audits/OPS-DEPLOY-DB-SAFE-W1-evidence.md):
+ * docker, systemd-run, systemctl, journalctl, pgrep, timeout and sleep, plus the few real tools it
+ * needs. The fake docker keeps one table of containers and does to it what the real one was MEASURED to
+ * do on aoe-1 (vault audits/OPS-DEPLOY-DB-SAFE-W1-evidence.md):
  *   - a recreate with a half-made `<12 hex>_<name>` beside the running container fails on the name and
  *     leaves the service stopped;
  *   - `up --no-recreate` of a service that has two containers removes one of them;
@@ -85,12 +85,18 @@ done
 cd "$dir" || exit 1
 env -i PATH="$PATH" W="$W" "\${set_env[@]}" "$@" >> "$W/journal" 2>&1`,
   systemctl: `cat "$W/units" 2>/dev/null; [ ! -e "$W/systemctl-fails" ]`,
+  // One command line per row. Like the real one it exits 1 when none matches, and above that on an error.
+  pgrep: `
+echo "pgrep $*" >> "$W/calls"
+[ ! -e "$W/pgrep-fails" ] || exit 3
+[ -e "$W/procs" ] || exit 1
+grep -E -- "$2" "$W/procs"`,
   journalctl: `
 [ "$1" != --sync ] || exit 0
 [ -e "$W/journal" ] || exit 0
 case "$*" in *_SYSTEMD_UNIT=*) cat "$W/journal" ;; *) cat "$W/journal"; echo 'x.service: Deactivated successfully.' ;; esac`,
   timeout: `[ "$1" != -k ] || shift 2; LIMIT="$1"; export LIMIT; shift; exec "$@"`,
-  sleep: `exec "$REAL_SLEEP" 0.02`,
+  sleep: `[ ! -e "$W/ends" ] || { : > "$W/units"; : > "$W/procs"; }; exec "$REAL_SLEEP" 0.02`,
 };
 const TOOLS = ['bash', 'sh', 'env', 'python3', 'awk', 'grep', 'sed', 'cat', 'mv', 'tail', 'wc', 'tr', 'date', 'dirname', 'basename', 'git'];
 const where = (tool: string) => spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
@@ -123,7 +129,7 @@ const HASHES = { app: 'h-app', dep: 'h-dep', db: 'h-db' };
 
 let n = 0;
 /** Runs the script once. `flags` are the fakes' switches; `edit` changes the copy, for the proofs that a test can fail. */
-function deploy(o: { rows?: Row[]; config?: object; hashes?: Record<string, string>; flags?: string[]; units?: string; args?: string[]; without?: string; env?: Record<string, string>; edit?: [string, string] } = {}) {
+function deploy(o: { rows?: Row[]; config?: object; hashes?: Record<string, string>; flags?: string[]; units?: string; procs?: string; args?: string[]; without?: string; env?: Record<string, string>; edit?: [string, string] } = {}) {
   const root = path.join(tmpRoot, `run-${n++}`);
   const W = path.join(root, 'world');
   mkdirSync(path.join(root, 'ops/scripts'), { recursive: true });
@@ -140,6 +146,7 @@ function deploy(o: { rows?: Row[]; config?: object; hashes?: Record<string, stri
   writeFileSync(path.join(W, 'hashes'), Object.entries(o.hashes ?? HASHES).map(([s, h]) => `${s} ${h}\n`).join(''));
   writeFileSync(path.join(W, 'containers'), (o.rows ?? ROWS).map((r) => `${r.id}|${r.name}|${r.state}|${r.svc}|${r.oneoff ?? 'False'}|${r.hash ?? `h-${r.svc}`}|Up 2 days\n`).join(''));
   if (o.units) writeFileSync(path.join(W, 'units'), o.units);
+  if (o.procs) writeFileSync(path.join(W, 'procs'), o.procs);
   for (const f of o.flags ?? []) writeFileSync(path.join(W, f), '');
   let PATH = bin;
   if (o.without) {
@@ -163,14 +170,15 @@ function deploy(o: { rows?: Row[]; config?: object; hashes?: Record<string, stri
     warnings: out.filter((l) => l.startsWith('::warning::')),
     unitArgs: calls.find((c) => c.startsWith('systemd-run ')) ?? '',
     /** Everything that changes something, in order. */
-    did: calls.filter((c) => /^interlock |compose up|docker (rm|start|stop|restart|kill) /.test(c)),
+    did: calls.filter((c) => /^interlock |docker (compose up|rm|start|stop|restart|kill) /.test(c)),
     calls,
     file,
     root,
     row: (svc: string) => file('containers').split('\n').filter((l) => l.split('|')[3] === svc).map((l) => l.split('|').slice(0, 3).join(' ')),
   };
 }
-const RECREATE = '[900] docker compose up -d --build --force-recreate --no-deps app dep';
+const COMPOSE = 'docker compose up -d --build --force-recreate --no-deps app dep';
+const RECREATE = `[900] ${COMPOSE}`;
 
 describe('the unit does Method 2, in its order', () => {
   it('recreates what this repo builds, between preempt and catch-up, and leaves the database alone', { timeout: 60_000 }, () => {
@@ -182,6 +190,11 @@ describe('the unit does Method 2, in its order', () => {
     expect(r.out).toContain('STATEFUL_CONFIG=db same');
     expect(r.warnings).toEqual([]);
     expect(r.out + r.file('journal')).not.toContain(SECRET);
+    // Without the two flags compose prints every value of .env, and the planner needs names only.
+    expect(r.calls.filter((c) => c.includes('compose config'))).toEqual([
+      '[900] docker compose config --format json --no-interpolate --no-env-resolution',
+      '[900] docker compose config --hash db',
+    ]);
     // The fake's columns are the ones the script asks the real docker for.
     expect(r.calls.find((c) => c.includes('docker ps'))).toBe(
       '[60] docker ps -a --filter label=com.docker.compose.project=p --format {{.ID}}|{{.Names}}|{{.State}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.oneoff"}}|{{.Label "com.docker.compose.config-hash"}}|{{.Status}}',
@@ -248,6 +261,8 @@ describe('REFUSED: nothing was touched', () => {
     ['there is no systemd-run', { without: 'systemd-run' }, 'systemd-run'],
     ['a unit is already running', { units: 'algovault-cqsm-deploy-11112222-1.service loaded active running x\n' }, 'algovault-cqsm-deploy-11112222-1.service'],
     ['systemd cannot say whether one is', { flags: ['systemctl-fails'] }, 'cannot list its units'],
+    ['a compose outlived its unit', { procs: `${COMPOSE}\n` }, COMPOSE],
+    ['pgrep cannot say whether one did', { flags: ['pgrep-fails'] }, 'cannot list the processes'],
     ['the arguments are wrong', { args: [] }, 'usage'],
   ])('%s', { timeout: 60_000 }, (_why, o, says) => {
     const r = deploy(o);
@@ -283,6 +298,7 @@ describe('a database whose config moved', () => {
     expect(r.out).toContain('STATEFUL_CONFIG=db differs');
     expect(r.warnings).toHaveLength(1);
     expect(r.warnings[0]).toContain('docker compose up -d --no-deps db');
+    expect(r.warnings[0]).toMatch(/Until then, .* add --no-deps .* or it recreates db$/);
     expect(r.row('db')).toEqual(['old-db p-db-1 running']);
     expect(r.last).toBe('DEPLOY_RECREATE_VERDICT=OK');
   });
@@ -304,7 +320,7 @@ describe('what the unit is started with', () => {
 
 describe('these tests can fail', () => {
   it('without --no-deps compose recreates a database whose config moved', { timeout: 60_000 }, () => {
-    const r = deploy({ hashes: { ...HASHES, db: 'h-new' }, edit: ['--force-recreate --no-deps', '--force-recreate'] });
+    const r = deploy({ hashes: { ...HASHES, db: 'h-new' }, edit: ['--force-recreate --no-deps $BUILT', '--force-recreate $BUILT'] });
     expect(r.row('db')).toEqual(['new-db p-db-1 running']);
   });
 
@@ -339,26 +355,41 @@ const ciScript = workflow.jobs.deploy.steps.find((s) => s.name === 'Deploy via S
 const directScript = /remote_deploy\(\) \{[\s\S]*?<<'REMOTE'\n([\s\S]*?)\nREMOTE\n/.exec(read('scripts/deploy-direct.sh'))?.[1] ?? '';
 const CALL = 'bash /opt/crypto-quant-signal-mcp/ops/scripts/deploy-recreate.sh --force-recreate';
 
-describe.each([['deploy.yml', ciScript], ['scripts/deploy-direct.sh', directScript]])('%s', (_file, script) => {
-  /** Runs one part of the remote script in a temp folder, with the fakes in front. */
-  const run = (part: string, flags: Record<string, string> = {}) => {
-    const W = path.join(tmpRoot, `part-${n++}`);
-    mkdirSync(W);
-    for (const [f, body] of Object.entries(flags)) writeFileSync(path.join(W, f), body);
-    return spawnSync(path.join(bin, 'bash'), ['-c', part.replaceAll('/opt/crypto-quant-signal-mcp', W)], { encoding: 'utf8', timeout: 45_000, env: { PATH: bin, W } });
-  };
-  const beforeGit = `${script.split(/^git fetch origin$/m)[0]}\necho REACHED_GIT`;
+const CALLERS: [string, string][] = [['deploy.yml', ciScript], ['scripts/deploy-direct.sh', directScript]];
+const UNIT = 'algovault-cqsm-deploy-11112222-1.service loaded active running x';
 
-  it('waits for a running deploy before it moves the tree, then refuses', { timeout: 60_000 }, () => {
+/** Runs one part of a remote script in a temp folder, with the fakes in front. `flags` are files there. */
+function run(part: string, flags: Record<string, string> = {}) {
+  const W = path.join(tmpRoot, `part-${n++}`);
+  mkdirSync(W);
+  for (const [f, body] of Object.entries(flags)) writeFileSync(path.join(W, f), body);
+  const r = spawnSync(path.join(bin, 'bash'), ['-c', part.replaceAll('/opt/crypto-quant-signal-mcp', W)], { encoding: 'utf8', timeout: 45_000, env: { PATH: bin, W } });
+  const calls = existsSync(path.join(W, 'calls')) ? readFileSync(path.join(W, 'calls'), 'utf8').split('\n') : [];
+  return { status: r.status, stdout: r.stdout, last: r.stdout.trim().split('\n').pop(), calls };
+}
+const beforeGit = (script: string) => `${script.split(/^git fetch origin$/m)[0]}\necho REACHED_GIT`;
+
+describe.each(CALLERS)('%s', (_file, script) => {
+  it('moves the tree on a free host, and once a running deploy has ended', { timeout: 60_000 }, () => {
     expect(script).toMatch(/^git fetch origin$/m);
-    const free = run(beforeGit);
-    expect([free.status, free.stdout.trim().split('\n').pop()]).toEqual([0, 'REACHED_GIT']);
-    const busy = run(beforeGit, { units: 'algovault-cqsm-deploy-11112222-1.service loaded active running x\n' });
-    expect(busy.stdout).not.toContain('REACHED_GIT');
-    expect(busy.stdout).toContain('algovault-cqsm-deploy-11112222-1.service');
-    expect([busy.status, busy.stdout.trim().split('\n').pop()]).toEqual([2, 'DEPLOY_RECREATE_VERDICT=REFUSED']);
-    // No answer from systemd is not "no deploy is running".
-    expect(run(beforeGit, { 'systemctl-fails': '' }).status).toBe(2);
+    const free = run(beforeGit(script));
+    expect([free.status, free.last, free.stdout.includes('waiting')]).toEqual([0, 'REACHED_GIT', false]);
+    const ended = run(beforeGit(script), { units: `${UNIT}\n`, procs: `${COMPOSE}\n`, ends: '' });
+    expect([ended.status, ended.last]).toEqual([0, 'REACHED_GIT']);
+    expect(ended.stdout.split(`waiting for a running deploy: ${UNIT}\n${COMPOSE}\n`)).toHaveLength(2);
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    ['a unit is at work', { units: `${UNIT}\n` }, UNIT],
+    ['a compose outlived its unit', { procs: `${COMPOSE}\n` }, COMPOSE],
+    // No answer is not "no deploy is running".
+    ['systemd does not answer', { 'systemctl-fails': '' }, 'systemctl does not answer'],
+    ['pgrep does not answer', { 'pgrep-fails': '' }, 'pgrep does not answer'],
+  ])('refuses before it moves the tree when %s', { timeout: 60_000 }, (_why, flags, says) => {
+    const r = run(beforeGit(script), flags);
+    expect(r.stdout).not.toContain('REACHED_GIT');
+    expect(r.stdout).toContain(`refused, a deploy is still running: ${says}\n`);
+    expect([r.status, r.last]).toEqual([2, 'DEPLOY_RECREATE_VERDICT=REFUSED']);
   });
 
   it('asks for the units the script starts, by state, for 5 minutes', () => {
@@ -384,6 +415,29 @@ describe.each([['deploy.yml', ciScript], ['scripts/deploy-direct.sh', directScri
     const code = script.split('\n').filter((l) => !/^\s*(#|echo )/.test(l)).join('\n');
     expect(code).not.toMatch(/compose[^\n]* up( |$)/m);
     expect(code).not.toContain('deploy-cron-interlock.sh');
+  });
+});
+
+describe('a compose that outlived its unit', () => {
+  // KillMode=process: `systemctl stop`, or a kill of the unit's shell, leaves compose at work. Both command
+  // lines are as /proc had them on aoe-1.
+  const alive = [COMPOSE, `/usr/libexec/docker/cli-plugins/docker-compose ${COMPOSE.replace('docker ', '')}`];
+  const others = [
+    `bash -c ${ciScript}`,
+    `bash -c cd /opt/crypto-quant-signal-mcp && ${COMPOSE}`,
+    `bash -c #\n${COMPOSE}`,
+    '/bin/bash /opt/crypto-quant-signal-mcp/ops/scripts/deploy-recreate.sh --in-unit --force-recreate',
+    'docker compose up -d --no-deps postgres',
+  ];
+  const asked = (calls: string[]) => (calls.find((c) => c.startsWith('pgrep ')) ?? '').replace('pgrep -af ', '');
+
+  it('is found by its own command line in all three places, and no shell that quotes it is', { timeout: 60_000 }, () => {
+    const pattern = asked(deploy().calls);
+    // Without the `m` flag `^` is the start of the whole command line, as it is for pgrep.
+    const found = (lines: string[]) => lines.filter((line) => new RegExp(pattern).test(line));
+    expect(found(alive)).toEqual(alive);
+    expect(found(others)).toEqual([]);
+    for (const [file, script] of CALLERS) expect(asked(run(beforeGit(script)).calls), file).toBe(pattern);
   });
 });
 

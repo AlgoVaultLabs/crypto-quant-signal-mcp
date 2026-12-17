@@ -1100,11 +1100,16 @@ jobs:
           script: |
             cd /opt/crypto-quant-signal-mcp
 
-            # OPS-DEPLOY-DB-SAFE-W1: the container step runs in a systemd unit that outlives its client. The
-            # `git reset` below would move the tree under a build that is still running, so wait up to
-            # 5 min for it, then refuse.
+            # OPS-DEPLOY-DB-SAFE-W1: the container step runs in a systemd unit that outlives its client, and its
+            # compose can outlive the unit. The `git reset` below would move the tree under a build that is
+            # still running, so wait up to 5 min for either, then refuse.
+            running_deploy() {
+              systemctl list-units --plain --no-legend --state=activating,active,reloading,deactivating 'algovault-cqsm-deploy-*' || echo "systemctl does not answer"
+              # `^`: compose itself, never a shell that quotes it.
+              pgrep -af '^(/[^ ]*/)?docker(-compose)? compose u[p] -d --build --force-recreate --no-deps ' || [ $? = 1 ] || echo "pgrep does not answer"
+            }
             WAITED=0
-            while BUSY="$(systemctl list-units --plain --no-legend --state=activating,active,reloading,deactivating 'algovault-cqsm-deploy-*')" || BUSY="systemctl does not answer"; [ -n "$BUSY" ]; do
+            while BUSY="$(running_deploy)"; [ -n "$BUSY" ]; do
               if [ "$WAITED" -ge 300 ]; then
                 echo "refused, a deploy is still running: $BUSY"
                 echo "DEPLOY_RECREATE_VERDICT=REFUSED"
