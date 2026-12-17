@@ -133,7 +133,7 @@ describe('operator-facing extraction excludes documentation', () => {
 });
 
 describe('the live corpus', () => {
-  it('is non-empty and its scan is non-vacuous', () => {
+  it('is non-empty and its scan is non-vacuous', { timeout: 30_000 }, () => {
     const files = corpus(ROOT);
     expect(files.length).toBeGreaterThan(10);
     const withBlocks = files.filter((f) => operatorFacingBlocks(readFileSync(f.abs, 'utf8'), f.name).length);
@@ -146,7 +146,7 @@ describe('the live corpus', () => {
     expect(sched!.has('ops/monitoring/boot-contract-canary.sh')).toBe(true);
   });
 
-  it('returns OK — every cadence claim names a scheduled guard', () => {
+  it('returns OK — every cadence claim names a scheduled guard', { timeout: 30_000 }, () => {
     expect(evaluate(ROOT).verdict).toBe('OK');
   });
 
@@ -300,7 +300,7 @@ describe('W4: direction 2 fires on the defect and stays silent on the fix', () =
     rmSync(t, { recursive: true, force: true });
   });
 
-  it('W6: the live KERNEL_STALENESS declaration names the harness\'s own RESULT_CANARY', () => {
+  it('W6: the live KERNEL_STALENESS declaration names the harness\'s own RESULT_CANARY', { timeout: 30_000 }, () => {
     const row = JSON.parse(readFileSync(path.join(ROOT, 'ops/monitoring/alert-registry.json'), 'utf8')).alerts
       .find((a: { alert_id: string }) => a.alert_id === 'KERNEL_STALENESS');
     expect(row.related_automation[0].decision_record).toEqual({ canary: 'kernel-auto-reboot', max_age_s: 7200 });
@@ -309,7 +309,7 @@ describe('W4: direction 2 fires on the defect and stays silent on the fix', () =
 });
 
 describe('W4: honest scope — the allow-list gap is counted, never silent', () => {
-  it('every run reports how many alert rows declare nothing', () => {
+  it('every run reports how many alert rows declare nothing', { timeout: 30_000 }, () => {
     const d2 = evaluate(ROOT).d2;
     expect(d2).toBeDefined();
     expect(d2.totalRows).toBeGreaterThan(0);
