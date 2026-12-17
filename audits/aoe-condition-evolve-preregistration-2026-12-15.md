@@ -218,3 +218,28 @@ Rulings bound after review-1 and before landing (lead, 2026-12-15; `Prompt/AOE-C
   - T10 runs diagnose → challenge weekly and builds the gate's cells from `cellIncumbentOf`. A live diagnosis is recorded and never feeds the generator (§3).
   - T12's nightly scores the queued challengers from the table.
   - T7's gate judges at most three a round.
+
+## Amendment 1 — 2026-12-17, before any live window is read: the live diagnosis is a projection of the stored score row (AOE-LIVE-LOOP-W1)
+
+**Write-time clock (live `date -u`):** `2026-12-17T15:10:15Z` (epoch `1797520215`).
+
+**Ordering.** Before any live window is read: none can exist before 2027-01-24T10:15Z (T7's `GATE_REGISTERED.liveSealUntilMs`). Round 1 is recorded and stands as recorded. The body is unchanged: the first 25,872 bytes of this file (sha256 `340ab270a9c8673cb3996ba7ba25d97cf10aa2ff0cc675b7a0bf060dce53388f`) are as landed at commit `e530084de921b6ee5cdbad7e9a9280bdbea558ca`.
+
+**Reason.** §9 gives T10 a weekly "diagnose → challenge" and says a live diagnosis is recorded and never feeds the generator. It does not say how the live diagnosis is read. This amendment says it. It changes no rule, constant or statistic of §4, and no bench round. PROCEDURE §7 does not apply: no live result exists.
+
+**The live diagnosis** (`src/scripts/expectancy/loop/loop-cells.ts diagnoseOf`). For each gate cell and each BYBIT check cell, T10 reads the score row the nightly stored for the cell's serving condition, and computes nothing of its own:
+
+- A row that is not READ gives that row's status, its power multiple and its reason. The state is NOT_READ.
+- A READ row with UB(E) < 0 is FAILING. Its payoff reading is the side when UB(E − E_random) < 0, else the bracket and fees.
+- Any other READ row is STABLE.
+- The bounds are the row's own, at T4's α 0.025 one-sided. They are not §4.2's bounds at α 0.05, so a live FAILING needs more evidence than a bench one.
+- DEGRADING is NOT_READABLE until the row's window holds 202 UTC days: `degradeDays` (182) for the late part and T4's `minDays` (20) for the early part. That is 2027-06-24 at the earliest. From then on the record says READABLE, and T10 still does not run the test: how it would run on a live window is not registered.
+- The input and regime readings of §4.2 are not made on a live window.
+
+**The challenge state** (`challengeOf`). T10 never runs a T8 round. A round is deterministic on a fixed bench, so it can say something new only when its inputs change:
+
+- DUE: a gate cell no longer serves its frame incumbent, so the next round needs the new parent.
+- EMPTY: no challenger is left that the next round could queue.
+- UNCHANGED: otherwise.
+
+**What stands unchanged:** §3's corpus (the generator refuses any record past T_DIAG_END), §4's diagnoser, generator, parity check and queue, and round 1's record. A live diagnosis never reaches the generator.

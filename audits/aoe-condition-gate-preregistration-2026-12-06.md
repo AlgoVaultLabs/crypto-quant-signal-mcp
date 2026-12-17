@@ -378,3 +378,26 @@ Figures are vault-only.
   - T12 stores the trades the gate reads.
   - T14 owes T6's bench replay (§2 G3).
   - T15 produces the spread table.
+
+## Amendment 1 — 2026-12-17, before the first round: how the weekly loop runs the gate (AOE-LIVE-LOOP-W1)
+
+**Write-time clock (live `date -u`):** `2026-12-17T15:10:15Z` (epoch `1797520215`).
+
+**Ordering.** Before the gate's first round, and before any live window is read: none can exist before 2027-01-24T10:15Z (§4.11). No ledger holds a record. The body is unchanged: the first 38,975 bytes of this file (sha256 `cdc75ee06a69291b9928eb10e082b7f9c4928a6b8c5bc690c07dc7b4bc86fa81`) are as landed at commit `411447df6ea2d06ccc409f954922cfeacfb5ecdb`.
+
+**Reason.** The body was written before T12's store and T10's loop existed, so it names a command and a table the rounds do not use. This amendment states what they do use. It changes no rule, no constant and no statistic: `GATE_REGISTERED` is untouched, so `gateShaOf` is the same. PROCEDURE §7 does not apply: there is no result.
+
+**What changes:**
+
+1. **The trades' store (§3).** The forward-window trades come from migration 062's insert-only records (`aoe_condition_records`), through T12's reader: `registry-nightly.ts nightlyRun` with `trades: 'all'`. They do not come from `aoe_condition_trades`, which holds only the trades a nightly run first saw. The loop replays the newest nightly run at that run's own clock, over the rows created by then, and writes nothing while it does. Every replayed score row must equal the stored one in every field except `pending`: the nightly opens its cursor a moment after its clock, so its count of calls not yet closed can hold one more. Any other difference, or a record the store lacks, ends the round INDETERMINATE.
+2. **The command (§1, §9).** T10 calls `gateRound` in its own process, from `src/scripts/expectancy/loop/loop-run.ts`, not through `gate-run.ts`. The registrations it passes are the shipped `REGISTERED` and `GATE_REGISTERED`; no argument reaches another one. The ρ̂ file passes the same check (`rhoArgRefusal`). The gate's token line is printed as `gate-run.ts` prints it.
+3. **The ledger.** The gate's records are stored in migration 063's insert-only table `aoe_loop_records`, in one INSERT with the loop's own CYCLE record. The next round reads them back from there. A decision is printed only after that insert has succeeded.
+4. **The round's cells.** The gate cells are the newest recorded T8 frame (`evolve-rounds.ts ROUND_QUEUES`). The check cells are the same (timeframe, side, bracket) on BYBIT. A cell's serving condition is the ledger's last `servingAfter`, or its incumbent when the ledger has none.
+5. **The queue handed to the gate (§4.1).** It is each cell's challengers in `aoe_conditions`, without two kinds:
+   - a challenger the ledger shows retired, serving or cooling down. §4.1 and R7 refuse it by name, but only after it has taken one of the round's three slots;
+   - a challenger whose serving condition has no READ window in that nightly run. Its promotion test compares the two over the same UTC days (§4.4), and the gate would make that comparison even where the serving side is underpowered. So the look waits until the serving side is READ too. This can delay a look; it never grants one.
+
+   Both are read from the ledger and from the serving condition's status, never from the challenger's own window. Each challenger left out is named in the CYCLE record. It spends no look and no α, and it is looked up again the next round.
+6. **The schedule (§9).** At most one round is recorded per 164 h, and the round's time is the loop's own clock. The daily runs in between read the ledger's last time and stop. There is no dry run: a decision that is printed and not recorded would be a look this registration does not count.
+
+**What stands unchanged:** every rule of §4, every row of `GATE_REGISTERED`, the α budget, the seals, the floors, the fit venue, the decision states of §6 and the deviations of §8. `gate-run.ts` stays as it is for a fixture round; no registered round uses it.

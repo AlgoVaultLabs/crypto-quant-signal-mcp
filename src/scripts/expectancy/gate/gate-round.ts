@@ -77,7 +77,8 @@ export interface GateInput {
   rho: string;
   conditions: ConditionIn[];
   cells: CellIn[];
-  /** Forward-window trades, both arms, as T6 stores them (aoe_condition_trades). */
+  /** Forward-window trades, both arms, in T6's row shape. T10's loop reads them from migration 062's records through
+   *  T12's reader (registry-nightly.ts, `trades: 'all'`), not from aoe_condition_trades. */
   trades: TradeRow[];
   scores: ScoreIn[];
   /** The gate's own prior records. */
