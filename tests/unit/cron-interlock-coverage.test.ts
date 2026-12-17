@@ -284,6 +284,25 @@ describe('the registry is complete, classified, and carries its instruments', ()
     expect(inst).not.toMatch(/dress rehearsal/);
   });
 
+  it('AOE-LIVE-LOOP-W1 — the aoe-loop row: a killed run stores nothing and the next day\'s fire retries; a measured lower bound', () => {
+    const r = rows.find((x) => x.id === 'aoe-loop') as Record<string, unknown> | undefined;
+    expect(r).toBeDefined();
+    expect([r!.host, r!.script, r!.process_pattern]).toEqual(['signal-1', 'ops/cron/aoe-loop.sh', 'dist/scripts/expectancy/loop/loop-run']);
+    expect(r!.events).toEqual(['deploy', 'reboot']);
+    expect(r!.class).toBe('safe-to-kill');
+    const reason = String(r!.reason);
+    for (const s of ['ONE INSERT', 'aoe_loop_records', 'the next day\'s fire', 'SEALED by the clock']) expect(reason).toContain(s);
+    // the wall budget of one round is 15 min (spec AC1.5): a row above it would record a budget the wave did not meet
+    expect(r!.max_runtime_s as number).toBeLessThanOrEqual(900);
+    expect(r!.max_runtime_is_lower_bound).toBe(true);
+    for (const s of ['loop-budget.ts', 'aoe-1', 'postgres:16', '--max-old-space-size=1024']) expect(String(r!.runtime_instrument)).toContain(s);
+    // one fire a day, its minute off :00, and the same line in the inventory
+    expect(r!.cron).toMatch(/^\d+ [89] \* \* \*$/);
+    expect(r!.cron_match).toEqual(['ops/cron/aoe-loop.sh']);
+    const inv = JSON.parse(readFileSync(path.join(REPO, 'ops/monitoring/monitoring-inventory.json'), 'utf8')).artifacts.find((x: { id: string }) => x.id === 'aoe-loop');
+    expect([inv.host, inv.schedule, inv.installed_at[0].schedule]).toEqual(['signal-1', r!.cron, r!.cron]);
+  });
+
   it('_inventory_reboot_debt: every REBOOT host carries an explicit block, signal-1 carries none, count = ids', () => {
     const debt = doc._inventory_reboot_debt;
     const rebootHosts = Object.entries(doc._disruption_events).filter(([k, v]) => !k.startsWith('_') && (v as string[]).includes('reboot')).map(([k]) => k);

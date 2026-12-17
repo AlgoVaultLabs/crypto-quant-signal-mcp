@@ -1522,6 +1522,37 @@
       "envelope_adopted": false,
       "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-SERVICE_RESTART_BLIND-W{NEXT}",
       "notes": "OPS-SERVICE-RESTART-W1. Fires on the third INDETERMINATE run in a row (docker, the contract, the deploy signatures, the process table or the uptime is unreadable, or the host has no label), and at once when the state file cannot be written, because the start bound lives there, or when there is no temporary folder to work in. --clear on the first run that can see again."
+    },
+    {
+      "alert_id": "aoe_loop_action",
+      "owner": "ops/cron/aoe-loop.sh",
+      "hosts": [
+        "signal-1"
+      ],
+      "adopted": true,
+      "announce_resolution": false,
+      "page_on": "change",
+      "page_on_change": {
+        "review_by": "2027-03-17",
+        "decided_by": "architect — AOE-LIVE-LOOP-W1 spec, Design 9",
+        "decided_at": "2026-12-17",
+        "reason": "Design 9: it pages an item the last cycle did not have. An item such as DUE stays true, cycle after cycle, until a wave acts on it; repeating it each cooldown is noise. A new key is the actionable event."
+      },
+      "envelope_adopted": false,
+      "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-aoe_loop_action-W{NEXT}",
+      "notes": "AOE-LIVE-LOOP-W1. Fires when a RECORDED weekly cycle finds something only a human may act on. ALERT_KEYS, one per item: PROMOTE|DEMOTE|DUE|PROPOSED:<venue>|<timeframe>|<side>:<condition id, 12 characters>, or EMPTY. The body names each item's cell and condition and the next command; it carries no measured value. A cycle with no item calls --clear (silent). SKIPPED, SEALED and INDETERMINATE runs neither page nor clear, because they decided nothing."
+    },
+    {
+      "alert_id": "aoe_loop_stale",
+      "owner": "ops/cron/aoe-loop.sh",
+      "hosts": [
+        "signal-1"
+      ],
+      "adopted": true,
+      "announce_resolution": false,
+      "envelope_adopted": false,
+      "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-aoe_loop_stale-W{NEXT}",
+      "notes": "AOE-LIVE-LOOP-W1. Fires when no weekly cycle has been RECORDED for 8 days, counted from the last one or from the seal's end (2027-01-24T10:15Z), the later. The loop tries again every day once a round is due, so one failed run never pages: 8 days is a due round and the day after it. The next RECORDED cycle clears it (silent). While the container is down the wrapper counts from the time it keeps on the host. If the cron line itself is gone, the inventory's DARK check pages instead."
     }
   ],
   "_envelope_conformance": "OPS-MONITORING-SIGNAL-CONTRACT-W1 CH2. envelope_adopted = the owner emits a conforming DETECTOR_ENVELOPE (ops/monitoring/detector-envelope.schema.json) and its consumer gates on the envelope token. It is a SEPARATE column from adopted on purpose: adopted answers \"does the owner call --clear on its healthy path\", which is a different question, and one boolean meaning two things is the defect this wave is named after. Default FALSE, and every false row names the wave that will migrate it — no silent exemptions, and the gate is never warn-moded to accommodate one. Unadopted rows behave EXACTLY as before this wave, inheriting _unadopted_behaviour verbatim.",
