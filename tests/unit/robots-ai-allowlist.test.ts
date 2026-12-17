@@ -939,7 +939,7 @@ describe('OPS-PAGE-TRUTH-W1 — a RED says what kind it is', () => {
     const dir = mkdtempSync(join(tmpdir(), 'robots-canary-'));
     try {
       writeFileSync(join(dir, 'gate.txt'), gateOutput);
-      writeFileSync(join(dir, 'send.sh'), '#!/usr/bin/env bash\nprintf "%s|%s\\n" "$1" "$2" >> "$(dirname "$0")/sent.txt"; cat >> "$(dirname "$0")/sent.txt"\n', { mode: 0o755 });
+      writeFileSync(join(dir, 'send.sh'), '#!/usr/bin/env bash\n[ "$1" != --clear ] || exit 0\nprintf "%s|%s\\n" "$1" "$2" >> "$(dirname "$0")/sent.txt"; cat >> "$(dirname "$0")/sent.txt"\n', { mode: 0o755 });
       writeFileSync(join(dir, 'sent.txt'), '');
       const r = spawnSync('bash', [CANARY], {
         encoding: 'utf8',
@@ -1015,6 +1015,12 @@ describe('OPS-PAGE-TRUTH-W1 — a RED says what kind it is', () => {
     const out = renderResult(combineVerdicts([evaluate(LIVE_ROBOTS, [...AI_CRAWLER_ALLOWLIST])]));
     expect(out.join('\n')).not.toContain('RED_KINDS');
     expect(page(out.join('\n'))).toEqual({ verdict: 'ROBOTS_CANARY_VERDICT=OK', sent: '' });
+  });
+
+  it('the canary\'s own self-test passes: which wrapper calls follow which verdicts, run after run', { timeout: 60_000 }, () => {
+    const r = spawnSync('bash', [CANARY, '--self-test'], { encoding: 'utf8' });
+    expect(r.stdout.trim().split('\n').at(-1)).toMatch(/^SELF_TEST_VERDICT=PASS/);
+    expect(r.status).toBe(0);
   });
 
   it('each kind is set where the result is built', () => {
