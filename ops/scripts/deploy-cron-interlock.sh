@@ -13,9 +13,12 @@
 # 2026-08-22) ended early, 10 of 10 attributed to a deploy, and NOTHING counted it.
 #
 # ── WHAT THIS WAVE CHANGED, AND WHY ─────────────────────────────────────────────────────────
-# The deploy runs `docker compose up -d --build --force-recreate`, which recreates mcp-server,
-# facilitator AND postgres. EVERY `docker exec` into any of the three dies at that instant. Until
-# now exactly ONE of them was protected, by a pattern hardcoded in this file — so every other long
+# The deploy recreates mcp-server and facilitator (ops/scripts/deploy-recreate.sh, which calls this
+# file before and after). EVERY `docker exec` into either dies at that instant. Postgres was
+# recreated too until OPS-DEPLOY-DB-SAFE-W1: a `docker exec` into it now survives a deploy and still
+# dies at a reboot.
+#
+# Until now exactly ONE of them was protected, by a pattern hardcoded in this file — so every other long
 # cron was unprotected BY DEFAULT and nothing went red when a new one appeared. That default is
 # the retired bug class.
 #

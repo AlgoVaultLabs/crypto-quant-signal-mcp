@@ -14,7 +14,7 @@
 #   Usage:
 #     scripts/deploy-direct.sh                # full deploy: git reset -> snapshot
 #                                             # -> Caddy sync -> rebuild + recreate
-#                                             # mcp-server -> verify
+#                                             # mcp-server, facilitator -> verify
 #     scripts/deploy-direct.sh --verify-only  # post-deploy checks only (no mutation)
 #     scripts/deploy-direct.sh --help
 #
@@ -23,15 +23,14 @@
 #   identifiers (deploy dir, container + service names) are pinned constants
 #   matching the canonical Hetzner layout.
 #
-#   One deliberate difference from deploy.yml (see
+#   No deliberate difference from deploy.yml is left (see
 #   audits/DEPLOY-DIRECT-HETZNER-W1-endpoint-truth.md §3):
 #     DEV-1  RETIRED 2026-10-05 (OPS-DEVTO-SPAM-GUARD-W1): deploy.yml no longer
 #            carries a release-post block — the editorial pipeline is the only
 #            dev.to writer — so there is nothing left here to not replicate.
-#     DEV-2  the container recreate is service-scoped + --no-deps
-#            (`up -d --build --force-recreate --no-deps mcp-server`) so postgres
-#            and the facilitator are never bounced. deploy.yml force-recreates
-#            all services; here only mcp-server carries the code delta.
+#     DEV-2  RETIRED 2026-12-17 (OPS-DEPLOY-DB-SAFE-W1): deploy.yml leaves
+#            postgres running too. Both run ops/scripts/deploy-recreate.sh,
+#            which recreates mcp-server and facilitator.
 #
 set -euo pipefail
 
@@ -46,7 +45,7 @@ SSH=(ssh -i "$DEPLOY_KEY" -o ConnectTimeout=20 -o BatchMode=yes
 c() { printf '\n\033[1;36m[deploy-direct]\033[0m %s\n' "$*"; }
 die() { printf '\n\033[1;31m[deploy-direct FATAL]\033[0m %s\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # ── full deploy: deploy.yml on-host SSH block, steps 1-11 (release-post omitted) ──
 remote_deploy() {
@@ -54,6 +53,21 @@ remote_deploy() {
   "${SSH[@]}" bash -s <<'REMOTE'
 set -e
 cd /opt/crypto-quant-signal-mcp
+
+# OPS-DEPLOY-DB-SAFE-W1: the container step runs in a systemd unit that outlives its client. The
+# `git reset` below would move the tree under a build that is still running, so wait up to
+# 5 min for it, then refuse.
+WAITED=0
+while BUSY="$(systemctl list-units --plain --no-legend --state=activating,active,reloading,deactivating 'algovault-cqsm-deploy-*')" || BUSY="systemctl does not answer"; [ -n "$BUSY" ]; do
+  if [ "$WAITED" -ge 300 ]; then
+    echo "refused, a deploy is still running: $BUSY"
+    echo "DEPLOY_RECREATE_VERDICT=REFUSED"
+    exit 2
+  fi
+  [ "$WAITED" -gt 0 ] || echo "waiting for a running deploy: $BUSY"
+  sleep 10
+  WAITED=$((WAITED + 10))
+done
 
 OLD_VERSION=$(grep -m1 '"version"' package.json | sed 's/.*: *"//;s/".*//' || echo "0.0.0")
 echo "[dd] OLD_VERSION=$OLD_VERSION"
@@ -65,6 +79,11 @@ git fetch origin
 git reset --hard origin/main
 git clean -fd
 git log --oneline -1
+
+# Provenance from the tree being built, as in deploy.yml. The unit's name carries the SHA too.
+export GIT_SHA="$(git rev-parse HEAD)"
+export BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+export GIT_REF="$(git for-each-ref --format='%(refname:short)' --points-at HEAD 'refs/remotes/origin/*' 2>/dev/null | grep -vE '^origin$|/HEAD$' | head -1)"
 
 # build-time SoT snapshot injection (fail-open): re-inject live track-record
 # literals into landing/*.html fallbacks. Runs after pull, before Caddy sync.
@@ -105,12 +124,16 @@ for KV in 'ENABLE_PERTF_THRESHOLDS=0' \
   fi
 done
 
-# DEV-2: rebuild the image from source ON the host and recreate ONLY mcp-server.
-# --build picks up the new source; --force-recreate defends the env_file race;
-# --no-deps leaves postgres + facilitator untouched (no DB bounce).
-echo "[dd] === docker compose up -d --build --force-recreate --no-deps mcp-server ==="
-docker compose up -d --build --force-recreate --no-deps mcp-server
-docker compose ps
+# OPS-DEPLOY-DB-SAFE-W1: rebuild and recreate what this repo builds, and leave Postgres alone.
+# `--force-recreate` ends every `docker exec` into a container it replaces, so the script runs
+# deploy-cron-interlock.sh before and after it. Which job that is safe for is declared in
+# ops/scripts/cron-interlock-registry.json.
+# This step passes on the verdict, the script's last line. An exit code would also be 0 for a
+# script that did nothing.
+LAST=""
+while IFS= read -r LINE; do printf '%s\n' "$LINE"; LAST="$LINE"; done \
+  < <(bash /opt/crypto-quant-signal-mcp/ops/scripts/deploy-recreate.sh --force-recreate 2>&1 </dev/null)
+[ "$LAST" = "DEPLOY_RECREATE_VERDICT=OK" ] || exit 1
 echo "[dd] === DEPLOY DONE ==="
 REMOTE
 }

@@ -41,9 +41,14 @@ const ACTION_REF = './.github/actions/ssh-exec';
 
 const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 
-/** BASE 099d3d2e, the scripts appleboy's ssh-action ran. See header §1. */
+/**
+ * BASE 099d3d2e, the scripts appleboy's ssh-action ran. See header §1.
+ * OPS-DEPLOY-DB-SAFE-W1 changed 'Deploy via SSH' on purpose: it waits for a running deploy before the
+ * `git reset`, and its lines from the cron interlock's preempt to its catch-up became one call of
+ * ops/scripts/deploy-recreate.sh, which leaves Postgres running and outlives the SSH client.
+ */
 const BASE_SCRIPTS = {
-  'Deploy via SSH': { bytes: 11779, sha256: '0376d49c3b254d6b893b66ce46106462eca602f372af68efa6d7b6158adf0a85' },
+  'Deploy via SSH': { bytes: 10974, sha256: '66beb750e77f9595798bc623ac7126e5a88bbee6abf932c77e9d3bd32e14ed0f' },
   'Post-deploy x402 claim-liveness prober (fail-closed)': {
     bytes: 56,
     sha256: '4825f75798825fff349aa5f875fa520fdca7bfe0ddad7e2829ae6c69c2c0a027',

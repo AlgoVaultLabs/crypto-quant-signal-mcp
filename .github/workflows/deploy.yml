@@ -1100,6 +1100,21 @@ jobs:
           script: |
             cd /opt/crypto-quant-signal-mcp
 
+            # OPS-DEPLOY-DB-SAFE-W1: the container step runs in a systemd unit that outlives its client. The
+            # `git reset` below would move the tree under a build that is still running, so wait up to
+            # 5 min for it, then refuse.
+            WAITED=0
+            while BUSY="$(systemctl list-units --plain --no-legend --state=activating,active,reloading,deactivating 'algovault-cqsm-deploy-*')" || BUSY="systemctl does not answer"; [ -n "$BUSY" ]; do
+              if [ "$WAITED" -ge 300 ]; then
+                echo "refused, a deploy is still running: $BUSY"
+                echo "DEPLOY_RECREATE_VERDICT=REFUSED"
+                exit 2
+              fi
+              [ "$WAITED" -gt 0 ] || echo "waiting for a running deploy: $BUSY"
+              sleep 10
+              WAITED=$((WAITED + 10))
+            done
+
             # Hardened pull: idempotent to history shape (force-push-safe).
             # `git pull` silently no-ops on divergent history (froze Hetzner
             # during the 2026-04-15 rewrite-commit-authorship task). Fetch +
@@ -1248,42 +1263,16 @@ jobs:
               fi
             done
 
-            # OPS-LABEL-FRESHNESS-W1 R2 (A1) + OPS-DEPLOY-LABELER-WINDOW-W1 CH2
-            # + OPS-DEPLOY-INTERLOCK-CRON-DEFER-W1 (registry-driven; script renamed).
-            #
-            # `--force-recreate` below decapitates EVERY `docker exec` into mcp-server,
-            # facilitator or postgres. Which jobs that is safe for is DECLARED DATA —
-            # ops/scripts/cron-interlock-registry.json, one row per process pattern with a class
-            # and a mandatory reason — not a pattern hardcoded in the script. Before that, one
-            # job was protected and every other long cron was unprotected BY DEFAULT with
-            # nothing going red; scripts/check-cron-interlock-coverage.mjs now fails the build
-            # when an ops/cron/*.sh gains a `docker exec` with no row.
-            #
-            # It NEVER blocks the deploy — it always exits 0 and the caller reads the token,
-            # aggregated over every row with an explicit precedence
-            # (BYPASSED > INDETERMINATE > DEFERRED > PROCEED).
-            # DEPLOY_HOTFIX=1 bypasses it entirely and ledgers the bypass.
-            bash /opt/crypto-quant-signal-mcp/ops/scripts/deploy-cron-interlock.sh preempt || true
-
-            # --force-recreate defends against env_file race: docker compose
-            # only auto-recreates if image OR compose-config mtime changed,
-            # which loses host-side `.env` appends made simultaneously with
-            # the deploy. Forcing recreate adds ~2-3s and is idempotent.
-            # Surfaced by ERC-8004-W1 (2026-05-16) post-deploy probe that
-            # caught ERC8004_* env vars missing from the first-pass container
-            # after a same-window .env append.
-            docker compose up -d --build --force-recreate
-            docker compose ps
-
-            # OPS-DEPLOY-LABELER-WINDOW-W1 CH2 — SLO-gated catch-up.
-            #
-            # Preemption above costs zero deploy latency, which is exactly why it survives contact
-            # with an operator in a hurry — so the harm it causes is REPAIRED here rather than
-            # prevented. Runs at most once per preemption, inherits the ORIGINAL run's remaining
-            # budget rather than a fresh one, takes the same flock as the nightly, and is SKIPPED
-            # ENTIRELY when the worst projected lag is already inside SLO (a preemption at venue
-            # 15 of 17 needs no catch-up; running one anyway is recovery chatter).
-            bash /opt/crypto-quant-signal-mcp/ops/scripts/deploy-cron-interlock.sh catchup || true
+            # OPS-DEPLOY-DB-SAFE-W1: rebuild and recreate what this repo builds, and leave Postgres alone.
+            # `--force-recreate` ends every `docker exec` into a container it replaces, so the script runs
+            # deploy-cron-interlock.sh before and after it. Which job that is safe for is declared in
+            # ops/scripts/cron-interlock-registry.json.
+            # This step passes on the verdict, the script's last line. An exit code would also be 0 for a
+            # script that did nothing.
+            LAST=""
+            while IFS= read -r LINE; do printf '%s\n' "$LINE"; LAST="$LINE"; done \
+              < <(bash /opt/crypto-quant-signal-mcp/ops/scripts/deploy-recreate.sh --force-recreate 2>&1 </dev/null)
+            [ "$LAST" = "DEPLOY_RECREATE_VERDICT=OK" ] || exit 1
 
             # dev.to release posts retired (OPS-DEVTO-SPAM-GUARD-W1) — the editorial pipeline is the only dev.to writer
 

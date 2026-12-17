@@ -47,11 +47,10 @@
     "signal-1": {
       "recreated_by_deploy": [
         "crypto-quant-signal-mcp-mcp-server-1",
-        "crypto-quant-signal-mcp-facilitator-1",
-        "crypto-quant-signal-mcp-postgres-1"
+        "crypto-quant-signal-mcp-facilitator-1"
       ],
-      "evidence": "deploy.yml runs `docker compose up -d --build --force-recreate` in /opt/crypto-quant-signal-mcp; docker-compose.yml declares services mcp-server, facilitator, postgres. The plausible-ce-* containers are a SEPARATE compose project and are not touched.",
-      "note": "A `docker exec` into ANY of the three dies at that moment. `docker exec` into a non-signal-mcp container, and any host process, is out of scope by construction — see `exclusions`."
+      "evidence": "deploy.yml and scripts/deploy-direct.sh run ops/scripts/deploy-recreate.sh in /opt/crypto-quant-signal-mcp. It recreates the services that have a `build:` block in docker-compose.yml, mcp-server and facilitator. postgres has none and is left running (OPS-DEPLOY-DB-SAFE-W1). The plausible-ce-* containers are a SEPARATE compose project and are not touched.",
+      "note": "A `docker exec` into EITHER of the two dies at that moment. A `docker exec` into Postgres now survives a deploy and still dies at a reboot. `docker exec` into a non-signal-mcp container, and any host process, is out of scope by construction — see `exclusions`."
     },
     "aoe-1": {
       "stopped_by_reboot": [

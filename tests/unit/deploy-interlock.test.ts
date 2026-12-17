@@ -460,10 +460,15 @@ describe('Q6 — the pattern is pinned to the REAL script, and the workflow real
       expect(existsSync(p)).toBe(true);
     });
 
-  it('deploy.yml actually invokes BOTH subcommands — a script nothing calls is dead', { timeout: 60_000 }, () => {
+  it('the deploy actually invokes BOTH subcommands — a script nothing calls is dead', { timeout: 60_000 }, () => {
+    // OPS-DEPLOY-DB-SAFE-W1: deploy.yml calls the container step, and that step calls both.
+    // deploy-recreate.test.ts runs it and checks their order around the recreate.
     const wf = readFileSync(WORKFLOW, 'utf8');
-    expect(wf).toContain('deploy-cron-interlock.sh preempt');
-    expect(wf).toContain('deploy-cron-interlock.sh catchup');
+    expect(wf).toContain('ops/scripts/deploy-recreate.sh --force-recreate');
+    const step = readFileSync(path.join(path.dirname(SH), 'deploy-recreate.sh'), 'utf8');
+    expect(step).toContain('/deploy-cron-interlock.sh"');
+    expect(step).toMatch(/^ +interlock preempt$/m);
+    expect(step).toMatch(/interlock catchup;/);
     // The OLD name must be gone from the workflow, or the deploy would call a path that the
     // rename deleted — the bootstrap gap this wave had to prove does not exist.
     expect(wf).not.toContain('deploy-labeler-interlock');

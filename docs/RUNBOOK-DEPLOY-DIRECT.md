@@ -29,8 +29,8 @@ scripts/deploy-direct.sh --verify-only   # post-deploy checks only (no mutation)
 That's it. The script SSHes to the canonical Hetzner host and runs
 `deploy.yml`'s on-host SSH block verbatim (git fetch + `reset --hard
 origin/main` + clean → snapshot-landing → Caddy sync → IndexNow → idempotent
-`.env` appends → `docker compose up -d --build --force-recreate --no-deps
-mcp-server`), then verifies.
+`.env` appends → `ops/scripts/deploy-recreate.sh`, see
+[The container step](#the-container-step)), then verifies.
 
 SSH endpoint is read from CLAUDE.md canonical values, overridable by env:
 
@@ -47,7 +47,56 @@ DEPLOY_HOST=… DEPLOY_USER=… DEPLOY_KEY=~/.ssh/algovault_deploy scripts/deplo
 | `npm publish` / MCP-registry publish | Needs GitHub OIDC provenance + `mcp-publisher` OAuth — both blocked by the same outage. Manual `npm publish` loses Sigstore provenance + creates a split-brain (npm vs health). npm/registry resume on the normal pipeline once GitHub is back. |
 | version bump / CHANGELOG / `vX.Y.Z` Discussion | Server deploy ≠ release. The tree already carries whatever version `origin/main` has; this only transports it. |
 | **release-post** (`agent-forum-post --type=release`) | `deploy.yml` runs this on a version change; this script omits it (**DEV-1**). It is a release-announcement side-effect, out of scope for a server deploy, would duplicate an existing release Discussion, and posts via the down GitHub anyway. |
-| recreate postgres / facilitator | **DEV-2** — only `mcp-server` carries the code delta + reads the `.env` flags. `--no-deps` leaves the DB + facilitator untouched (no bounce). `deploy.yml` force-recreates all services; here that is unnecessary and riskier. |
+| recreate postgres | Neither does `deploy.yml` (OPS-DEPLOY-DB-SAFE-W1, which retired **DEV-2**). See [Changing Postgres](#changing-postgres). |
+
+---
+
+## The container step
+
+`ops/scripts/deploy-recreate.sh --force-recreate` runs the same way here and in
+`deploy.yml`. It rebuilds and recreates `mcp-server` and `facilitator`, the
+services with a `build:` block. Postgres is started if it is down, and otherwise
+left alone.
+
+The work runs in a systemd unit on the host, so a deploy whose client dies still
+finishes. A deploy that starts meanwhile waits up to 5 minutes for it. On the
+host:
+
+```bash
+systemctl list-units 'algovault-cqsm-deploy-*'                 # "active running" = one is at work
+journalctl -u 'algovault-cqsm-deploy-*' --since -2h -o cat     # what the last ones did
+```
+
+The last line of the log is the verdict:
+
+| `DEPLOY_RECREATE_VERDICT` | Meaning | What to do |
+|---|---|---|
+| `OK` | Recreated, and every service runs. | Nothing. |
+| `FAILED` | A step failed. After a failed build the old containers still run. | The lines above the verdict name the step and what runs now. Fix it and deploy again. |
+| `REFUSED` | No container was touched. | The line above the verdict gives the reason. If another deploy is running, wait for it. |
+| `INDETERMINATE` | The unit left no verdict, or this client was stopped first. | Read the unit's journal. If it is still at work, let it finish. |
+
+---
+
+## Changing Postgres
+
+A deploy never applies a change to the `postgres` block of `docker-compose.yml`.
+It prints `STATEFUL_CONFIG=postgres differs` and a warning, and passes. The block
+and the networks are pinned in `tests/unit/deploy-recreate.test.ts`, so the
+change turns that test red before it can land. Make it in a maintenance window:
+
+- **The `postgres` block.** Land it with the pin updated, then on the host:
+
+  ```bash
+  cd /opt/crypto-quant-signal-mcp && docker compose up -d --no-deps postgres
+  ```
+
+- **A network Postgres uses.** The host comes first, because the deploy would
+  leave `mcp-server` down. Put the new `docker-compose.yml` in
+  `/opt/crypto-quant-signal-mcp`, run `docker compose up -d` there (it restarts
+  Postgres), then land it with the pin updated. If a deploy already broke on such
+  a change, run `docker compose down`, then `docker compose up -d`. A second
+  `up -d` alone stops Postgres as well.
 
 ---
 
@@ -60,9 +109,9 @@ DEPLOY_HOST=… DEPLOY_USER=… DEPLOY_KEY=~/.ssh/algovault_deploy scripts/deplo
 - The image **builds on the host** (Dockerfile Stage 1 runs `npm ci` + `npm run
   build` inside the build context). So landing *source* is all that must
   arrive; the local working tree / `dist/` is irrelevant.
-- Build-then-swap: `docker compose up -d --build` builds first and only swaps the
-  container on a successful build. A build failure leaves the old container
-  running — no half-deploy.
+- Build-then-swap: the container step builds first and only swaps the containers
+  on a successful build. A build failure leaves the old ones running — no
+  half-deploy.
 
 ---
 
