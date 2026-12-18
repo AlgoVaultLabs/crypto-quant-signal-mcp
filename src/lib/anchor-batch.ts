@@ -35,6 +35,11 @@
  * registry is write-once per batch id, so for a published batch a node can only ever show its root or the zero
  * struct of an id not yet published — and a node behind the block the root landed in shows exactly that zero.
  * `absent` is therefore never a mismatch: it is either "not sent yet" or "this node has not caught up".
+ *
+ * NOT FOUND IS NOT YET (OPS-ANCHOR-RECEIPT-LAG-W1). The same holds for a receipt and for block timing: `waitReceipt`
+ * polls the one `receipt` reading until a deadline, never through viem's `waitForTransactionReceipt` (it rejects a
+ * mined tx whose receipt lags), and `findPublished` finds a block from the chain's own timestamps, never from an
+ * assumed block time. mainnet.base.org is load-balanced, and Base mines every 0.2 s since 2026-11-05 18:00Z.
  */
 import { createPublicClient, createWalletClient, http, type Hex } from 'viem';
 import { base } from 'viem/chains';
@@ -124,7 +129,10 @@ export interface AnchorChain {
   send(batch: PendingBatch): Promise<Hex>;
   /** The receipt, or null when the node has none (not mined, or dropped). */
   receipt(txHash: Hex): Promise<TxReceiptLite | null>;
-  /** Waits for the receipt; throws on timeout. */
+  /**
+   * Polls `receipt` until it answers. No receipt yet, or a failed read, is NOT YET while the tx is in flight; it
+   * throws only at its deadline (OPS-ANCHOR-RECEIPT-LAG-W1).
+   */
   waitReceipt(txHash: Hex): Promise<TxReceiptLite>;
   /** The tx that emitted `RootPublished(batchId)` near `atSec`; null when not found. Throws when the logs are unreadable. */
   findPublished(batchId: number, atSec: bigint): Promise<{ txHash: Hex; blockNumber: bigint } | null>;
@@ -356,8 +364,9 @@ export interface AnchorPublicClient {
   getTransactionCount(args: { address: Hex; blockTag: 'latest' | 'pending' }): Promise<number>;
   simulateContract(args: Record<string, unknown>): Promise<unknown>;
   getTransactionReceipt(args: { hash: Hex }): Promise<ViemReceipt>;
-  waitForTransactionReceipt(args: { hash: Hex; timeout: number }): Promise<ViemReceipt>;
-  getBlock(args: { blockTag: 'latest' }): Promise<{ number: bigint; timestamp: bigint }>;
+  // No `waitForTransactionReceipt` in this slice, on purpose: its default replacement check rejects a MINED tx whose
+  // receipt lags it on a load-balanced RPC (OPS-ANCHOR-RECEIPT-LAG-W1). The anchor waits with `waitReceipt`.
+  getBlock(args: { blockTag: 'latest' } | { blockNumber: bigint }): Promise<{ number: bigint; timestamp: bigint }>;
   getContractEvents(args: {
     address: Hex;
     abi: typeof MERKLE_ROOT_REGISTRY_ABI;
@@ -381,12 +390,66 @@ export interface ViemAnchorChainOptions {
   /** Test seam: the AC2.2 differential drives THIS adapter with recording fakes in place of viem's clients. */
   clients?: { publicClient: AnchorPublicClient; walletClient: AnchorWalletClient; account: { address: Hex } };
   log?: (line: string) => void;
+  /** Test seams for the receipt wait's clock; production waits in real time. */
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
 
-/** Base produces one block every 2 s; `findPublished` estimates a block from a timestamp with it. */
-const BASE_BLOCK_SECONDS = 2n;
-/** The receipt wait; a longer wait is INDETERMINATE and the next run reconciles. */
+/** The receipt wait polls every RECEIPT_POLL_MS for RECEIPT_TIMEOUT_MS; a longer wait is INDETERMINATE and the next
+ *  run reconciles. */
 const RECEIPT_TIMEOUT_MS = 180_000;
+const RECEIPT_POLL_MS = 1_000;
+/** Reads of a block a node answers null for (it has not reached it) before `findPublished` throws. */
+const BLOCK_READ_TRIES = 5;
+
+/** Thrown by `waitReceipt` at its deadline, never sooner. */
+export class ReceiptWaitTimeoutError extends Error {
+  override name = 'ReceiptWaitTimeoutError';
+}
+
+/** How far back `blockNearTime` measures the chain's cadence for its first guess. */
+const CADENCE_SPAN_BLOCKS = 10_000n;
+/** The first guess's bracket, doubled until it straddles the timestamp. */
+const BRACKET_START_BLOCKS = 64n;
+
+/**
+ * The first block at or after `atSec`, from the chain itself, never from a constant. Base went from 2 s to 0.2 s
+ * blocks at block 53,556,127 (2026-11-05 18:00:01Z), and the 2 s constant this replaces put `findPublished`'s
+ * window ~420,000 blocks from the event (audits/anchor_root_mismatch-2026-12-07.md). A guess from the cadence
+ * measured over the last CADENCE_SPAN_BLOCKS, a bracket widened until it straddles `atSec`, then bisection, so a
+ * change of cadence between `atSec` and the head still lands on the right block.
+ */
+export async function blockNearTime(
+  atSec: bigint,
+  head: { number: bigint; timestamp: bigint },
+  blockAt: (n: bigint) => Promise<{ timestamp: bigint }>,
+): Promise<bigint> {
+  if (atSec > head.timestamp) return head.number; // a node behind the time asked about: search from its head
+  const clamp = (n: bigint): bigint => (n < 0n ? 0n : n > head.number ? head.number : n);
+  const refN = head.number > CADENCE_SPAN_BLOCKS ? head.number - CADENCE_SPAN_BLOCKS : 0n;
+  const secs = head.timestamp - (await blockAt(refN)).timestamp;
+  const guess = secs > 0n ? clamp(head.number - ((head.timestamp - atSec) * (head.number - refN)) / secs) : head.number;
+  // Invariant once bracketed: lo's block is before atSec (or lo is 0), hi's block is at or after it.
+  let step = BRACKET_START_BLOCKS;
+  let lo = clamp(guess - step);
+  let hi = clamp(guess + step);
+  while (hi < head.number && (await blockAt(hi)).timestamp < atSec) {
+    lo = hi;
+    step *= 2n;
+    hi = clamp(hi + step);
+  }
+  while (lo > 0n && (await blockAt(lo)).timestamp >= atSec) {
+    hi = lo;
+    step *= 2n;
+    lo = clamp(lo - step);
+  }
+  while (hi - lo > 1n) {
+    const mid = (lo + hi) / 2n;
+    if ((await blockAt(mid)).timestamp < atSec) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
 
 /** The chain side of the anchor over viem: `publishRoot` exactly as the signal publisher has always sent it. */
 export function viemAnchorChain(o: ViemAnchorChainOptions): AnchorChain {
@@ -404,6 +467,30 @@ export function viemAnchorChain(o: ViemAnchorChainOptions): AnchorChain {
   }
   const { publicClient: pc, walletClient: wc, account } = clients;
   const lite = (r: ViemReceipt): TxReceiptLite => ({ txHash: r.transactionHash, blockNumber: r.blockNumber, status: r.status });
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = o.now ?? (() => Date.now());
+
+  /** The ONE reading of a receipt, for the reconcile and the wait alike: a node without it answers null. */
+  const receipt = async (txHash: Hex): Promise<TxReceiptLite | null> => {
+    try {
+      return lite(await pc.getTransactionReceipt({ hash: txHash }));
+    } catch (e) {
+      if (e instanceof Error && e.name === 'TransactionReceiptNotFoundError') return null;
+      throw e;
+    }
+  };
+
+  /** A block by number. A node behind it answers null (viem: BlockNotFoundError): not yet, so read it again. */
+  const blockAt = async (n: bigint): Promise<{ number: bigint; timestamp: bigint }> => {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await pc.getBlock({ blockNumber: n });
+      } catch (e) {
+        if (tries >= BLOCK_READ_TRIES || !(e instanceof Error && e.name === 'BlockNotFoundError')) throw e;
+        await sleep(RECEIPT_POLL_MS);
+      }
+    }
+  };
 
   return {
     chainId: () => pc.getChainId(),
@@ -446,21 +533,30 @@ export function viemAnchorChain(o: ViemAnchorChainOptions): AnchorChain {
       }
       return wc.writeContract({ ...writeArgs, ...(dataSuffix ? { dataSuffix } : {}) });
     },
-    async receipt(txHash) {
-      try {
-        return lite(await pc.getTransactionReceipt({ hash: txHash }));
-      } catch (e) {
-        if (e instanceof Error && e.name === 'TransactionReceiptNotFoundError') return null;
-        throw e;
-      }
-    },
+    receipt,
     async waitReceipt(txHash) {
-      return lite(await pc.waitForTransactionReceipt({ hash: txHash, timeout: RECEIPT_TIMEOUT_MS }));
+      // OUR wait, never viem's waitForTransactionReceipt: its replacement check reads a tx one node shows mined, asks
+      // another for the receipt and REJECTS when that lags. Measured 2026-12-18: batch 251 mined 0.3 s after the
+      // send (block 71,809,661, status 1) and the run stopped 1.4 s later, a day before the next one.
+      const deadline = now() + RECEIPT_TIMEOUT_MS;
+      let lastError: unknown = null;
+      for (;;) {
+        try {
+          const rc = await receipt(txHash);
+          if (rc !== null) return rc;
+        } catch (e) {
+          lastError = e; // a failed read decides nothing while the tx is in flight
+        }
+        if (now() >= deadline) {
+          const last = lastError === null ? '' : ` (last read failed: ${errText(lastError)})`;
+          throw new ReceiptWaitTimeoutError(`no receipt for ${txHash} within ${RECEIPT_TIMEOUT_MS / 1000} s${last}`);
+        }
+        await sleep(RECEIPT_POLL_MS);
+      }
     },
     async findPublished(batchId, atSec) {
       const head = await pc.getBlock({ blockTag: 'latest' });
-      const lag = head.timestamp > atSec ? (head.timestamp - atSec) / BASE_BLOCK_SECONDS : 0n;
-      const est = head.number > lag ? head.number - lag : 0n;
+      const est = await blockNearTime(atSec, head, blockAt);
       for (const span of [60n, 300n]) {
         const fromBlock = est > span ? est - span : 0n;
         const toBlock = est + span < head.number ? est + span : head.number;
