@@ -1353,6 +1353,19 @@
       "notes": "GROWTH-METER-PRINCIPAL-W1 CH2 R2.2. Pages when openai_egress_match_pct (free metered /mcp calls of the openai client family with a recorded egress match, one UTC day) is below 90 on 2 consecutive judged days: the pinned ChatGPT egress snapshot is stale, and the body names the refresh. change_attributed: the page attributes the drop to a change (OpenAI moving its egress), and lever detection is per owner file, which carries the activation alert's rollback lever. Its change point is the snapshot refresh, kept in the owner's streak (the run that first sees a new snapshot counts nothing), not in an envelope change_point, hence the templated follow-up rather than change_point_adopted."
     },
     {
+      "alert_id": "CHATGPT_PLATFORM_CLIENT_UNEXPECTED",
+      "owner": "ops/monitoring/stepup-readout.py",
+      "hosts": [
+        "signal-1"
+      ],
+      "adopted": true,
+      "announce_resolution": false,
+      "envelope_adopted": true,
+      "change_attributed": true,
+      "change_point_follow_up_wave": "OPS-CHANGEPOINT-ADOPT-CHATGPT_PLATFORM_CLIENT_UNEXPECTED-W{NEXT}",
+      "notes": "GROWTH-METER-CLIENT-ALERT-W1 R2. Pages when at least one request_log row of the judged UTC day has principal_kind = platform and a user_agent that does not start with openai-mcp/ (one call, no sustain): a per-user allowance went to a client that is not ChatGPT's or Codex's own app. The body carries at most 3 client strings, each cut to 40 characters and reduced to [A-Za-z0-9 ./()_-], and never a subject, session, address or hash. change_attributed: the body names the rollback lever (METER_PRINCIPAL=observe), and lever detection is per owner file. It judges a count on one day, not a drop against a comparator window, so its envelope carries no change_point, hence the templated follow-up rather than change_point_adopted."
+    },
+    {
       "alert_id": "OKX_AI_DELISTED",
       "owner": "ops/monitoring/okx-ai-listing-canary.py",
       "hosts": [

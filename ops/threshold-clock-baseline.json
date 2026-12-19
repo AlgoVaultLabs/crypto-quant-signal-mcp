@@ -684,13 +684,6 @@
     {
       "kind": "threshold",
       "file": "ops/monitoring/stepup-readout.py",
-      "site": "ops/monitoring/stepup-readout.py::fit_oauth::len(json.dumps(metrics, separators=(',', ':')).encode('utf-8')) <= RECORD_BUDGET_BYTES",
-      "owner": "GROWTH-AGENT-SIGNIN-STEPUP-W1-V2",
-      "reason": "pre-existing paging-canary threshold at OPS-THRESHOLD-CLOCK-W1 (2026-11-12) — register its revisit (# threshold-revisit: <owed-reads id>) or exempt it with a reason when this canary is next touched"
-    },
-    {
-      "kind": "threshold",
-      "file": "ops/monitoring/stepup-readout.py",
       "site": "ops/monitoring/stepup-readout.py::judge_week::d < GUARD_DROP",
       "owner": "GROWTH-AGENT-SIGNIN-STEPUP-W1-V2",
       "reason": "pre-existing paging-canary threshold at OPS-THRESHOLD-CLOCK-W1 (2026-11-12) — register its revisit (# threshold-revisit: <owed-reads id>) or exempt it with a reason when this canary is next touched"
