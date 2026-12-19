@@ -501,6 +501,22 @@
       },
       "criteria": "PASS = at least one paid checkout from Telegram (utm_source tg_bot) or the welcome page (utm_source welcome_page*), its subscription created in the window, not incomplete, not ended within 24 h. FAIL = none, with every Stripe page read. Else INDETERMINATE, retried hourly. On FAIL nothing reverts by itself: Mr.1 gets the measured cause and the one-setting revert (LEAD_BILLING_INTERVAL = 'month').",
       "_expires_at_rule": "Spec PRICING-PREPAID-FIRST-READ-W1 2.1: window_start = Telegram's plan buttons and the welcome page both leading with the 6-month plan, live; window_end = not_before = window_start + 120 d, and it stays window_end however late the read runs, so a late run counts the same window; expires_at = not_before + 14 d, time only to retry an INDETERMINATE. t5_live_at is information, never in the verdict (ruling Q4): when /signup began carrying the visitor's UTM to checkout."
+    },
+    {
+      "id": "meter-principal-14d",
+      "wave": "GROWTH-METER-PRINCIPAL-W1",
+      "not_before": "2027-01-03T01:00:00Z",
+      "expires_at": "2027-01-06T01:00:00Z",
+      "script": "owed-read-meter-principal-14d.py",
+      "timeout_s": 300,
+      "anchors": {
+        "since": 1797724800,
+        "window_days": 14,
+        "refused_max_pct": 3,
+        "calls_min": 50
+      },
+      "criteria": "ChatGPT people metered on their own id, 14 whole UTC days from since. PASS = refusals (openai-family stepup_gated) under 3 % of ChatGPT calls (those + free openai-family calls) AND >= 1 new ChatGPT user (first call in the window). FAIL = either misses: to Mr.1 with the cause before any follow-up wave. Under 50 calls, or step-up or the platform default not live throughout = INDETERMINATE.",
+      "_expires_at_rule": "Spec GROWTH-METER-PRINCIPAL-W1 CH3 ruling 4 (2026-12-15): since = the first 00:00Z at least 3 h after the land starts, moved by whole days if the flip is not live by then; whole UTC days because stepup_gated fires once per tracker per UTC day; not_before = since + 14 d + 1 h; expires_at = not_before + 72 h. timeout_s 300 > the read's own bounds (app 90 s + 30 s, psql 120 s)."
     }
   ]
 }
