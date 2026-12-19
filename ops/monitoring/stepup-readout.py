@@ -152,7 +152,7 @@ the snapshot page (the wrapper's CRITICAL_PERSISTENT cooldown, announce_resoluti
 METER_PRINCIPAL=platform a keyless ChatGPT caller earns a per-user allowance on its own `openai/subject`.
 OpenAI's egress also carries custom-GPT Actions, whose builder writes the request, so a caller there could
 present a subject of its own choosing. ChatGPT's connector and Codex send a client string starting
-`openai-mcp/` (77 of 77 platform rows from 2026-12-11 to 2026-12-19). Record field `platform_client`, over
+`openai-mcp/` (counts in vault audits/GROWTH-METER-PRINCIPAL-W1-review-7.md). Record field `platform_client`, over
 EVERY request_log row of the judged day [d0, d1) with principal_kind = 'platform' (any tool, any tier):
 `platform_rows`, `platform_unexpected` (those whose stored user_agent does not start with `openai-mcp/` —
 exactly, case-sensitive, on the raw value; no stored client string is unexpected), and up to 3 unexpected
@@ -279,7 +279,7 @@ PRINCIPAL_KINDS = ("key", "oauth", "platform", "ip", "none")
 CLIENT_ALERT_ID = "CHATGPT_PLATFORM_CLIENT_UNEXPECTED"
 CLIENT_DETECTOR = "chatgpt-platform-client"
 # What ChatGPT's connector and Codex send: `openai-mcp/1.0.0` and `openai-mcp/1.0.0 (Codex)` were the only client
-# strings on the 77 platform rows from 2026-12-11 to 2026-12-19 (vault audits/GROWTH-METER-PRINCIPAL-W1-review-7.md).
+# strings on the platform rows measured (counts in vault audits/GROWTH-METER-PRINCIPAL-W1-review-7.md).
 EXPECTED_CLIENT_PREFIX = "openai-mcp/"
 CLIENT_PAGE_AT = 1  # threshold-exempt: spec-ruled (Mr.1 P6 A, GROWTH-METER-CLIENT-ALERT-W1 R2): one call is the signal, no sustain
 CLIENT_BODY_MAX = 3  # threshold-exempt: spec-ruled body bound (GROWTH-METER-CLIENT-ALERT-W1 R2), at most 3 client strings
