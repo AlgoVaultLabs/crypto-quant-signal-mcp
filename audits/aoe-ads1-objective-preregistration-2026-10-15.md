@@ -123,3 +123,13 @@ No post-result respecification is permitted on this corpus. A correction a reade
 **Implementation.** autonomous-optimizer `src/feedback/ads1_objective.py` — `rule_runs` (the one era derivation) and `d6_window`, which `pwin_map.split_window` projects from (`AOE-VERDICT-RULE-READERS-W1`).
 
 **Approval.** Mr.1, 2026-12-04.
+
+## 12. Note 2026-12-19 — the input board, and OKX's `-v2` repair (pre-read; recorded per §8 / PROCEDURE §7 with its reason)
+
+**Ordering.** This note lands before the seal lifts (2027-01-17T10:00:00Z), so before any holdout row is readable. No earlier line of this file changes.
+
+**The input board.** The legacy AOE stack on aoe-1 has been stopped since 2026-12-06 (ARC-AOE-AUTOTUNE T13, `AOE-AOE1-REPLAY-W1`, on Mr.1's order), and it stays stopped until the read (Mr.1, 2026-12-19). The last pre-lift night of §2's `ads1-board` lines is therefore 2026-12-06: H1 and H2 read aoe-1's `ads1-board-2026-12-06.json`, and H3 reads `pwin-map-2026-12-06.json`. A later nightly would add nothing: before the lift the loop reads only rows under `T_DIAG_END`, so every board from 2026-10-17 to 2026-12-06 is the same apart from its timestamp, cache and refit flags, and every weekly map is the 2026-10-16 fit.
+
+**OKX's `-v2` labels.** From 2026-09-30 to 2026-12-17 the nightly labeller lost the candle opening at the start of an OKX page, and `-v2` refused those rows, so part of OKX's holdout carried no `-v2` label. `AOE-OKX-LABEL-REPAIR-W1` (cqsm `29918298`, live 2026-12-17T18:40:53Z) fixed the pager and filled the missing `-v2` rows, insert-only; the fill converged on 2026-12-18. The labeller wrote them by the rule it applies to every row, and every check of the fill above the horizon was a count. The read imputes no label (§3); it takes OKX's `-v2` rows as they stand at the read, under §3's two denominators, and reads no `-v1` column. Figures: vault `audits/AOE-OKX-LABEL-REPAIR-W1-evidence.md`.
+
+**Approval.** Mr.1, 2026-12-19.
