@@ -4013,12 +4013,16 @@
       "criticality": "load-bearing",
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
-      "install_state": "pending",
+      "install_state": "installed",
       "pending_since": "2026-12-19",
       "sha256": "7b36dbe05e29eb96c65ce1087509426815fcbb342d6976f082c0832ae51bef5e",
       "alert_ids": [],
       "owner_wave": "GROWTH-METER-PRINCIPAL-W1",
-      "notes": "The 14-day read after CH3 made METER_PRINCIPAL=platform the default (ARC-CHATGPT-ALLOWANCE T3). ONE registry row, meter-principal-14d; the bar lives HERE (14 whole UTC days from anchors.since, refusals under 3 % of ChatGPT calls, at least one new ChatGPT principal, 50 calls) and the read refuses a row that retunes it, a since that is not 00:00Z or precedes its floor, and a window still open. It imports stepup-readout.py from beside itself and takes the FREE predicate, the step-up mode and N from that file's own probe of the deployed app, plus the resolved METER_PRINCIPAL mode; then one REPEATABLE READ READ ONLY bundle as aoe_readonly over request_log and funnel_events. Counts only, never a hash. FAIL -> OWED_READ_FAIL pages once with the refusals split by principal kind. INDETERMINATE (retried hourly) when step-up or the platform default was not live throughout the window, or under 50 calls. Self-test floor 64, run in CI by tests/unit/meter-principal.test.ts. Stdlib only."
+      "notes": "The 14-day read after CH3 made METER_PRINCIPAL=platform the default (ARC-CHATGPT-ALLOWANCE T3). ONE registry row, meter-principal-14d; the bar lives HERE (14 whole UTC days from anchors.since, refusals under 3 % of ChatGPT calls, at least one new ChatGPT principal, 50 calls) and the read refuses a row that retunes it, a since that is not 00:00Z or precedes its floor, and a window still open. It imports stepup-readout.py from beside itself and takes the FREE predicate, the step-up mode and N from that file's own probe of the deployed app, plus the resolved METER_PRINCIPAL mode; then one REPEATABLE READ READ ONLY bundle as aoe_readonly over request_log and funnel_events. Counts only, never a hash. FAIL -> OWED_READ_FAIL pages once with the refusals split by principal kind. INDETERMINATE (retried hourly) when step-up or the platform default was not live throughout the window, or under 50 calls. Self-test floor 64, run in CI by tests/unit/meter-principal.test.ts. Stdlib only.",
+      "first_install": {
+        "at": "20261219T124817Z",
+        "by": "ops/scripts/install-monitoring-artifact.sh"
+      }
     }
   ],
   "_host_label_semantics": "`host` and `installed_at[].host` are OPAQUE STABLE LABELS (`signal-1`, `aoe-1`), never addresses. Label → address resolution happens in ~/.ssh/config or the host's own MONITORING_* env, NEVER from this committed JSON — this repo is PUBLIC. Rows predating OPS-AOE-MONITORING-PARITY-W1 still carry a literal address in `host`; they are NOT retro-scrubbed, because deleting a string from a tracked file does not un-publish it (it persists in git history and in every published image layer). Each reconciler instance declares the labels it owns via MONITORING_HOST_LABELS and evaluates only those rows.",
