@@ -147,16 +147,38 @@ The page fires on the SNAPSHOT_SUSTAIN_RUNS-th (2nd) consecutive FAIL, through a
 its body names the refresh. Token `CHATGPT_SNAPSHOT_VERDICT=PASS|FAIL|INDETERMINATE` every run (the
 measurement, not the page). It pages in every STEPUP_MODE: it judges the meter's input, not the step-up.
 
+THE CLIENT PAGE (GROWTH-METER-CLIENT-ALERT-W1) — `CHATGPT_PLATFORM_CLIENT_UNEXPECTED`, registry style like
+the snapshot page (the wrapper's CRITICAL_PERSISTENT cooldown, announce_resolution false). Under
+METER_PRINCIPAL=platform a keyless ChatGPT caller earns a per-user allowance on its own `openai/subject`.
+OpenAI's egress also carries custom-GPT Actions, whose builder writes the request, so a caller there could
+present a subject of its own choosing. ChatGPT's connector and Codex send a client string starting
+`openai-mcp/` (77 of 77 platform rows from 2026-12-11 to 2026-12-19). Record field `platform_client`, over
+EVERY request_log row of the judged day [d0, d1) with principal_kind = 'platform' (any tool, any tier):
+`platform_rows`, `platform_unexpected` (those whose stored user_agent does not start with `openai-mcp/` —
+exactly, case-sensitive, on the raw value; no stored client string is unexpected), and up to 3 unexpected
+client strings, each cut to 40 characters and reduced to [A-Za-z0-9 ./()_-]. ONE predicate,
+expected_client(), decides; psql hands over calls per client string (hex-encoded, so no byte a caller wrote
+can break the row format) and their total in one read-only snapshot, and a total the groups do not add up to
+is an instrument defect. Never a subject, session, address or hash. platform_unexpected >= 1 pages: one call
+is the signal, no sustain (Mr.1 P6 A). The page passes through a DETECTOR_ENVELOPE (evidence = counts only,
+so no caller-written string can refuse it); its body adds the client strings and the lever: METER_PRINCIPAL=
+observe in the deploy dir's .env, `docker compose up -d mcp-server`, then read back `[meter-principal] mode=`.
+A day with no platform row is PASS with its zero recorded. A day the read could not count is INDETERMINATE —
+its own token `CHATGPT_PLATFORM_CLIENT_VERDICT=PASS|FAIL|INDETERMINATE`, printed once on every run — and no
+page. A measured PASS clears the alert (silently). It pages in every STEPUP_MODE.
+
 Verdict token: exactly one terminal `STEPUP_READOUT_VERDICT=PASS|FAIL|INDETERMINATE`.
   PASS          record written, every family evaluated, nothing paged (in off/shadow a breach is
                 REPORTED in the record and the log, never paged)                    → exit 0
   FAIL          a page was handed to the wrapper: an activation breach in `live`,
-                or the snapshot page                                                → exit 0
+                the snapshot page, or the client page                               → exit 0
                 (a paging canary must not also mail cron; the TOKEN carries the verdict)
   INDETERMINATE the probe or the query could not be evaluated, or (live) the guard
                 cannot decide, or the snapshot judgment itself failed (its record
                 unavailable, an instrument defect, its streak state unreadable or
-                unwritten, its envelope refused) — and nothing was paged           → exit 3
+                unwritten, its envelope refused), or the client judgment did (its
+                read unreadable, its counts inconsistent, its envelope refused) —
+                and nothing was paged                                               → exit 3
 A routine snapshot INDETERMINATE (`empty_population`, `below_floor`) never lifts the run.
 A failed record append never changes the verdict; it prints `CANARY_RESULT_LOG_FAILED=` instead of
 `CANARY_RESULT_LOG=`, so a run that wrote nothing never looks like one that did.
@@ -206,7 +228,7 @@ OAUTH_SIGNIN_RATE_NOTE = "approximation: identities authorized / challenged sess
 # canary_result_log refuses a record line over 8192 B (MAX_LINE_BYTES). The `oauth` field is the OPTIONAL
 # part of the daily record, so it yields: past this budget its breakdown maps are dropped, never the
 # mandatory sections. 7700 leaves the record envelope (~130 B) and `envelopes` (~110 B) their room.
-RECORD_BUDGET_BYTES = 7700
+RECORD_BUDGET_BYTES = 7700  # threshold-exempt: a bound derived from canary_result_log's 8192 B line cap less the record envelope, not a calibration
 OAUTH_BREAKDOWN_KEYS = ("challenges_by_reason_family", "challenges_by_pool", "oauth_authorized_by_via_outcome_host")
 
 WEEK_DAYS = 7                   # the weekly leg is due once a whole post-flip week exists
@@ -251,6 +273,22 @@ SNAPSHOT_STATE_PATH = os.environ.get("STEPUP_SNAPSHOT_STATE_PATH",
 _SNAPSHOT_STATE_PATH_AT_IMPORT = SNAPSHOT_STATE_PATH
 # request_log.principal_kind's values (CH1); NULL is recorded as `none`, anything else as `other`.
 PRINCIPAL_KINDS = ("key", "oauth", "platform", "ip", "none")
+
+# GROWTH-METER-CLIENT-ALERT-W1 — a per-user (platform) allowance going to a client other than ChatGPT's or
+# Codex's own app.
+CLIENT_ALERT_ID = "CHATGPT_PLATFORM_CLIENT_UNEXPECTED"
+CLIENT_DETECTOR = "chatgpt-platform-client"
+# What ChatGPT's connector and Codex send: `openai-mcp/1.0.0` and `openai-mcp/1.0.0 (Codex)` were the only client
+# strings on the 77 platform rows from 2026-12-11 to 2026-12-19 (vault audits/GROWTH-METER-PRINCIPAL-W1-review-7.md).
+EXPECTED_CLIENT_PREFIX = "openai-mcp/"
+CLIENT_PAGE_AT = 1  # threshold-exempt: spec-ruled (Mr.1 P6 A, GROWTH-METER-CLIENT-ALERT-W1 R2): one call is the signal, no sustain
+CLIENT_BODY_MAX = 3  # threshold-exempt: spec-ruled body bound (GROWTH-METER-CLIENT-ALERT-W1 R2), at most 3 client strings
+CLIENT_LABEL_CHARS = 40  # threshold-exempt: spec-ruled body bound (GROWTH-METER-CLIENT-ALERT-W1 R2), each string cut to 40 characters
+# psql groups on this many leading characters: wider than the prefix test (11) and the label (40), so neither
+# can tell two grouped strings apart; it bounds the bytes a caller-written string puts through psql.
+CLIENT_GROUP_CHARS = 64  # threshold-exempt: a width bound wider than both readers of the string, not a calibration
+_CLIENT_LABEL_DROP = re.compile(r"[^A-Za-z0-9 ./()_-]")
+_CLIENT_HEX = re.compile(r"(?:[0-9a-f]{2})*")
 
 DAY = timedelta(days=1)
 LAST_FIRE: dict = {}
@@ -889,6 +927,44 @@ def fit_oauth(metrics: dict) -> bool:
     return bool(done)
 
 
+def _drop_units(metrics: dict) -> None:
+    """`units` is constant prose; this file's docstring carries it."""
+    metrics.pop("units", None)
+
+
+def _drop_client_strings(metrics: dict) -> None:
+    """The page body and the PLATFORM_CLIENT log line carry the client strings."""
+    (metrics.get("platform_client") or {}).pop("clients", None)
+
+
+def _drop_client_detail(metrics: dict) -> None:
+    """The PLATFORM_CLIENT log line carries the detail whole."""
+    (metrics.get("platform_client") or {}).pop("detail", None)
+
+
+# GROWTH-METER-CLIENT-ALERT-W1 — after the `oauth` ladder, the rest of the record's OPTIONAL text yields the
+# same way, constant prose before measured text. `platform_client`'s verdict, reason, platform_rows and
+# platform_unexpected always stay. Measured in the self-test: with `platform_client` in the record, the
+# oauth ladder alone no longer keeps a fully saturated record under the line cap.
+RECORD_YIELD = (("units dropped", _drop_units),
+                ("client strings dropped", _drop_client_strings),
+                ("client detail dropped", _drop_client_detail))
+
+
+def fit_record(metrics: dict) -> list:
+    """Run AFTER fit_oauth: while the record is still over RECORD_BUDGET_BYTES, apply the next RECORD_YIELD
+    step and name it in `platform_client.trimmed`. Returns the labels applied ([] when the record fit)."""
+    done = []
+    for label, step in RECORD_YIELD:
+        if len(json.dumps(metrics, separators=(",", ":")).encode("utf-8")) <= RECORD_BUDGET_BYTES:
+            break
+        step(metrics)
+        done.append(label)
+    if done and isinstance(metrics.get("platform_client"), dict):
+        metrics["platform_client"]["trimmed"] = ", ".join(done)
+    return done
+
+
 def build_oauth(wall_at, bounds, parsed: dict, queried: bool) -> dict:
     """The `oauth` record field. `wall_at` None → not_due (nothing was queried). `queried` is whether
     OAuth statements were sent at all: if so, the sentinel must have printed, else `unavailable`."""
@@ -902,7 +978,8 @@ def build_oauth(wall_at, bounds, parsed: dict, queried: bool) -> dict:
 
 
 def build_metrics(probe: dict, rows: dict, weekly_rows: list, volume=None, envelope=None, envelope_reason=None,
-                  weekly_leg=None, early_leg=None, guard_reason=None, oauth=None, principal=None, snapshot=None) -> dict:
+                  weekly_leg=None, early_leg=None, guard_reason=None, oauth=None, principal=None, snapshot=None,
+                  client=None) -> dict:
     """The record body. Compact on purpose: canary_result_log refuses a line over 8 KiB."""
     by_pool: dict = {}
     for r in rows["calls_1d"]:
@@ -947,6 +1024,7 @@ def build_metrics(probe: dict, rows: dict, weekly_rows: list, volume=None, envel
         "oauth": oauth if oauth is not None else {"state": "not_due"},
         "principal": principal if principal is not None else {"state": "unavailable", "reason": "not measured"},
         "snapshot_stale": snapshot if snapshot is not None else {"verdict": "INDETERMINATE", "reason": "not judged"},
+        "platform_client": client if client is not None else client_not_judged("not judged"),
     }
 
 
@@ -1299,6 +1377,176 @@ def judge_snapshot(probe: dict, miss, run_id: str, started_at: str) -> dict:
     return out
 
 
+# ── GROWTH-METER-CLIENT-ALERT-W1 — the platform client page ──────────────────────────────────────────
+
+
+def expected_client(client) -> bool:
+    """THE ONE predicate. A platform call is expected iff its stored client string starts with
+    EXPECTED_CLIENT_PREFIX — exactly, case-sensitive, on the raw value. No stored string is unexpected."""
+    return isinstance(client, str) and client.startswith(EXPECTED_CLIENT_PREFIX)
+
+
+def client_label(client) -> str:
+    """A client string as a page or a record may show it: cut to CLIENT_LABEL_CHARS characters, then
+    reduced to [A-Za-z0-9 ./()_-]. Our own words when nothing is left to show."""
+    if client is None:
+        return "(no client string)"
+    shown = _CLIENT_LABEL_DROP.sub("", client[:CLIENT_LABEL_CHARS]).strip()
+    return shown or "(unprintable)"
+
+
+def client_not_judged(reason: str) -> dict:
+    """The record of a run that counted nothing: null counts, never zeros."""
+    return {"verdict": "INDETERMINATE", "reason": reason, "platform_rows": None, "platform_unexpected": None}
+
+
+def client_sql(window: str) -> str:
+    """R1 — ONE read-only snapshot of the judged day's platform rows: calls per client string (its first
+    CLIENT_GROUP_CHARS characters, hex-encoded so no byte a caller wrote can break psql's `|` rows; `null`
+    for no stored string), then their total as the closing row. Only client strings and counts leave
+    psql — never a subject, session, address or hash."""
+    rows = "FROM request_log WHERE principal_kind = 'platform' AND %s" % window
+    return "\n".join([
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+        "SELECT 'pcli', coalesce(encode(convert_to(left(user_agent, %d), 'UTF8'), 'hex'), 'null'), count(*), '', '' "
+        "%s GROUP BY 2;" % (CLIENT_GROUP_CHARS, rows),
+        "SELECT 'pctot', count(*), '', '', '' %s;" % rows,
+        "COMMIT;",
+    ])
+
+
+def parse_client_rows(text: str):
+    """([(client string or None, calls), …], total). Raises ValueError when the closing total never
+    printed or printed twice, a row comes after it, a row is not the 5 fields it was selected as, a
+    client is neither hex nor `null`, or a count is not a non-negative integer — a read that cannot be
+    parsed is never read as zero. Other lines are ignored."""
+    groups: list = []
+    total = None
+    for line in (text or "").splitlines():
+        parts = line.split("|")
+        if parts[0] not in ("pcli", "pctot"):
+            continue
+        if len(parts) != 5:
+            raise ValueError("a %s row is %d fields, not 5" % (parts[0], len(parts)))
+        if total is not None:
+            raise ValueError("a %s row after the closing total" % parts[0])
+        if parts[0] == "pctot":
+            if not re.fullmatch(r"\d+", parts[1]):
+                raise ValueError("the total is not a count")
+            total = int(parts[1])
+            continue
+        if not re.fullmatch(r"\d+", parts[2]):
+            raise ValueError("a client row's count is not a count")
+        if parts[1] == "null":
+            client = None
+        elif _CLIENT_HEX.fullmatch(parts[1]):
+            client = bytes.fromhex(parts[1]).decode("utf-8", "replace")
+        else:
+            raise ValueError("a client row's string is neither hex nor null")
+        groups.append((client, int(parts[2])))
+    if total is None:
+        raise ValueError("no closing total (pctot) — the read did not complete")
+    return groups, total
+
+
+def tally_clients(groups) -> dict:
+    """PURE. Every platform call counted once; the unexpected ones by expected_client(); their labels
+    summed, and the top CLIENT_BODY_MAX by calls (ties by label) kept — what a page and a record carry."""
+    rows = unexpected = 0
+    by_label: dict = {}
+    for client, calls in groups:
+        rows += calls
+        if expected_client(client):
+            continue
+        unexpected += calls
+        label = client_label(client)
+        by_label[label] = by_label.get(label, 0) + calls
+    top = sorted(by_label.items(), key=lambda kv: (-kv[1], kv[0]))[:CLIENT_BODY_MAX]
+    return {"platform_rows": rows, "platform_unexpected": unexpected, "unexpected_clients": len(by_label),
+            "clients": dict(top)}
+
+
+def client_envelope(probe: dict, tally: dict, run_id: str, started_at: str, produced_at: str,
+                    schema_version: int) -> dict:
+    """The page's DETECTOR_ENVELOPE: the judged day, counts only. No client string rides in the evidence,
+    so nothing a caller wrote can make the contract refuse the page. No change point: the verdict is a
+    count at or above CLIENT_PAGE_AT, not a contrast across a change."""
+    return {
+        "schema_version": schema_version, "detector": CLIENT_DETECTOR, "verdict": "FAIL", "run_id": run_id,
+        "run_started_at": started_at, "run_outcome": "complete", "produced_at": produced_at,
+        "observation_window": {"from": iso(parse_ts(probe["d0"])), "to": iso(parse_ts(probe["d1"]))},
+        "evidence": {
+            "platform_rows": tally["platform_rows"], "platform_unexpected": tally["platform_unexpected"],
+            "unexpected_clients": tally["unexpected_clients"], "expected_prefix": EXPECTED_CLIENT_PREFIX,
+            "page_at": CLIENT_PAGE_AT,
+        },
+    }
+
+
+def build_client_body(env: dict, render, tally: dict) -> str:
+    """`render_body(envelope)` — the measured counts — then the client strings, the denominator, the
+    lever and the action. The client strings are labels already cut and reduced by client_label()."""
+    lines = ["\U0001F6D1 %s" % CLIENT_ALERT_ID, "", render(env), "",
+             "Unexpected clients, the top %d by calls (each cut to %d characters, reduced to [A-Za-z0-9 ./()_-]):"
+             % (CLIENT_BODY_MAX, CLIENT_LABEL_CHARS)]
+    lines += ["  client=%s calls=%d" % (label, calls) for label, calls in tally["clients"].items()]
+    lines += [
+        "",
+        "Denominator: every request_log row the meter recorded with principal_kind = platform over the one UTC day "
+        "above, any tool and any tier. ChatGPT's and Codex's own app send a client string starting %s. One "
+        "platform call from any other client pages, with no sustain: under METER_PRINCIPAL=platform its "
+        "per-user allowance is keyed on the openai/subject that client sent." % EXPECTED_CLIENT_PREFIX,
+        "Rollback lever: set METER_PRINCIPAL=observe in /opt/crypto-quant-signal-mcp/.env, then run "
+        "docker compose up -d mcp-server in /opt/crypto-quant-signal-mcp (never restart, which keeps the old "
+        "env), then read back [meter-principal] mode=observe in docker logs %s." % APP_CONTAINER,
+        "Under observe the rows are still recorded, so this page can return after its 24 h cooldown until "
+        "platform is narrowed to %s clients." % EXPECTED_CLIENT_PREFIX,
+        "Audit shape: audits/GROWTH-METER-CLIENT-ALERT-W1-evidence.md (vault). Log: %s" % LOG,
+        "Action: dispatch OPS-CHATGPT-PLATFORM-NARROW-W{NEXT}",
+    ]
+    return "\n".join(lines)
+
+
+def client_leg(probe: dict, run_id: str, started_at: str) -> dict:
+    """R1–R3 — {token, lifts, record, body, clear}, the shape judge_snapshot returns. `token` is the
+    CHATGPT_PLATFORM_CLIENT_VERDICT. `body` is set iff this run pages: platform_unexpected >=
+    CLIENT_PAGE_AT, its envelope FORWARDed by the contract. `clear` is set iff the day was counted and
+    nothing was unexpected (no platform row at all included). `lifts` is set iff the judgment could not be
+    made — a read that failed or did not parse, counts that do not add up, a refused envelope — and the
+    run is then INDETERMINATE unless something paged. Never raises."""
+    rec = client_not_judged("unreadable")
+    out = {"token": "INDETERMINATE", "lifts": True, "record": rec, "body": None, "clear": None}
+    try:
+        groups, total = parse_client_rows(run_sql(client_sql(day_window_sql(probe))))
+    except Exception as e:  # noqa: BLE001 — a day the read could not count is INDETERMINATE, never zeros
+        rec["detail"] = str(e)[:100]
+        log("PLATFORM_CLIENT unreadable: %s" % str(e)[:240])
+        return out
+    tally = tally_clients(groups)
+    if tally["platform_rows"] != total:
+        rec.update({"reason": "instrument_defect",
+                    "detail": "the client rows add up to %d calls, the total is %d" % (tally["platform_rows"], total)})
+        log("PLATFORM_CLIENT %s" % rec["detail"])
+        return out
+    rec.update(tally)
+    if tally["platform_unexpected"] >= CLIENT_PAGE_AT:
+        rec.update({"verdict": "FAIL", "reason": "unexpected_client"})
+        produced_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        env = client_envelope(probe, tally, run_id, started_at, produced_at, SCHEMA_VERSION)
+        gated, refusal = gate_findings([env], run_id)
+        if refusal is not None:
+            rec.update({"verdict": "INDETERMINATE", "reason": "envelope_refused", "detail": refusal[:100]})
+            log("PLATFORM_CLIENT %s" % refusal)
+            return out
+        out.update({"token": "FAIL", "lifts": False, "body": build_client_body(gated[0][0], gated[1], tally)})
+        rec["paged"] = True
+        return out
+    rec.update({"verdict": "PASS", "reason": "none_unexpected" if tally["platform_rows"] else "no_platform_rows"})
+    out.update({"token": "PASS", "lifts": False,
+                "clear": "every platform call of the judged day came from an %s client" % EXPECTED_CLIENT_PREFIX})
+    return out
+
+
 # ── effects ───────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -1351,6 +1599,33 @@ def clear_snapshot(reason: str) -> None:
         return
     with open(os.devnull, "rb") as devnull:
         proc = subprocess.run(snapshot_argv(reason), stdin=devnull, capture_output=True, text=True, timeout=30)
+    log("wrapper --clear exit=%d out=%s" % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
+
+
+def client_argv(clear_reason=None) -> list:
+    """The wrapper argv for CLIENT_ALERT_ID, the id written out literally where the alert registry's
+    extractor reads it (`[TG, "<ID>", "CRITICAL_PERSISTENT"`); the self-test pins it to the constant."""
+    if clear_reason is not None:
+        return [TG, "--clear", "CHATGPT_PLATFORM_CLIENT_UNEXPECTED", clear_reason]
+    return [TG, "CHATGPT_PLATFORM_CLIENT_UNEXPECTED", "CRITICAL_PERSISTENT", "-"]
+
+
+def fire_client(body: str) -> None:
+    LAST_FIRE[CLIENT_ALERT_ID] = body
+    if _selftest_mode():
+        log("WOULD_FIRE: %s (self-test — wrapper skipped)" % CLIENT_ALERT_ID)
+        return
+    proc = subprocess.run(client_argv(), input=body, capture_output=True, text=True, timeout=30)
+    log("wrapper exit=%d out=%s" % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
+
+
+def clear_client(reason: str) -> None:
+    LAST_CLEAR[CLIENT_ALERT_ID] = reason
+    if _selftest_mode():
+        log("WOULD_CLEAR: %s (self-test — wrapper skipped)" % CLIENT_ALERT_ID)
+        return
+    with open(os.devnull, "rb") as devnull:
+        proc = subprocess.run(client_argv(reason), stdin=devnull, capture_output=True, text=True, timeout=30)
     log("wrapper --clear exit=%d out=%s" % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
 
 
@@ -1434,7 +1709,8 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 — could not evaluate: INDETERMINATE, never a default
         log("INDETERMINATE: %s" % str(e)[:240])
         print("CHATGPT_SNAPSHOT_VERDICT=INDETERMINATE", flush=True)
-        record("INDETERMINATE", 3, {"reason": str(e)[:200]})
+        print("CHATGPT_PLATFORM_CLIENT_VERDICT=INDETERMINATE", flush=True)
+        record("INDETERMINATE", 3, {"reason": str(e)[:200], "platform_client": client_not_judged("probe_unavailable")})
         return finish("INDETERMINATE", 3)
     volume = evaluate_volume(rows["act"])
     daily = daily_by_family(rows["actd"])
@@ -1482,12 +1758,18 @@ def main() -> int:
     # reached the database. Neither reads the activation guard, and the guard never reads them.
     principal, miss = principal_leg(probe)
     snap = judge_snapshot(probe, miss, run_id, started_at)
-    # The record gets its own copy of `oauth`: fit_oauth may trim it, and the log lines below read it whole.
+    # GROWTH-METER-CLIENT-ALERT-W1 — its own read; it reads nothing the other legs judge, and they never read it.
+    client = client_leg(probe, run_id, started_at)
+    # The record gets its own copies of `oauth` and `platform_client`: fit_oauth / fit_record may trim them, and
+    # the log lines below read them whole.
     metrics = build_metrics(probe, rows, weekly_rows, volume, env_doc, env_reason, weekly_leg, early_leg, guard_reason,
-                            json.loads(json.dumps(oauth)), principal, snap["record"])
+                            json.loads(json.dumps(oauth)), principal, snap["record"], json.loads(json.dumps(client["record"])))
     metrics["config"] = config
     if fit_oauth(metrics):
         log("OAUTH %s (the record was over %d B)" % (metrics["oauth"]["trimmed"], RECORD_BUDGET_BYTES))
+    record_trimmed = fit_record(metrics)
+    if record_trimmed:
+        log("RECORD %s (the record was still over %d B)" % (", ".join(record_trimmed), RECORD_BUDGET_BYTES))
     if weekly_leg is not None:
         log("ACTIVATION_LEG leg=weekly state=%s window=%s phase=%s post_days=%d horizon=%d prior=%s%s(%s)%s"
             % (weekly_leg["state"], _day_span(weekly_leg["window_from"], weekly_leg["window_to"]), weekly_leg["phase"],
@@ -1540,16 +1822,29 @@ def main() -> int:
         fire_snapshot(snap["body"])
     elif snap["clear"] is not None:
         clear_snapshot(snap["clear"])
+    crec = client["record"]
+    log("PLATFORM_CLIENT verdict=%s reason=%s platform_rows=%s platform_unexpected=%s clients=%s%s"
+        % (crec["verdict"], crec.get("reason"), crec.get("platform_rows"), crec.get("platform_unexpected"),
+           json.dumps(crec.get("clients", {}), separators=(",", ":")), (" detail=%s" % crec["detail"]) if "detail" in crec else ""))
+    print("CHATGPT_PLATFORM_CLIENT_VERDICT=%s" % client["token"], flush=True)
+    if client["body"] is not None:
+        fire_client(client["body"])
+    elif client["clear"] is not None:
+        clear_client(client["clear"])
 
     def end(verdict: str, code: int) -> int:
-        """The run's ONE verdict. A page handed to the wrapper (the activation's or the snapshot's) is
-        FAIL; else a judgment that could not be made (the activation guard's or the snapshot's own) is
-        INDETERMINATE; else PASS."""
-        if snap["body"] is not None and verdict != "FAIL":
+        """The run's ONE verdict. A page handed to the wrapper (the activation's, the snapshot's or the
+        client's) is FAIL; else a judgment that could not be made (the activation guard's, the snapshot's
+        or the client's own) is INDETERMINATE; else PASS."""
+        if (snap["body"] is not None or client["body"] is not None) and verdict != "FAIL":
             verdict, code = "FAIL", 0
         elif snap["lifts"] and verdict == "PASS":
             log("INDETERMINATE: the snapshot judgment could not be made — %s%s"
                 % (srec.get("reason"), (" (%s)" % srec["detail"]) if "detail" in srec else ""))
+            verdict, code = "INDETERMINATE", 3
+        elif client["lifts"] and verdict == "PASS":
+            log("INDETERMINATE: the client judgment could not be made — %s%s"
+                % (crec.get("reason"), (" (%s)" % crec["detail"]) if "detail" in crec else ""))
             verdict, code = "INDETERMINATE", 3
         record(verdict, code, metrics)
         return finish(verdict, code)
@@ -1770,13 +2065,29 @@ def _probe(mode: str, ref: str, version: str = "v2") -> dict:
 
 
 _PRINCIPAL_QUIET = "psubj|0|0||\npend|1|||"    # a day with no recorded principal: nothing to judge, nothing lifted
+_CLIENT_QUIET = "pctot|0|||"                     # a day with no platform row: PASS, its zero recorded
 
 
-def _principal_fake(main_fn, principal=_PRINCIPAL_QUIET, miss="0|0", subj="0|0", sent=None):
-    """A psql seam that answers the principal leg's three statements and hands every other statement
-    to `main_fn` (the activation batch). An Exception given as an answer is RAISED. `sent`, when given,
-    collects the principal-leg statements (never the activation batch)."""
+def _client_rows(pairs, total=None) -> str:
+    """[(client string or None, calls), …] → the psql rows client_sql() selects: each string's first
+    CLIENT_GROUP_CHARS characters hex-encoded (`null` for None), grouped as psql groups them, then the total."""
+    grouped: dict = {}
+    for client, calls in pairs:
+        key = "null" if client is None else client[:CLIENT_GROUP_CHARS].encode("utf-8").hex()
+        grouped[key] = grouped.get(key, 0) + calls
+    rows = ["pcli|%s|%d||" % (k, n) for k, n in grouped.items()]
+    return "\n".join(rows + ["pctot|%d|||" % (sum(grouped.values()) if total is None else total)])
+
+
+def _principal_fake(main_fn, principal=_PRINCIPAL_QUIET, miss="0|0", subj="0|0", sent=None, client=_CLIENT_QUIET):
+    """A psql seam that answers the principal leg's three statements and the client leg's one, and hands
+    every other statement to `main_fn` (the activation batch). An Exception given as an answer is RAISED.
+    `sent`, when given, collects the principal-leg statements (never the activation batch or the client's)."""
     def fn(sql):
+        if "'pcli'" in sql:
+            if isinstance(client, Exception):
+                raise client
+            return client
         if "'pmix'" in sql:
             out = principal
         elif "FILTER (WHERE egress_match = 'none')" in sql:
@@ -2043,19 +2354,49 @@ def _selftest_oauth(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> N
     sat_config = {"action": "rearm_failed", "change": {"from": {"mode": "shadow", "n": 99999}, "to": {"mode": "live", "n": 99999},
                                                       "earliest": "2026-10-12T11:24:01Z", "latest": "2026-10-12T11:24:01Z"},
                   "state_write": "w" * 140}
+    # GROWTH-METER-CLIENT-ALERT-W1 — `platform_client` is mandatory too: every count at 8 digits, three labels at
+    # their 40-character cap (client_label's alphabet needs no JSON escaping), the detail at its cap.
+    sat_client = {"verdict": "INDETERMINATE", "reason": "envelope_refused", "platform_rows": 99999999,
+                  "platform_unexpected": 99999999, "unexpected_clients": 99999999,
+                  "clients": {("%d" % i) * CLIENT_LABEL_CHARS: 99999999 for i in range(CLIENT_BODY_MAX)},
+                  "detail": "d" * 100, "paged": True}
     full = build_metrics(_probe("live", _OAUTH_T0), sat_rows, sat_weekly, sat_vol, env_doc, None, None, None, "x" * 200,
-                         json.loads(json.dumps(worst)), sat_principal, sat_snapshot)
+                         json.loads(json.dumps(worst)), sat_principal, sat_snapshot, json.loads(json.dumps(sat_client)))
     full["config"] = sat_config
     full_before = json.loads(json.dumps(full))
     full_trimmed = fit_oauth(full)
+    full_oauth_line = len(canary_result_log.build_record(CANARY, "PASS", 0, full).encode("utf-8"))
+    full_record_steps = fit_record(full)
     full_line = canary_result_log.build_record(CANARY, "PASS", 0, full).encode("utf-8")
-    check("oauth fit (CH2): with principal, snapshot_stale and config at their worst too, the whole ladder runs, the record "
-          "fits (%d B <= %d B), state and oauth_wall_at stay, and nothing outside `oauth` is touched"
-          % (len(full_line), canary_result_log.MAX_LINE_BYTES),
+    kept = ("verdict", "reason", "platform_rows", "platform_unexpected", "unexpected_clients", "paged")
+    check("record fit (CH2 + client alert): with principal, snapshot_stale, platform_client and config at their worst "
+          "too, the oauth ladder alone leaves the line over the cap (%d B > %d B)" % (full_oauth_line, canary_result_log.MAX_LINE_BYTES),
+          full_oauth_line > canary_result_log.MAX_LINE_BYTES)
+    check("record fit (CH2 + client alert): …so both ladders run whole and the record fits (%d B <= %d B): oauth keeps "
+          "state and oauth_wall_at; units, the client strings and the client detail yield, named in order; the client "
+          "verdict, reason and counts stay; nothing else is touched" % (len(full_line), canary_result_log.MAX_LINE_BYTES),
           lambda: full_trimmed and len(full_line) <= canary_result_log.MAX_LINE_BYTES
           and full["oauth"].get("state") == "recorded" and full["oauth"].get("oauth_wall_at") == _OAUTH_WALL
           and "windows" not in full["oauth"] and full["oauth"]["trimmed"].startswith("breakdowns dropped, window bounds dropped, windows dropped")
-          and {k: v for k, v in full.items() if k != "oauth"} == {k: v for k, v in full_before.items() if k != "oauth"})
+          and full_record_steps == [lab for lab, _s in RECORD_YIELD] and "units" not in full
+          and full["platform_client"].get("trimmed") == ", ".join(lab for lab, _s in RECORD_YIELD)
+          and {k: full["platform_client"].get(k) for k in kept} == {k: sat_client[k] for k in kept}
+          and "clients" not in full["platform_client"] and "detail" not in full["platform_client"]
+          and {k: v for k, v in full.items() if k not in ("oauth", "units", "platform_client")}
+          == {k: v for k, v in full_before.items() if k not in ("oauth", "units", "platform_client")})
+    # The record ladder's minimality: a record over budget by less than the constant prose loses that prose only.
+    over = {"units": "u" * 300, "platform_client": json.loads(json.dumps(sat_client))}
+    over["pad"] = "p" * (RECORD_BUDGET_BYTES + 100 - len(json.dumps(over, separators=(",", ":")).encode("utf-8")))
+    check("record fit: the record ladder stops at the FIRST step that fits — over by 100 B, only units yields; the "
+          "client strings and detail stay",
+          lambda: fit_record(over) == ["units dropped"] and "clients" in over["platform_client"]
+          and "detail" in over["platform_client"] and over["platform_client"]["trimmed"] == "units dropped")
+    paged_client = {"verdict": "FAIL", "reason": "unexpected_client", "platform_rows": 6, "platform_unexpected": 1,
+                    "unexpected_clients": 1, "clients": {"ChatGPT-User/1.0": 1}, "paged": True}
+    fits = build_metrics(_probe("live", _OAUTH_T0), parse_rows(fixture), [], None, env_doc, None, None, None, "x",
+                         json.loads(json.dumps(worst)), None, None, json.loads(json.dumps(paged_client)))
+    check("record fit: a record that fits is left alone by the record ladder too — units and every client field kept",
+          lambda: fit_record(fits) == [] and "units" in fits and fits["platform_client"] == paged_client)
     modest = build_metrics(_probe("live", _OAUTH_T0), parse_rows(fixture), [], None, env_doc, None, None, None, "x", worst)
     check("oauth fit: a record that fits is left alone — no trim, every breakdown present",
           lambda: fit_oauth(modest) is False and "trimmed" not in modest["oauth"]
@@ -2411,6 +2752,206 @@ def _selftest_principal(check, g: dict, tmpd: str, env_doc: dict, fixture: str) 
           rcn == 3 and buf.getvalue().count("CHATGPT_SNAPSHOT_VERDICT=") == 1
           and "CHATGPT_SNAPSHOT_VERDICT=INDETERMINATE" in buf.getvalue())
     fresh()
+
+
+def _selftest_client(check, g: dict, tmpd: str, env_doc: dict, fixture: str) -> None:
+    """GROWTH-METER-CLIENT-ALERT-W1 — the platform client record (R1), page (R2), three states (R3), and
+    the record's byte budget (R4)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import canary_result_log
+    import contextlib
+    import io
+
+    # ── the ONE predicate: a raw, case-sensitive prefix test ──
+    check("predicate: openai-mcp/ is expected — ChatGPT's connector and Codex, as they send it",
+          expected_client("openai-mcp/1.0.0") and expected_client("openai-mcp/1.0.0 (Codex)"))
+    check("predicate: a client string that merely CONTAINS openai is not — openai-python, an openai-mcp lookalike "
+          "without its slash, a leading space, a different case",
+          not expected_client("openai-python/1.52.0") and not expected_client("my-openai-action/2.0")
+          and not expected_client("openai-mcp-proxy/1.0") and not expected_client("openai-mcp")
+          and not expected_client(" openai-mcp/1.0.0") and not expected_client("OpenAI-MCP/1.0.0"))
+    check("predicate: ChatGPT's own browsing agent, an empty string and NO stored string are not",
+          not expected_client("ChatGPT-User/1.0") and not expected_client("") and not expected_client(None))
+
+    # ── the label: cut to 40, then reduced to [A-Za-z0-9 ./()_-] ──
+    hostile = "Evil|Agent\n<x>;oai-subject-v1:0123456789abcdef'\"%" + "z" * 30
+    lab = client_label(hostile)
+    check("label: cut to 40 characters first, then reduced — no |, newline, quote, angle bracket or colon survives",
+          lab == "EvilAgentxoai-subject-v10123456789" and len(lab) <= 40
+          and re.fullmatch(r"[A-Za-z0-9 ./()_-]+", lab) is not None)
+    check("label: our own words when nothing is left — no stored string, nothing printable",
+          client_label(None) == "(no client string)" and client_label("|||\n\t<>") == "(unprintable)"
+          and client_label("ChatGPT-User/1.0") == "ChatGPT-User/1.0")
+
+    # ── the read: one snapshot, platform rows of the judged day, client strings and counts only ──
+    probe = _probe("shadow", "2026-12-19T00:00:00.000Z")
+    window = day_window_sql(probe)
+    sql = client_sql(window)
+    lines = sql.splitlines()
+    check("client sql: ONE read-only snapshot over principal_kind = 'platform' and the judged day — calls per client "
+          "string (hex), then the total as the closing row",
+          lines[0] == "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" and lines[-1] == "COMMIT;"
+          and sql.index("'pcli'") < sql.index("'pctot'") and sql.count("principal_kind = 'platform' AND %s" % window) == 2
+          and "encode(convert_to(left(user_agent, %d), 'UTF8'), 'hex')" % CLIENT_GROUP_CHARS in sql
+          and window == "\"timestamp\" >= '2026-12-18T00:00:00Z' AND \"timestamp\" < '2026-12-19T00:00:00Z'")
+    check("client sql: never a subject, session, address or hash — and no tier or tool filter (every platform row)",
+          not any(c in sql for c in ("principal_hash", "platform_session_hash", "ip_hash", "client_country",
+                                     "session_id", "license_tier", "tool_name", "subject_present")))
+    pairs = [("openai-mcp/1.0.0", 12), (None, 2), ("ChatGPT-User/1.0", 1), ("", 1), ("é|x", 1)]
+    groups, total = parse_client_rows(_client_rows(pairs) + "\nBEGIN\nCOMMIT")
+    check("client rows: hex round-trips a caller's bytes (| and non-ASCII included), null is no string, other lines are "
+          "ignored, the total is read",
+          sorted(groups, key=lambda kv: str(kv[0])) == sorted(pairs, key=lambda kv: str(kv[0])) and total == 17)
+
+    def raises(text) -> bool:
+        try:
+            parse_client_rows(text)
+        except ValueError:
+            return True
+        return False
+    check("client rows: no closing total, two totals, a row after the total, a 4-field row, a non-hex string, a "
+          "non-count → refused (ValueError), never zeros",
+          raises("pcli|6f70|3||") and raises("pctot|1|||\npctot|1|||") and raises("pctot|1|||\npcli|6f70|1||")
+          and raises("pcli|6f70|3|\npctot|3|||") and raises("pcli|zz|3||\npctot|3|||")
+          and raises("pcli|6f7|3||\npctot|3|||") and raises("pcli|6f70|-3||\npctot|3|||") and raises("pctot|x|||")
+          and raises(""))
+    t = tally_clients([("openai-mcp/1.0.0", 30), ("a", 1), ("b", 4), ("c", 2), ("d", 2), ("e|", 1), (None, 3)])
+    check("tally: every call counted once, unexpected by the predicate, labels summed (e| is e), the top 3 by calls "
+          "(ties by label), the distinct count kept",
+          t == {"platform_rows": 43, "platform_unexpected": 13, "unexpected_clients": 6,
+                "clients": {"b": 4, "(no client string)": 3, "c": 2}})
+    check("registry: the page goes out as [TG, <id>, CRITICAL_PERSISTENT, -] with the id literal equal to CLIENT_ALERT_ID; "
+          "the clear as [TG, --clear, <id>, reason]",
+          client_argv() == [WRAPPER, CLIENT_ALERT_ID, "CRITICAL_PERSISTENT", "-"]
+          and client_argv("r") == [WRAPPER, "--clear", CLIENT_ALERT_ID, "r"])
+
+    # ── main(), end to end: shadow, the principal leg quiet, the client leg answered from `pairs` ──
+    def run_client(answer, mode="shadow", miss="0|40"):
+        LAST_FIRE.clear(); LAST_CLEAR.clear(); LAST_RECORD.clear()
+        for path in (g["CONFIG_STATE_PATH"], g["SNAPSHOT_STATE_PATH"]):
+            if os.path.exists(path):
+                os.remove(path)
+        Path(g["ENVELOPE_PATH"]).write_text(json.dumps(env_doc), encoding="utf-8")
+        p = _probe(mode, "2026-12-19T00:00:00.000Z")
+        g["run_probe"] = lambda **_: dict(p)
+        g["run_sql"] = _principal_fake(lambda _s: fixture, principal="psubj|0|0||\npend|1|||", miss=miss, subj="0|40",
+                                       client=answer if isinstance(answer, (str, Exception)) else _client_rows(answer))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                rc_ = main()
+            except Exception as e:  # noqa: BLE001
+                rc_ = "raised: %s" % e
+        out_ = buf.getvalue()
+        return rc_, out_, (LAST_RECORD[2] if LAST_RECORD else {}).get("platform_client", {})
+
+    def token(out_, value) -> bool:
+        return out_.count("CHATGPT_PLATFORM_CLIENT_VERDICT=") == 1 and "CHATGPT_PLATFORM_CLIENT_VERDICT=%s\n" % value in out_
+
+    rc, out, rec = run_client([("openai-mcp/1.0.0", 12), ("openai-mcp/1.0.0 (Codex)", 2)])
+    check("R4 openai-mcp/ rows only: no page — PASS, the counts recorded (14, 0), the alert cleared, the run PASS exit 0",
+          rc == 0 and LAST_RECORD[:1] == ["PASS"] and token(out, "PASS") and CLIENT_ALERT_ID not in LAST_FIRE
+          and CLIENT_ALERT_ID in LAST_CLEAR and rec.get("platform_rows") == 14 and rec.get("platform_unexpected") == 0
+          and rec.get("verdict") == "PASS" and rec.get("clients") == {}
+          and "platform_rows=14 platform_unexpected=0" in out)
+    rc, out, rec = run_client([("openai-mcp/1.0.0", 5), ("ChatGPT-User/1.0", 1)])
+    body = LAST_FIRE.get(CLIENT_ALERT_ID, "")
+    check("R4 one ChatGPT-User/1.0 platform row: PAGE — token FAIL, the run FAIL exit 0, the record says paged (6, 1)",
+          rc == 0 and LAST_RECORD[:1] == ["FAIL"] and token(out, "FAIL") and bool(body) and CLIENT_ALERT_ID not in LAST_CLEAR
+          and rec.get("paged") is True and rec.get("platform_rows") == 6 and rec.get("platform_unexpected") == 1
+          and rec.get("clients") == {"ChatGPT-User/1.0": 1} and "STEPUP_READOUT_VERDICT=FAIL" in out)
+    check("page body: the rendered DETECTOR_ENVELOPE (detector, judged day, counts), then the client string, the denominator",
+          body.startswith("\U0001F6D1 %s\n" % CLIENT_ALERT_ID) and "\nFAIL %s\n" % CLIENT_DETECTOR in body
+          and "window=2026-12-18T00:00:00Z..2026-12-19T00:00:00Z" in body and "\nplatform_rows=6\n" in body
+          and "\nplatform_unexpected=1\n" in body and "\npage_at=1\n" in body and "\nexpected_prefix=openai-mcp/\n" in body
+          and "\n  client=ChatGPT-User/1.0 calls=1\n" in body and "Denominator: every request_log row" in body)
+    check("page body: the lever — METER_PRINCIPAL=observe in the deploy dir's .env, docker compose up -d mcp-server "
+          "(never restart), read back [meter-principal] mode= — and a templated action of its own",
+          "set METER_PRINCIPAL=observe in /opt/crypto-quant-signal-mcp/.env" in body
+          and "docker compose up -d mcp-server in /opt/crypto-quant-signal-mcp (never restart" in body
+          and "read back [meter-principal] mode=observe in docker logs %s" % APP_CONTAINER in body
+          and body.rstrip().endswith("\nAction: dispatch OPS-CHATGPT-PLATFORM-NARROW-W{NEXT}")
+          and "OPS-CHATGPT-SNAPSHOT-REFRESH" not in body and "OPS-STEPUP-ACTIVATION" not in body)
+    rc, out, rec = run_client([("openai-mcp/1.0.0 (Codex)", 3)])
+    check("R4 a Codex row: no page — PASS, cleared", rc == 0 and LAST_RECORD[:1] == ["PASS"] and token(out, "PASS")
+          and CLIENT_ALERT_ID not in LAST_FIRE and rec.get("platform_unexpected") == 0 and rec.get("platform_rows") == 3)
+    rc, out, rec = run_client([("openai-mcp/1.0.0", 9), ("openai-python/1.52.0", 2)])
+    check("a client string that merely CONTAINS openai pages — the prefix is the test, never a substring",
+          rc == 0 and LAST_RECORD[:1] == ["FAIL"] and CLIENT_ALERT_ID in LAST_FIRE
+          and rec.get("clients") == {"openai-python/1.52.0": 2})
+    rc, out, rec = run_client(_CLIENT_QUIET)
+    check("R3 a day with no platform row: PASS with its zero recorded (0, 0), cleared, no page",
+          rc == 0 and LAST_RECORD[:1] == ["PASS"] and token(out, "PASS") and CLIENT_ALERT_ID not in LAST_FIRE
+          and CLIENT_ALERT_ID in LAST_CLEAR and rec.get("platform_rows") == 0 and rec.get("platform_unexpected") == 0
+          and rec.get("reason") == "no_platform_rows")
+    rc, out, rec = run_client(RuntimeError("psql exit 2: connection lost"))
+    check("R4 the read fails: INDETERMINATE — its own token, the run exit 3, no page, no clear, null counts (never zeros)",
+          rc == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and token(out, "INDETERMINATE")
+          and CLIENT_ALERT_ID not in LAST_FIRE and CLIENT_ALERT_ID not in LAST_CLEAR
+          and rec.get("platform_rows") is None and rec.get("platform_unexpected") is None
+          and rec.get("reason") == "unreadable" and "connection lost" in rec.get("detail", ""))
+    rc, out, rec = run_client("pcli|%s|3||" % "ChatGPT-User/1.0".encode().hex())
+    check("R3 a read with no closing total: INDETERMINATE, no page — a row the day may hold is never judged half-read",
+          rc == 3 and token(out, "INDETERMINATE") and CLIENT_ALERT_ID not in LAST_FIRE and rec.get("platform_rows") is None)
+    rc, out, rec = run_client(_client_rows([("ChatGPT-User/1.0", 1)], total=5))
+    check("R3 client rows that do not add up to the total: INDETERMINATE (instrument_defect), no page",
+          rc == 3 and token(out, "INDETERMINATE") and CLIENT_ALERT_ID not in LAST_FIRE
+          and rec.get("reason") == "instrument_defect" and rec.get("platform_unexpected") is None)
+    rc, out, rec = run_client([("a b c d e f g h i j k", 1)])
+    check("a client string of many words still pages — no caller-written string rides in the envelope's evidence",
+          rc == 0 and LAST_RECORD[:1] == ["FAIL"] and CLIENT_ALERT_ID in LAST_FIRE)
+    for mode in ("off", "live"):
+        rc, out, rec = run_client([("ChatGPT-User/1.0", 1)], mode=mode)
+        check("the client page fires in STEPUP_MODE=%s too — it judges the meter's input, not the step-up" % mode,
+              LAST_RECORD[:1] == ["FAIL"] and CLIENT_ALERT_ID in LAST_FIRE and ALERT_ID not in LAST_FIRE)
+    real_mod = g["envelope_module"]
+    g["envelope_module"] = lambda: (_ for _ in ()).throw(ImportError("no detector_envelope here"))
+    try:
+        rc, out, rec = run_client([("ChatGPT-User/1.0", 1)])
+    finally:
+        g["envelope_module"] = real_mod
+    check("an envelope the contract cannot forward never pages — INDETERMINATE, exit 3, envelope_refused",
+          rc == 3 and token(out, "INDETERMINATE") and CLIENT_ALERT_ID not in LAST_FIRE
+          and rec.get("reason") == "envelope_refused")
+    noisy = [(hostile, 7), ("ChatGPT-User/1.0", 6), ("b" * 90, 5), ("python-httpx/0.27", 4), (None, 3),
+             ("openai-mcp/1.0.0", 40)]
+    rc, out, rec = run_client(noisy)
+    body = LAST_FIRE.get(CLIENT_ALERT_ID, "")
+    shown = [ln[len("  client="):].rsplit(" calls=", 1)[0] for ln in body.splitlines() if ln.startswith("  client=")]
+    line = canary_result_log.build_record(CANARY, LAST_RECORD[0] if LAST_RECORD else "-", 0,
+                                          LAST_RECORD[2] if LAST_RECORD else {}).encode("utf-8")
+    check("body: at most 3 client strings, each <= 40 characters of [A-Za-z0-9 ./()_-], by calls; never a | or a "
+          "subject-shaped hash from the caller's string kept whole",
+          shown == [client_label(hostile), "ChatGPT-User/1.0", "b" * 40] and rec.get("unexpected_clients") == 5
+          and rec.get("platform_unexpected") == 25 and all(re.fullmatch(r"[A-Za-z0-9 ./()_-]{1,40}", s) for s in shown)
+          and "oai-subject-v1:" not in body and "|" not in body)
+    check("R4 the record stays under its byte budget with the page's record in it (%d B <= %d B)"
+          % (len(line), canary_result_log.MAX_LINE_BYTES),
+          bool(LAST_RECORD) and len(line) <= canary_result_log.MAX_LINE_BYTES)
+    real_budget = g["RECORD_BUDGET_BYTES"]
+    g["RECORD_BUDGET_BYTES"] = 64  # forces both ladders whole on a normal run
+    try:
+        rc, out, rec = run_client([("ChatGPT-User/1.0", 1)])
+    finally:
+        g["RECORD_BUDGET_BYTES"] = real_budget
+    check("the ladder trims the RECORD only: with the client strings dropped from the record, the page body and the "
+          "PLATFORM_CLIENT log line still carry them, and the record keeps its verdict and counts",
+          LAST_RECORD[:1] == ["FAIL"] and "clients" not in rec and "detail" not in rec
+          and rec.get("trimmed") == ", ".join(lab for lab, _s in RECORD_YIELD) and rec.get("platform_unexpected") == 1
+          and "\n  client=ChatGPT-User/1.0 calls=1\n" in LAST_FIRE.get(CLIENT_ALERT_ID, "")
+          and 'clients={"ChatGPT-User/1.0":1}' in out)
+    rc, out, rec = run_client([("ChatGPT-User/1.0", 1)], miss="40|40")
+    check("a snapshot FAIL in the same run (streak 1, no page yet) does not mask the client page — the run is FAIL",
+          rc == 0 and LAST_RECORD[:1] == ["FAIL"] and CLIENT_ALERT_ID in LAST_FIRE)
+    LAST_FIRE.clear(); LAST_RECORD.clear()
+    g["run_probe"] = lambda **_: (_ for _ in ()).throw(RuntimeError("docker exec failed"))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rcn = main()
+    check("R4 the app probe fails: CHATGPT_PLATFORM_CLIENT_VERDICT=INDETERMINATE exactly once, exit 3, no page, and the "
+          "record still carries platform_client with null counts",
+          rcn == 3 and token(buf.getvalue(), "INDETERMINATE") and not LAST_FIRE
+          and LAST_RECORD[2].get("platform_client") == client_not_judged("probe_unavailable"))
 
 
 def self_test() -> int:
@@ -2929,6 +3470,7 @@ def self_test() -> int:
               rc == 3 and LAST_RECORD[:1] == ["INDETERMINATE"] and not LAST_FIRE)
         _selftest_oauth(check, g, tmpd, env_doc, fixture)
         _selftest_principal(check, g, tmpd, env_doc, fixture)
+        _selftest_client(check, g, tmpd, env_doc, fixture)
     finally:
         g["run_probe"], g["run_sql"], g["ENVELOPE_PATH"] = real_probe, real_sql, real_env_path
         g["OAUTH_WALL_PATH"] = real_wall_path
