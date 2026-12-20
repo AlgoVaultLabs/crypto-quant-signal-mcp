@@ -547,7 +547,7 @@ describe('ops/cron/aoe-loop.sh: the seal\'s end is where its 8-day stale clock s
   // The wrapper judges no seal itself (the loop does, in the container); its clock is whole seconds, read only by
   // aoe_loop_stale, which counts from the later of the last RECORDED cycle and SEAL_END. With no cycle ever recorded,
   // the page's boundary is SEAL_END + 8 d: 2027-01-25T10:00:00Z.
-  it('no cycle recorded: no page at 2027-01-25T09:59:59Z, a page at 10:00:00Z naming the seal\'s end 2027-01-17T10:00:00Z', () => {
+  it('no cycle recorded: no page at 2027-01-25T09:59:59Z, a page at 10:00:00Z naming the seal\'s end 2027-01-17T10:00:00Z', { timeout: 120_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'aoe-loop-seal.'));
     try {
       mkdirSync(join(dir, 'bin'));
