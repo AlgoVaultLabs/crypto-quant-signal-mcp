@@ -565,7 +565,7 @@ describe('migration 062: two insert-only tables beside 060', () => {
     await pg.exec('RESET ROLE');
     expect(Number((await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE 'aoe_condition_facts%' OR tgname LIKE 'aoe_condition_records%'`)).rows[0].n)).toBe(4);
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('the boot mirror is 062\'s schema, and 062 applied over it adds the triggers', async () => {
     const src = readFileSync(join(ROOT, 'src', 'lib', 'performance-db.ts'), 'utf8');
@@ -581,7 +581,7 @@ describe('migration 062: two insert-only tables beside 060', () => {
     await viaMirror.exec(UP);
     expect(Number((await viaMirror.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE 'aoe_condition_%_insert_only' OR tgname LIKE 'aoe_condition_%_no_truncate'`)).rows[0].n)).toBe(4);
     await viaMirror.close(); await viaUp.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('062 names no 060 object it would alter or drop', () => {
     for (const sql of [UP, DOWN]) {

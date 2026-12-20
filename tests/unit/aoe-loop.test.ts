@@ -207,7 +207,7 @@ describe('AC1.2 a life on Postgres: each round reads the ledger back and decides
     expect(skipped.line).toBe(`AOE_LOOP_VERDICT=SKIPPED — round 14 was recorded at ${new Date(lastMs).toISOString()}; round 15 is due from ${new Date(lastMs + 164 * HOUR).toISOString()}`);
     expect(await countOf(pg, 'aoe_loop_records')).toBe(stored);
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('two writers at once: one whole round is stored, and the other run says it recorded nothing', async () => {
     const pg = await loopPg(), db = dbOf(pg), rhoFile = fileOf(LOOP_RHO), nowMs = fxNow(31), run = nightBefore(nowMs);
@@ -229,7 +229,7 @@ describe('AC1.2 a life on Postgres: each round reads the ledger back and decides
     expect(rows.filter((r) => r.kind === 'CYCLE')).toHaveLength(1);
     expect(won.log.join('\n')).toMatch(/PROMOTE/);
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 });
 
 // ══ AC1.3: refusals ═════════════════════════════════════════════════════════════════════════════════════════════════
@@ -500,7 +500,7 @@ describe('migration 063: one insert-only table beside 060 and 062', () => {
     for (const sql of ['UPDATE aoe_loop_records SET kind = kind', 'DELETE FROM aoe_loop_records', 'TRUNCATE aoe_loop_records']) await expect(pg.query(sql), sql).rejects.toThrow(/insert only/);
     await pg.exec('RESET ROLE');
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('a cycle is one INSERT: a taken key, a bad row or a short write stores none of it; another gate\'s ledger is apart', async () => {
     const pg = await PGlite.create();
@@ -513,7 +513,7 @@ describe('migration 063: one insert-only table beside 060 and 062', () => {
     expect(await st.ledger('other')).toEqual([]);
     await expect(pgLoopStore({ query: async () => [] }).append([row()])).rejects.toThrow('aoe_loop_records took 0 of 1 rows');
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('the boot mirror is 063\'s schema, run before the older migrations; 063 over it adds the triggers; no object of 060 or 062 is named', async () => {
     const src = readFileSync(join(ROOT, 'src', 'lib', 'performance-db.ts'), 'utf8'), m = /const CREATE_AOE_LOOP_RECORDS_SQL = `([\s\S]*?)`;/.exec(src), UP = migration('063_aoe_loop_records.sql');
@@ -530,7 +530,7 @@ describe('migration 063: one insert-only table beside 060 and 062', () => {
     expect((await viaMirror.query(`SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1`)).rows).toEqual([{ tgname: 'aoe_loop_records_insert_only' }, { tgname: 'aoe_loop_records_no_truncate' }]);
     await viaMirror.close(); await viaUp.close();
     for (const sql of [UP, migration('063_aoe_loop_records.down.sql')]) expect(sql).not.toMatch(/\b(ALTER|DROP|CREATE OR REPLACE)\s+(TABLE|FUNCTION|TRIGGER)\s+(IF\s+EXISTS\s+)?(aoe_condition|condition_)/i);
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('the newest run is the latest scored one, whatever its name', async () => {
     const pg = await loopPg(), db = dbOf(pg);
@@ -539,7 +539,7 @@ describe('migration 063: one insert-only table beside 060 and 062', () => {
     await put('live-2027-12-31', NIGHT); await put('live-2027-01-01', NIGHT + 1);
     expect(await pgLoopStore(db).newestRun()).toEqual({ runId: 'live-2027-01-01', scoredAtMs: NIGHT + 1 });
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 });
 
 // ══ the wrapper's seal (AOE-LIVE-SEAL-LIFT-W1) ══════════════════════════════════════════════════════════════════════
