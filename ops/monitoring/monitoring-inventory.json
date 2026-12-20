@@ -4049,6 +4049,50 @@
         "at": "20261220T065417Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
       }
+    },
+    {
+      "id": "owed-read-tg-check-60d",
+      "artifact": "ops/monitoring/owed-read-tg-check-60d.py",
+      "kind": "executable",
+      "host": "signal-1",
+      "host_path": "/opt/algovault-monitoring/owed-read-tg-check-60d.py",
+      "installed_at": [
+        {
+          "host": "signal-1",
+          "path": "/opt/algovault-monitoring/owed-read-tg-check-60d.py"
+        }
+      ],
+      "criticality": "load-bearing",
+      "schedule": null,
+      "invoked_by": "called-by:owed-read-runner",
+      "install_state": "pending",
+      "pending_since": "2026-12-20",
+      "sha256": "19f9efe04b2c8e5834f4d4bc1e001a4f8185c10f23f9302c7bd32fdd30bf1cdc",
+      "alert_ids": [],
+      "owner_wave": "TG-CHECK-READ-W1",
+      "notes": "Registry id tg-check-60d (arc ARC-TG-CHECK, T4): the pre-registered 60-day /check read (vault audits/TG-CHECK-60D-preregistration.md; its sha256 is pinned as PREREG_SHA256 and as the row's prereg_sha256 anchor, and the lead checks the vault file against it, prereg 8 D1). After READ_AT it counts both arms through the bot's own read-only auditor, run as the bot's user, never as root: /usr/sbin/runuser -u algovault-bot -- /opt/algovault-bot/.venv/bin/python -B -m algovault_bot.check_read --mode read --t3-deploy-at <T3> (TG_CHECK_AUDITOR replaces the whole command), and M3 through owed-read-prepaid-first-120d.py's classifier, imported from beside it with its key and GETs. Prereg 6 in order: UNREADABLE, INSTRUMENT_DARK, NOT_IDENTIFIABLE, FLAG (= FAIL, pages once with n per arm), PASS. Every attempt whose auditor report parsed carries n per arm, an UNREADABLE for Stripe alone included (m3 UNREAD, nothing decided); the verdict is the first attempt whose metrics.state is INSTRUMENT_DARK, NOT_IDENTIFIABLE, FLAG or PASS (8 D3). check_read itself refuses read mode before READ_AT. Before READ_AT a run prints reason=not_due and computes nothing (its own clock is read too); --instrument-check prints booleans only. Self-test floor 115; tests/unit/owed-read-tg-check-60d.test.ts runs it, the not_due and instrument paths and M3 on buildCheckoutMetadata. Stdlib only; needs owed-read-prepaid-first-120d.py and owed-read-runner.py beside it. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence."
+    },
+    {
+      "id": "owed-read-tg-check-first-answer",
+      "artifact": "ops/monitoring/owed-read-tg-check-first-answer.py",
+      "kind": "executable",
+      "host": "signal-1",
+      "host_path": "/opt/algovault-monitoring/owed-read-tg-check-first-answer.py",
+      "installed_at": [
+        {
+          "host": "signal-1",
+          "path": "/opt/algovault-monitoring/owed-read-tg-check-first-answer.py"
+        }
+      ],
+      "criticality": "load-bearing",
+      "schedule": null,
+      "invoked_by": "called-by:owed-read-runner",
+      "install_state": "pending",
+      "pending_since": "2026-12-20",
+      "sha256": "5066ce959f6f743f302f8f2c2462bcd391d193fdc803eded60d2ced46e863423",
+      "alert_ids": [],
+      "owner_wave": "TG-CHECK-READ-W1",
+      "notes": "Registry id tg-check-first-answer (arc ARC-TG-CHECK, TG-CHECK-READ-W1). Hourly while due: is /check's delivery recorder live? PASS = the bot's alerts_fired holds a source=check row since T3_DEPLOY_AT (check_read --mode first-answer, run as the bot's user through owed-read-tg-check-60d.py's plumbing, imported from beside it). FAIL = none, while the bot's journal, read by this root process (/usr/bin/journalctl -u algovault-bot.service -o json --output-fields=MESSAGE --grep=check_answered --since=@<2026-12-20T11:53:00Z>, its exit 1 with no output read as no match; TG_CHECK_JOURNAL replaces it), holds a check_answered line later than 2026-12-20T11:53:00Z and at least 1 h old: the recorder is dark to the store the 60-day read counts M2 from. Else INDETERMINATE, retried hourly; its expiry is the alarm. Booleans only, never a count or a chat; only each line's time is read. Self-test floor 48; tests/unit/owed-read-tg-check-first-answer.test.ts runs it and the runner contract with stubs. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence."
     }
   ],
   "_host_label_semantics": "`host` and `installed_at[].host` are OPAQUE STABLE LABELS (`signal-1`, `aoe-1`), never addresses. Label → address resolution happens in ~/.ssh/config or the host's own MONITORING_* env, NEVER from this committed JSON — this repo is PUBLIC. Rows predating OPS-AOE-MONITORING-PARITY-W1 still carry a literal address in `host`; they are NOT retro-scrubbed, because deleting a string from a tracked file does not un-publish it (it persists in git history and in every published image layer). Each reconciler instance declares the labels it owns via MONITORING_HOST_LABELS and evaluates only those rows.",
