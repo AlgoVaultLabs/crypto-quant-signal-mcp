@@ -417,7 +417,7 @@ Figures are vault-only.
 | `liveSealUntilMs` | `2027-01-24T10:15:00.000Z` | `2027-01-17T10:00:00.000Z` |
 
 - `gateShaOf(GATE_REGISTERED)`: `2116a982d5eb3662903328c1e9b5cc3f76caff731a071c97d6be765a9876de27` → `3a9670324f9a101d020e33be803385acaaa7ec51e150005c20185b12fb9b5f11`. A round's records carry the new value. No record carries the old one: none was written under it, so §7's carry-forward has nothing to carry.
-- Wherever this file states the date seal as 2027-01-24T10:15Z (§1, §4.11, the `GATE_REGISTERED` table, the Support stress-test's R2 power row, Amendment 1's Ordering), it reads 2027-01-17T10:00Z.
+- Wherever this file states the date seal as 2027-01-24T10:15Z (§1, §4.11, the `GATE_REGISTERED` table, the Support stress-test's R2 power row and its seals row, Amendment 1's Ordering), it reads 2027-01-17T10:00Z.
 
 **PROCEDURE §7.** Does not apply: there is no result. This moves the first instant at which a round may hold a live trade; it reads nothing.
 
