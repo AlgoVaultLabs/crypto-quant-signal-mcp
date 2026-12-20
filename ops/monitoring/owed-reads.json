@@ -530,6 +530,37 @@
       },
       "criteria": "PASS = at least 1 block Telegram reported in a private chat is in the bot's chat_member_events since deploy_at (read through its read-only block_audit). FAIL = none, while at least 3 chats that started since deploy_at were later found blocked by a send: the my_chat_member handler is dark. Else INDETERMINATE, retried hourly.",
       "_expires_at_rule": "Spec TG-BLOCK-MOMENTS-W1 3.3 and ruling Q1 (2026-12-20): deploy_at = deployed_at_utc of the host-deploy.sh run that shipped chat_member_events to the bot; not_before = deploy_at + 1 h; expires_at = not_before + 21 d. An expiry with no PASS means no reported block and too few detected ones to call the handler dark."
+    },
+    {
+      "id": "tg-check-60d",
+      "wave": "TG-CHECK-READ-W1",
+      "not_before": "2027-02-18T11:47:49Z",
+      "expires_at": "2027-02-25T11:47:49Z",
+      "script": "owed-read-tg-check-60d.py",
+      "timeout_s": 900,
+      "anchors": {
+        "b_start": "2026-12-20T08:15:04Z",
+        "t3_deploy_at": "2026-12-20T11:47:49Z",
+        "a_end": "2027-02-11T11:47:49Z",
+        "m3_end": "2027-02-17T11:47:49Z",
+        "read_at": "2027-02-18T11:47:49Z",
+        "prereg_sha256": "b4833d1e4033bcd702926cfc1fd2306d5fb528fa16ae49970f424cfd9ae49189"
+      },
+      "criteria": "Prereg TG-CHECK-60D 6, first that holds: UNREADABLE (anchors or sha256, bot store or Stripe unread); INSTRUMENT_DARK (no private blocked row in [B_START, READ_AT), or detected_new >= 3 with none with a moment); NOT_IDENTIFIABLE (an arm under 30 chats); FLAG = FAIL (M1(A) - M1(B) >= +10 points, exact); else PASS with interval_excludes_+10. n per arm on every verdict; figures stay in the vault.",
+      "_expires_at_rule": "Prereg TG-CHECK-60D 0 and 6: not_before = READ_AT = T3_DEPLOY_AT (2026-12-20T11:47:49Z) + 60 d; expires_at = READ_AT + 7 d. Retries only cover a transient UNREADABLE: the verdict is the first attempt whose metrics.state is a prereg 6 verdict (INSTRUMENT_DARK, NOT_IDENTIFIABLE, FLAG or PASS); later attempts are disclosed re-reads (8 D3). An expiry reaches arc T4 through canary-results.jsonl and pages nobody."
+    },
+    {
+      "id": "tg-check-first-answer",
+      "wave": "TG-CHECK-READ-W1",
+      "not_before": "2026-12-20T12:47:49Z",
+      "expires_at": "2027-01-10T11:47:49Z",
+      "script": "owed-read-tg-check-first-answer.py",
+      "timeout_s": 120,
+      "anchors": {
+        "t3_deploy_at": "2026-12-20T11:47:49Z"
+      },
+      "criteria": "PASS = the bot's alerts_fired holds a source=check row since T3_DEPLOY_AT (check_read --mode first-answer). FAIL = none, while the bot's journal holds a check_answered line later than 2026-12-20T11:53:00Z and at least 1 h old: the /check delivery recorder is dark. Else INDETERMINATE, retried hourly; the expiry is the alarm. Booleans only.",
+      "_expires_at_rule": "Spec TG-CHECK-READ-W1 2.2 and P5, ruling Q1 (2026-12-20): not_before = T3_DEPLOY_AT + 1 h; expires_at = T3_DEPLOY_AT + 21 d. An expiry with no PASS means no real /check answer was seen recorded in three weeks; it reaches arc T4 through canary-results.jsonl and pages nobody."
     }
   ]
 }
