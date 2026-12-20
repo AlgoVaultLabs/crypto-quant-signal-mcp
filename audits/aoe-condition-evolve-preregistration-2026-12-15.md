@@ -243,3 +243,9 @@ Rulings bound after review-1 and before landing (lead, 2026-12-15; `Prompt/AOE-C
 - UNCHANGED: otherwise.
 
 **What stands unchanged:** §3's corpus (the generator refuses any record past T_DIAG_END), §4's diagnoser, generator, parity check and queue, and round 1's record. A live diagnosis never reaches the generator.
+
+## Note 2026-12-20 — the live seal is 2027-01-17T10:00:00Z (AOE-LIVE-SEAL-LIFT-W1)
+
+**Write-time clock (live `date -u`):** `2026-12-20T11:52:28Z` (epoch `1797767548`). The first 28,420 bytes of this file (sha256 `93a2753f50a41e8591150b74861f55b204a9cd8ef346114a3f7f6e1d0b7bafa7`) are as landed at commit `45e8080cf2aca8faa0bcf274e611f86b55da38f1`.
+
+Amendment 1's Ordering holds with 2027-01-17T10:00:00Z in place of 2027-01-24T10:15Z: no live window can exist, and none is read, before T7's `GATE_REGISTERED.liveSealUntilMs`, which T7's Amendment 2 (`audits/aoe-condition-gate-preregistration-2026-12-06.md`, Mr.1's ruling of 2026-12-20) moves to that instant. Nothing else changes: `EVOLVE_REGISTERED`, §3's corpus, §4, round 1's record and Amendment 1's live diagnosis stand as written.

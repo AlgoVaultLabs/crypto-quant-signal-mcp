@@ -133,3 +133,13 @@ No post-result respecification is permitted on this corpus. A correction a reade
 **OKX's `-v2` labels.** From 2026-09-30 to 2026-12-17 the nightly labeller lost the candle opening at the start of an OKX page, and `-v2` refused those rows, so part of OKX's holdout carried no `-v2` label. `AOE-OKX-LABEL-REPAIR-W1` (cqsm `29918298`, live 2026-12-17T18:40:53Z) fixed the pager and filled the missing `-v2` rows it could compute, insert-only; the fill converged on 2026-12-18, and each OKX signal above `T_DIAG_END` still without a `-v2` label carries a logged reason. The labeller wrote them by the rule it applies to every row, and every check of the fill above the horizon was a count. The read imputes no label (§3); it takes OKX's `-v2` rows as they stand at the read, under §3's two denominators, and reads no `-v1` column. Figures: vault `audits/AOE-OKX-LABEL-REPAIR-W1-evidence.md`.
 
 **Approval.** Mr.1, 2026-12-19.
+
+## 13. Note 2026-12-20 — an earlier reader of part of this holdout (pre-read; recorded per §8 / PROCEDURE §7 with its reason)
+
+**Ordering.** This note lands before the seal lifts (2027-01-17T10:00:00Z), so before any holdout row is readable. No earlier line of this file changes.
+
+**What happens.** From the lift, after B-DIR v3 FULL has run, ARC-AOE-AUTOTUNE's condition scorer and weekly loop (cqsm `registry-spec.ts` `LIVE_SEAL_UNTIL_MS`, `gate-spec.ts` `GATE_REGISTERED.liveSealUntilMs`) read the outcomes of calls created from `LIVE_FROM_MS` (2026-12-05). Those calls lie inside this holdout, and those reads come before this one. They judge another standard (net expectancy in R after fees, against random entries with the same bracket), not ADS-1, and nothing they write is an input to this read.
+
+**Why this read stands.** Its inputs are fixed: H1 and H2 read the 2026-12-06 board and H3 the 2026-12-06 map (§12). Its reader, `AOE-ADS1-FORWARD-READ-W1` CH1 (autonomous-optimizer `6043a10b`), landed before the lift. The holdout is SEEN BY ANOTHER READER, DISCLOSED; this read runs as registered, and no post-result respecification is permitted (§8).
+
+**Approval.** Mr.1, 2026-12-20.
