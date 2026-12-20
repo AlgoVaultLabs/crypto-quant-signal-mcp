@@ -517,6 +517,19 @@
       },
       "criteria": "ChatGPT people metered on their own id, 14 whole UTC days from since. PASS = refusals (openai-family stepup_gated) under 3 % of ChatGPT calls (those + free openai-family calls) AND >= 1 new ChatGPT user (first call in the window). FAIL = either misses: to Mr.1 with the cause before any follow-up wave. Under 50 calls, or step-up or the platform default not live throughout = INDETERMINATE.",
       "_expires_at_rule": "Spec GROWTH-METER-PRINCIPAL-W1 CH3 ruling 4 (2026-12-15): since = the first 00:00Z at least 3 h after the land starts, moved by whole days if the flip is not live by then; whole UTC days because stepup_gated fires once per tracker per UTC day; not_before = since + 14 d + 1 h; expires_at = not_before + 72 h. timeout_s 300 > the read's own bounds (app 90 s + 30 s, psql 120 s)."
+    },
+    {
+      "id": "tg-block-moment-first",
+      "wave": "TG-BLOCK-MOMENTS-W1",
+      "not_before": "2026-12-20T07:11:58Z",
+      "expires_at": "2027-01-10T07:11:58Z",
+      "script": "owed-read-tg-block-moment-first.py",
+      "timeout_s": 120,
+      "anchors": {
+        "deploy_at": "2026-12-20T06:11:58Z"
+      },
+      "criteria": "PASS = at least 1 block Telegram reported in a private chat is in the bot's chat_member_events since deploy_at (read through its read-only block_audit). FAIL = none, while at least 3 chats that started since deploy_at were later found blocked by a send: the my_chat_member handler is dark. Else INDETERMINATE, retried hourly.",
+      "_expires_at_rule": "Spec TG-BLOCK-MOMENTS-W1 3.3 and ruling Q1 (2026-12-20): deploy_at = deployed_at_utc of the host-deploy.sh run that shipped chat_member_events to the bot; not_before = deploy_at + 1 h; expires_at = not_before + 21 d. An expiry with no PASS means no reported block and too few detected ones to call the handler dark."
     }
   ]
 }

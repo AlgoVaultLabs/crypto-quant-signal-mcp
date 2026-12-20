@@ -2207,7 +2207,7 @@
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
       "install_state": "installed",
-      "sha256": "b67e7ac6e54601d3e9241cc235cfe97c71ebccc9200def4a5ee68199ed787c77",
+      "sha256": "ea04641e5bce929f56d7fe9be6935e1802bcb17ac53bf910046d7a9cc7c94288",
       "alert_ids": [],
       "owner_wave": "OPS-OWED-READ-RUNNER-W1",
       "notes": "The owed-read registry (schema_version 1): one row per pre-registered time-gated read — id (marker filename + OWED_READ_FAIL key), wave, not_before, expires_at, script (owed-read-<slug>.py beside the runner, never a path), timeout_s, anchors, criteria. Inert data, DECLARED as `owed-reads.json|reads|0|signal-1` in declaration-sync.sh (floor 0: an empty registry is legitimate and the runner reports reads=0 positively). Rollback = delete the row; its marker stays as evidence.",
@@ -4040,12 +4040,15 @@
       "criticality": "load-bearing",
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
-      "install_state": "pending",
-      "pending_since": "2026-12-20",
+      "install_state": "installed",
       "sha256": "e0361a21ceb790aa16fd31090f6fd55c786fc2cd4fa7d94581fedca52653bd39",
       "alert_ids": [],
       "owner_wave": "TG-BLOCK-MOMENTS-W1",
-      "notes": "Registry id tg-block-moment-first (arc ARC-TG-CHECK, T1). One read, hourly while due: has the Telegram bot's chat_member_events record (one row per block or unblock Telegram reports in a private chat, written from TG-BLOCK-MOMENTS-W1 on) caught a real block since deploy_at? It runs the bot's own read-only auditor as the bot's user, never as root: /usr/sbin/runuser -u algovault-bot -- /opt/algovault-bot/.venv/bin/python -B -m algovault_bot.block_audit --since <deploy_at> (TG_BLOCK_AUDITOR replaces the whole command, as CLOSEDBAR_AUDITOR does for dispatch_audit), which opens state.db mode=ro and prints counts, never a chat. PASS = at least 1 reported block; FAIL = none while at least 3 chats that started after deploy_at were later detected blocked by a send (the my_chat_member handler is dark); else INDETERMINATE. The bar lives here; a registry row carrying any anchor but deploy_at is refused. Self-test floor 49; tests/unit/owed-read-tg-block-moment-first.test.ts runs it and the runner contract with a stub auditor. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence."
+      "notes": "Registry id tg-block-moment-first (arc ARC-TG-CHECK, T1). One read, hourly while due: has the Telegram bot's chat_member_events record (one row per block or unblock Telegram reports in a private chat, written from TG-BLOCK-MOMENTS-W1 on) caught a real block since deploy_at? It runs the bot's own read-only auditor as the bot's user, never as root: /usr/sbin/runuser -u algovault-bot -- /opt/algovault-bot/.venv/bin/python -B -m algovault_bot.block_audit --since <deploy_at> (TG_BLOCK_AUDITOR replaces the whole command, as CLOSEDBAR_AUDITOR does for dispatch_audit), which opens state.db mode=ro and prints counts, never a chat. PASS = at least 1 reported block; FAIL = none while at least 3 chats that started after deploy_at were later detected blocked by a send (the my_chat_member handler is dark); else INDETERMINATE. The bar lives here; a registry row carrying any anchor but deploy_at is refused. Self-test floor 49; tests/unit/owed-read-tg-block-moment-first.test.ts runs it and the runner contract with a stub auditor. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence.",
+      "first_install": {
+        "at": "20261220T065417Z",
+        "by": "ops/scripts/install-monitoring-artifact.sh"
+      }
     }
   ],
   "_host_label_semantics": "`host` and `installed_at[].host` are OPAQUE STABLE LABELS (`signal-1`, `aoe-1`), never addresses. Label → address resolution happens in ~/.ssh/config or the host's own MONITORING_* env, NEVER from this committed JSON — this repo is PUBLIC. Rows predating OPS-AOE-MONITORING-PARITY-W1 still carry a literal address in `host`; they are NOT retro-scrubbed, because deleting a string from a tracked file does not un-publish it (it persists in git history and in every published image layer). Each reconciler instance declares the labels it owns via MONITORING_HOST_LABELS and evaluates only those rows.",
