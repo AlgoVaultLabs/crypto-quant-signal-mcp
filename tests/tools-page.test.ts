@@ -107,14 +107,15 @@ describe('DOCS-MARKET-REGIME-SCREENER-W1 D5 — every card links its how-to', ()
   });
 
   // DOCS-PRE-TRADE-CHECK-LISTING-W1 — the card projects the registry row: MCP + the x402 HTTP route.
-  it('the pre-trade check card sits between the screener and the zones card (then Knowledge Chat), with its MCP and REST / x402 badges and its how-to', () => {
+  it('the pre-trade check card sits between the screener and the zones card (then Knowledge Chat), with its MCP, REST / x402 and Telegram badges and its how-to', () => {
     const doc = new JSDOM(html()).window.document;
     const ids = [...doc.querySelectorAll('.tools-card')].map((c) => c.id);
     // SR-ZONES-W2: the zones card follows the pre-trade check, by registry order.
     expect(ids.slice(ids.indexOf('scan-market-regimes'), ids.indexOf('scan-market-regimes') + 4))
       .toEqual(['scan-market-regimes', 'pre-trade-check', 'get-support-resistance-zones', 'chat-knowledge']);
     const badges = [...doc.querySelectorAll('#pre-trade-check .tools-badge')].map((b) => b.textContent);
-    expect(badges).toEqual(['MCP', 'REST / x402']);
+    // TG-CHECK-W1 CH1: `bot: true` on the registry row → the Telegram badge (the bot's `/check`).
+    expect(badges).toEqual(['MCP', 'REST / x402', 'Telegram']);
     expect(doc.querySelector('#pre-trade-check a.tools-card-link')?.getAttribute('href')).toBe('https://algovault.com/docs#pre-trade-check');
   });
 });
