@@ -19,9 +19,10 @@ is due, and it prints
                  outcome), anchors that are not this read's, or an auditor that could not be run or read.
 
 THE AUDITOR is the bot's own read-only reader, `python -B -m algovault_bot.block_audit --since <deploy_at>`, run from
-the bot's venv — the same arrangement as closedbar-w1-liveness.sh and `dispatch_audit`. It drops to state.db's owner,
-opens the database `mode=ro` with `query_only`, and prints counts and never a chat. TG_BLOCK_AUDITOR replaces the
-command (a test seam, as CLOSEDBAR_AUDITOR); the metrics say whether it was replaced. Stdlib only.
+the bot's venv. The bot's code is writable by the bot's user, so it never runs as root here: the default command starts
+`/usr/sbin/runuser -u algovault-bot --`. It opens the database `mode=ro` with `query_only`, and prints counts and never
+a chat. TG_BLOCK_AUDITOR replaces the whole command (a test seam, as CLOSEDBAR_AUDITOR); the metrics say whether it
+was replaced. Stdlib only.
 
     owed-read-tg-block-moment-first.py --run --now EPOCH [--sandbox] < anchors.json   (the runner)
     owed-read-tg-block-moment-first.py --self-test
@@ -48,7 +49,11 @@ ANCHOR_KEYS = ("deploy_at",)                  # a registry row can select this r
 ISO_Z = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 AUDITOR_ENV = "TG_BLOCK_AUDITOR"
-AUDITOR_DEFAULT = "/opt/algovault-bot/.venv/bin/python -B -m algovault_bot.block_audit"
+# The runner is root; the bot's venv and package are writable by the bot's user. So the auditor runs AS that user, never
+# as root (runuser by absolute path: root's cron PATH is /usr/bin:/bin and runuser lives in /usr/sbin, measured on
+# signal-1 2026-12-20). As that user block_audit's own privilege drop is a no-op and state.db (660, its owner) opens.
+AUDITOR_DEFAULT = ("/usr/sbin/runuser -u algovault-bot -- "
+                   "/opt/algovault-bot/.venv/bin/python -B -m algovault_bot.block_audit")
 AUDITOR_TIMEOUT_S = 60                        # the registry row's timeout_s (120) bounds the whole read
 AUDITOR_TOKEN = "BLOCK_AUDIT_VERDICT="
 AUDITOR_REASON = "BLOCK_AUDIT_REASON="
@@ -235,7 +240,7 @@ def main(argv=None):
 # ── Self-test (hermetic: the auditor is a stub command; nothing opens a database) ──────────────────────
 
 # Floor = the measured check count, so removing any scenario trips it.
-_SELF_TEST_MIN_CHECKS = 48
+_SELF_TEST_MIN_CHECKS = 49
 
 
 def self_test():
@@ -283,8 +288,11 @@ def self_test():
     # contract
     check("the bar: PASS at 1 reported block, FAIL at 3 detected-new with none, exit codes 0/1/3",
           lambda: (BLOCKED_MIN, DETECTED_NEW_MIN) == (1, 3) and EXIT_FOR == {"PASS": 0, "FAIL": 1, "INDETERMINATE": 3})
+    check("the default auditor runs as the bot's own user, never root: argv starts /usr/sbin/runuser -u algovault-bot --",
+          lambda: auditor_argv(D, {})[0][:4] == ["/usr/sbin/runuser", "-u", "algovault-bot", "--"])
     check("the default auditor is the bot venv's read-only block_audit, run with -B, the bound on argv",
-          lambda: auditor_argv(D, {})[0] == ["/opt/algovault-bot/.venv/bin/python", "-B", "-m",
+          lambda: auditor_argv(D, {})[0] == ["/usr/sbin/runuser", "-u", "algovault-bot", "--",
+                                             "/opt/algovault-bot/.venv/bin/python", "-B", "-m",
                                              "algovault_bot.block_audit", "--since", D]
           and auditor_argv(D, {})[1] is False)
     check("TG_BLOCK_AUDITOR replaces the command, the bound still appended, and the metrics say so",
