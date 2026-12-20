@@ -4024,6 +4024,28 @@
         "at": "20261219T124817Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
       }
+    },
+    {
+      "id": "owed-read-tg-block-moment-first",
+      "artifact": "ops/monitoring/owed-read-tg-block-moment-first.py",
+      "kind": "executable",
+      "host": "signal-1",
+      "host_path": "/opt/algovault-monitoring/owed-read-tg-block-moment-first.py",
+      "installed_at": [
+        {
+          "host": "signal-1",
+          "path": "/opt/algovault-monitoring/owed-read-tg-block-moment-first.py"
+        }
+      ],
+      "criticality": "load-bearing",
+      "schedule": null,
+      "invoked_by": "called-by:owed-read-runner",
+      "install_state": "pending",
+      "pending_since": "2026-12-20",
+      "sha256": "e0361a21ceb790aa16fd31090f6fd55c786fc2cd4fa7d94581fedca52653bd39",
+      "alert_ids": [],
+      "owner_wave": "TG-BLOCK-MOMENTS-W1",
+      "notes": "Registry id tg-block-moment-first (arc ARC-TG-CHECK, T1). One read, hourly while due: has the Telegram bot's chat_member_events record (one row per block or unblock Telegram reports in a private chat, written from TG-BLOCK-MOMENTS-W1 on) caught a real block since deploy_at? It runs the bot's own read-only auditor as the bot's user, never as root: /usr/sbin/runuser -u algovault-bot -- /opt/algovault-bot/.venv/bin/python -B -m algovault_bot.block_audit --since <deploy_at> (TG_BLOCK_AUDITOR replaces the whole command, as CLOSEDBAR_AUDITOR does for dispatch_audit), which opens state.db mode=ro and prints counts, never a chat. PASS = at least 1 reported block; FAIL = none while at least 3 chats that started after deploy_at were later detected blocked by a send (the my_chat_member handler is dark); else INDETERMINATE. The bar lives here; a registry row carrying any anchor but deploy_at is refused. Self-test floor 49; tests/unit/owed-read-tg-block-moment-first.test.ts runs it and the runner contract with a stub auditor. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence."
     }
   ],
   "_host_label_semantics": "`host` and `installed_at[].host` are OPAQUE STABLE LABELS (`signal-1`, `aoe-1`), never addresses. Label → address resolution happens in ~/.ssh/config or the host's own MONITORING_* env, NEVER from this committed JSON — this repo is PUBLIC. Rows predating OPS-AOE-MONITORING-PARITY-W1 still carry a literal address in `host`; they are NOT retro-scrubbed, because deleting a string from a tracked file does not un-publish it (it persists in git history and in every published image layer). Each reconciler instance declares the labels it owns via MONITORING_HOST_LABELS and evaluates only those rows.",
