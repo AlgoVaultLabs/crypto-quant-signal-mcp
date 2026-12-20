@@ -781,7 +781,7 @@ describe('migration 060: three insert-only tables (mutant 14)', () => {
     await pg.exec(UP);
     for (const t of TABLES) expect((await pg.query<{ ok: boolean }>(`SELECT has_table_privilege('aoe_readonly', '${t}', 'SELECT') AS ok`)).rows[0].ok).toBe(true);
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('owned by algovault_app whoever applies it (the app writes as that role; 035\'s measured failure), and the read grant survives the transfer', async () => {
     const pg = await PGlite.create();
@@ -799,7 +799,7 @@ describe('migration 060: three insert-only tables (mutant 14)', () => {
     await expect(pg.exec('TRUNCATE aoe_condition_scores')).rejects.toThrow(/insert only/);
     await pg.exec('RESET ROLE');
     await pg.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('the boot mirror is the same schema as 060, and 060 applied over it (the lane\'s order, a fresh deploy\'s) adds the triggers', async () => {
     const src = readFileSync(join(ROOT, 'src', 'lib', 'performance-db.ts'), 'utf8');
@@ -819,7 +819,7 @@ describe('migration 060: three insert-only tables (mutant 14)', () => {
     expect(await triggers(viaMirror)).toBe(await triggers(viaUp));
     expect(await triggers(viaUp)).toBe(6);
     await viaMirror.close(); await viaUp.close();
-  });
+  }, 120_000); // PGlite in process: not a 5 s case under the full suite (the land gate timed these out at 5.0 s and 6.5 s on 2026-12-20, and the boot-mirror case at 5.7 s on 2026-12-15)
 
   it('UPDATE, DELETE and TRUNCATE are refused on every table', async () => {
     const pg = await PGlite.create();
