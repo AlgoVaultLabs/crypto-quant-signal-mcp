@@ -401,3 +401,24 @@ Figures are vault-only.
 6. **The schedule (§9).** At most one round is recorded per 164 h, and the round's time is the loop's own clock. The daily runs in between read the ledger's last time and stop. There is no dry run: a decision that is printed and not recorded would be a look this registration does not count.
 
 **What stands unchanged:** every rule of §4, every row of `GATE_REGISTERED`, the α budget, the seals, the floors, the fit venue, the decision states of §6 and the deviations of §8. `gate-run.ts` stays as it is for a fixture round; no registered round uses it.
+
+## Amendment 2 — 2026-12-20, before the first round: the live seal is 2027-01-17T10:00:00Z (AOE-LIVE-SEAL-LIFT-W1)
+
+**Write-time clock (live `date -u`):** `2026-12-20T11:52:28Z` (epoch `1797767548`).
+
+**Ordering.** Before the gate's first round. No round has run; no live window exists (T12's nightly has no cron line, and `aoe_condition_records` holds no row); no ledger holds a record (`aoe_loop_records` holds no row). The prefix is unchanged: the first 42,921 bytes of this file (sha256 `de0ee74c948be4e6fb837651a504bd65081503944fd0550ae7772658d954c6aa`), the body and Amendment 1, are as landed at commit `45e8080cf2aca8faa0bcf274e611f86b55da38f1`.
+
+**Reason.** Mr.1's ruling of 2026-12-20 ("Move to 17 Jan"): this arc's live seals lift with the 17 Jan seal, `SEAL_LIFT` (`src/scripts/ads1/spec.ts`, epoch 1800180000), not on 2027-01-24. The 24 Jan date (autopilot, 2026-12-05) only kept the arc's first live read after `AOE-ADS1-FORWARD-READ-W1`'s read of the same holdout. This gate's standard is net expectancy in R, not ADS-1, and that read stands as registered: its registration discloses this earlier reader (`audits/aoe-ads1-objective-preregistration-2026-10-15.md` §13). The arc installs T12's nightly only after B-DIR v3 FULL has recorded, so the first live window is written after the lift, not at it. The seal is now one instant, read three ways: `GATE_REGISTERED.liveSealUntilMs` imports `registry-spec.ts LIVE_SEAL_UNTIL_MS`, and the weekly loop's wrapper `ops/cron/aoe-loop.sh` states it as `SEAL_END` (`tests/unit/live-seal-one-instant.test.ts` holds the three equal).
+
+**What changes:**
+
+| constant | was | is |
+|---|---|---|
+| `liveSealUntilMs` | `2027-01-24T10:15:00.000Z` | `2027-01-17T10:00:00.000Z` |
+
+- `gateShaOf(GATE_REGISTERED)`: `2116a982d5eb3662903328c1e9b5cc3f76caff731a071c97d6be765a9876de27` → `3a9670324f9a101d020e33be803385acaaa7ec51e150005c20185b12fb9b5f11`. A round's records carry the new value. No record carries the old one: none was written under it, so §7's carry-forward has nothing to carry.
+- Wherever this file states the date seal as 2027-01-24T10:15Z (§1, §4.11, the `GATE_REGISTERED` table, the Support stress-test's R2 power row, Amendment 1's Ordering), it reads 2027-01-17T10:00Z.
+
+**PROCEDURE §7.** Does not apply: there is no result. This moves the first instant at which a round may hold a live trade; it reads nothing.
+
+**What stands unchanged:** every rule of §4; every other row of `GATE_REGISTERED` (`t4RegistrationSha`, `registryVersion`, `alphaTotal`, `maxLooks`, `power`, `maxChallengers`, `coolDownRounds`, `mcRuns`, `mcSeed`, `mcQuantile`, `fitVenue`); the regime seal (rows from 2026-11-01, until 2027-06-16, `REGIME_SEAL_UNTIL_MS`); the floors, the decision states of §6, the deviations of §8 and Amendment 1.

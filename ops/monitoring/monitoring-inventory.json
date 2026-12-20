@@ -1364,7 +1364,7 @@
       "schedule": null,
       "invoked_by": "imported-by:kernel-auto-reboot.sh (gate 4 — is a no-safe-kill aoe-1 job in flight)",
       "install_state": "installed",
-      "sha256": "0165d13b20a0b43487b1b240b68989680293036e6d40589df63008db4b8a60e2",
+      "sha256": "a62ebabf6a02e64f1b34a8b867f001420be4e56992799659fb6151616b438a24",
       "alert_ids": [],
       "owner_wave": "OPS-HOST-AUTO-REBOOT-W1",
       "notes": "A SYNCED COPY of the committed cron-interlock registry, on aoe-1 only. signal-1 needs no such row: ops/scripts/cron-interlock-registry.json is read there straight out of /opt/crypto-quant-signal-mcp, which deploy.yml refreshes with `git reset --hard origin/main` before every invocation — the staleness window is structurally unreachable. aoe-1 has NO checkout of that repo (measured 2026-08-29: /opt/crypto-quant-signal-mcp does not exist there), so kernel-auto-reboot.sh's fourth gate needs a local copy. SYNCED, NOT INSTALLED (OPS-DRIFT-ALERT-GENERATORS-W1, 2026-09-14): declaration-sync.sh fetches it on aoe-1 every hour (27 * * * *) through a DECLARATIONS row whose 5th field names ops/scripts/cron-interlock-registry.json, so a registry edit reaches the host within the hour with no re-install step. It used to be installed once behind a sync_exempt_reason (the sync could only reach ops/monitoring), with the refresh left to a sentence in these notes; IDENTITY-LIFECYCLE-W3 edited the registry three times on 2026-09-08, re-stamped this sha256, never re-installed, and aoe-1 paged HASH_DRIFT + REGISTRY_PARITY daily from 2026-09-09. Re-stamp this sha256 in the same commit as any registry edit; HASH_DRIFT on this row now means the hourly sync stopped landing, not that someone forgot a step. FOUND BY THE FIRST LIVE RUN of the harness: the default pointed at the signal-1 checkout path, and because both hosts were current every run short-circuited at gate 2 (NOT_DUE) and never reached the registry. It would have surfaced on the first run where a reboot was actually due, as an INDETERMINATE and a page instead of a reboot.",
@@ -2316,7 +2316,7 @@
       ],
       "criticality": "medium",
       "install_state": "installed",
-      "sha256": "bcd57c2cda9f1bdb89455744339285af9de2cb70164b11b4ffe47cb298b4775d",
+      "sha256": "f8b4ce81a5392be5c072ce4eb599a9351671f5014d2f5ae32d402c4aa736ced1",
       "alert_ids": [],
       "exempt_consumers": null,
       "owner_wave": "OPS-ALERT-RECOVERY-NOTICE-W1",
@@ -3990,14 +3990,14 @@
       "schedule": "49 9 * * *",
       "invoked_by": "crontab:root",
       "install_state": "installed",
-      "sha256": "c34bfc48f48e76018b9ba5069d528a6fedda9d07db9cb29df6ddf10295bea044",
+      "sha256": "e0c5bbb2da78a454d8c19074bad59e71f67ff6c901262a95388de34590df3674",
       "alert_ids": [
         "aoe_loop_action",
         "aoe_loop_stale"
       ],
       "owner_wave": "AOE-LIVE-LOOP-W1",
       "repo_resident": true,
-      "notes": "The weekly tuning loop of the condition registry (ARC-AOE-AUTOTUNE T10): score, gate, diagnose, challenge, route, then one insert into aoe_loop_records. It prints route proposals and switches nothing: every switch is a reviewed commit. The line fires daily and the loop decides what is due: exactly one AOE_LOOP_VERDICT=RECORDED|SKIPPED|SEALED|INDETERMINATE line in /var/log/aoe-loop.log, exit 0 only on RECORDED and 3 otherwise. SKIPPED is the steady state on six days of seven, and SEALED on every day before 2027-01-24T10:15Z, so exit 3 alone means nothing: read the token. One canary_result_log record per run (canary `aoe_loop`): the verdict, and on RECORDED the round, whether it counts, the challenge state, the route token and the number of actions; no measured value. Host files it keeps: /var/lib/algovault-monitoring/aoe-loop-last-recorded (the last recorded time, for aoe_loop_stale while the container is down) and, read by rho-deliver.sh for this wrapper and condition-scorer.sh, /var/lib/algovault-aoe/rho.json (root-only, an internal measurement that is never committed; both programs refuse any file whose sha256 is not REGISTERED.rhoSha256)."
+      "notes": "The weekly tuning loop of the condition registry (ARC-AOE-AUTOTUNE T10): score, gate, diagnose, challenge, route, then one insert into aoe_loop_records. It prints route proposals and switches nothing: every switch is a reviewed commit. The line fires daily and the loop decides what is due: exactly one AOE_LOOP_VERDICT=RECORDED|SKIPPED|SEALED|INDETERMINATE line in /var/log/aoe-loop.log, exit 0 only on RECORDED and 3 otherwise. SKIPPED is the steady state on six days of seven, and SEALED on every day before 2027-01-17T10:00Z (SEAL_END; AOE-LIVE-SEAL-LIFT-W1), so exit 3 alone means nothing: read the token. One canary_result_log record per run (canary `aoe_loop`): the verdict, and on RECORDED the round, whether it counts, the challenge state, the route token and the number of actions; no measured value. Host files it keeps: /var/lib/algovault-monitoring/aoe-loop-last-recorded (the last recorded time, for aoe_loop_stale while the container is down) and, read by rho-deliver.sh for this wrapper and condition-scorer.sh, /var/lib/algovault-aoe/rho.json (root-only, an internal measurement that is never committed; both programs refuse any file whose sha256 is not REGISTERED.rhoSha256)."
     },
     {
       "id": "owed-read-meter-principal-14d",

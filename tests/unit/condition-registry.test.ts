@@ -30,7 +30,7 @@ import {
 import { XREC, conditionRecsOfCoin, sortRecs, tradesOfRecs, type PathSource, type RegistryCall } from '../../src/scripts/expectancy/registry/registry-trades.js';
 import { erasOf, pathStatsOf, scoreOf } from '../../src/scripts/expectancy/registry/registry-score.js';
 import { benchOutOf, benchPass, benchPlanOf, benchPlanRefusal, benchSelfTest, benchTokenOf, runBenchShard, type BenchDeps } from '../../src/scripts/expectancy/registry/registry-bench.js';
-import { liveRun, liveSelfTest, liveTokenOf, type ArchiveSource, type LiveDeps, type LiveRow, type WritePlan } from '../../src/scripts/expectancy/registry/registry-live.js';
+import { liveRun, liveSelfTest, liveTokenOf, sealedReasonOf, type ArchiveSource, type LiveDeps, type LiveRow, type WritePlan } from '../../src/scripts/expectancy/registry/registry-live.js';
 import { LIVE_ROWS_SQL, writePlan, type Db } from '../../src/scripts/expectancy/registry/registry-db.js';
 import { PARITY_FIELDS as RENDER_FIELDS, renderResults } from '../../src/scripts/expectancy/registry/registry-render.js';
 import { liveArchiveSource, type ArchiveIo } from '../../src/scripts/expectancy/registry/registry-archive.js';
@@ -519,15 +519,19 @@ function liveDeps(o: Partial<LiveDeps> & { nowMs: number }): LiveDeps & { lines:
 const itemOf = (p: WritePlan, c: Condition) => p.items.find((x) => x.score.conditionId === c.id)!;
 
 describe('design item 5: the seals, refused in code (mutants 9, 10)', () => {
-  it('sealOf at the boundaries: no live outcome before 2027-01-24T10:00Z; no regime filter on rows ≥ 2026-11-01 before 2027-06-16', () => {
+  it('sealOf at the boundaries: no live outcome before 2027-01-17T10:00Z; no regime filter on rows ≥ 2026-11-01 before 2027-06-16', () => {
     const any = conditionOf(LONG1H, dials()), reg = conditionOf(LONG1H, dials({ regime: 'RANGING' }));
     const live = (nowMs: number) => ({ nowMs, lastRowMs: nowMs, lastOutcomeMs: nowMs });
-    expect(LIVE_SEAL_UNTIL_MS).toBe(Date.parse('2027-01-24T10:00:00Z'));
+    expect(LIVE_SEAL_UNTIL_MS).toBe(Date.parse('2027-01-17T10:00:00Z'));
     expect(REGIME_SEAL_UNTIL_MS).toBe(Date.parse('2027-06-16T00:00:00Z'));
     expect(REGIME_ROWS_FROM_MS).toBe(Date.parse('2026-11-01T00:00:00Z'));
     expect(LIVE_FROM_MS).toBe(Date.parse('2026-12-05T03:10:03Z'));
     expect(sealOf(any, live(LIVE_SEAL_UNTIL_MS - 1))).toBe('date');
     expect(sealOf(any, live(LIVE_SEAL_UNTIL_MS))).toBeNull();
+    // the boundary pair, by the instant itself (AOE-LIVE-SEAL-LIFT-W1): sealed to the last millisecond before the lift
+    expect(sealOf(any, live(Date.parse('2027-01-17T09:59:59.999Z')))).toBe('date');
+    expect(sealOf(any, live(Date.parse('2027-01-17T10:00:00Z')))).toBeNull();
+    expect(sealedReasonOf('date')).toBe('sealed (date) until 2027-01-17T10:00:00.000Z');
     expect(sealOf(reg, live(LIVE_SEAL_UNTIL_MS))).toBe('regime');
     expect(sealOf(reg, live(REGIME_SEAL_UNTIL_MS - 1))).toBe('regime');
     expect(sealOf(reg, live(REGIME_SEAL_UNTIL_MS))).toBeNull();
@@ -539,7 +543,7 @@ describe('design item 5: the seals, refused in code (mutants 9, 10)', () => {
     expect(sealOf(reg, { ...old, nowMs: LIVE_SEAL_UNTIL_MS, lastRowMs: REGIME_ROWS_FROM_MS, lastOutcomeMs: REGIME_ROWS_FROM_MS })).toBe('regime');
   });
 
-  it('before 2027-01-24T10:00Z the live run is SEALED: exit 3, no archive read, no row written — a condition with no call too (the clock seals, not the rows)', async () => {
+  it('before 2027-01-17T10:00Z the live run is SEALED: exit 3, no archive read, no row written — a condition with no call too (the clock seals, not the rows)', async () => {
     const NOCALLS = incumbentOf('BYBIT', '5m', 'long', 'S2@0.5h');
     const d = liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS - MIN, conditions: [POWERED, THIN, REGIME, NOCALLS] });
     const r = await liveRun(d);
@@ -551,7 +555,7 @@ describe('design item 5: the seals, refused in code (mutants 9, 10)', () => {
     expect(itemOf(r.plan, NOCALLS).score.status).toBe('SEALED');
   });
 
-  it('from 2027-01-24T10:00Z it reads; a regime-filter condition stays SEALED until 2027-06-16, then reads', async () => {
+  it('from 2027-01-17T10:00Z it reads; a regime-filter condition stays SEALED until 2027-06-16, then reads', async () => {
     const at = await liveRun(liveDeps({ nowMs: LIVE_SEAL_UNTIL_MS }));
     expect(at.line).toMatch(/^CONDITION_SCORER_VERDICT=WROTE — /);
     expect(itemOf(at.plan, REGIME).score.status).toBe('SEALED');

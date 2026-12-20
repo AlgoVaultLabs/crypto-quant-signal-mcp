@@ -11,8 +11,9 @@
 // parent. This menu is T8's dial menu.
 //
 // The seals of the live read (design item 5) are refused HERE, in code, from the clock and the window's own dates:
-//   'date'    no outcome after T_DIAG_END before 2027-01-24T10:00Z (the live window lies inside AOE-ADS1-FORWARD-READ-W1's
-//             holdout, read earliest then; B-DIR v3 FULL lifts before it);
+//   'date'    no outcome after T_DIAG_END before 2027-01-17T10:00Z, the 17 Jan seal (ads1/spec.ts SEAL_LIFT; ruling
+//             2026-12-20). The arc reads from the lift, after B-DIR v3 FULL has run; AOE-ADS1-FORWARD-READ-W1 reads the
+//             same holdout later (2027-01-24) and its registration §13 discloses this earlier reader;
 //   'regime'  no regime-filter condition on rows dated ≥ 2026-11-01 before 2027-06-16T00:00Z (regime report §5.3).
 import { bracketById, bracketId, type Bracket } from '../brackets.js';
 import type { TradeSide } from '../expectancy.js';
@@ -37,8 +38,10 @@ const VENUES = new Set([...LIVE_VENUES, ...NO_SOURCE_VENUES]);
 
 /** T3's capture start: the first emitted row the live read takes. */
 export const LIVE_FROM_MS = Date.parse('2026-12-05T03:10:03Z');
-/** The date seal: no outcome after T_DIAG_END is read before this instant. */
-export const LIVE_SEAL_UNTIL_MS = Date.parse('2027-01-24T10:00:00Z');
+/** The date seal: no outcome after T_DIAG_END is read before this instant, SEAL_LIFT (AOE-LIVE-SEAL-LIFT-W1). The arc's
+ *  one live seal: gate-spec.ts GATE_REGISTERED.liveSealUntilMs imports it, and ops/cron/aoe-loop.sh SEAL_END states it
+ *  (tests/unit/live-seal-one-instant.test.ts holds the three equal). */
+export const LIVE_SEAL_UNTIL_MS = Date.parse('2027-01-17T10:00:00Z');
 /** The regime seal: a regime-filter condition on rows dated from REGIME_ROWS_FROM_MS is not read before REGIME_SEAL_UNTIL_MS. */
 export const REGIME_ROWS_FROM_MS = Date.parse('2026-11-01T00:00:00Z');
 export const REGIME_SEAL_UNTIL_MS = Date.parse('2027-06-16T00:00:00Z');

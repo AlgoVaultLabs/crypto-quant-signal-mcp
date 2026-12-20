@@ -8,8 +8,8 @@
 #
 # ── Schedule: daily; the loop decides when a round is due ───────────────────
 # A round is due 164 h after the last recorded one; on the other days the run prints SKIPPED. A run that fails, or that
-# a deploy kills, is tried again the next day. Before 2027-01-24T10:15Z every run is SEALED by the clock: it reads
-# nothing.
+# a deploy kills, is tried again the next day. Before 2027-01-17T10:00Z (SEAL_END, the arc's one live seal:
+# registry-spec.ts LIVE_SEAL_UNTIL_MS) every run is SEALED by the clock: it reads nothing.
 #
 # ── What it hands the loop ──────────────────────────────────────────────────
 #   --rho FILE     the registered ρ̂ file (rho-deliver.sh)
@@ -36,7 +36,7 @@ export LC_ALL=C
 
 CTR=crypto-quant-signal-mcp-mcp-server-1
 LOOP_HEAP_MB=1024
-SEAL_END=2027-01-24T10:15:00Z
+SEAL_END=2027-01-17T10:00:00Z
 STALE_S=691200
 TOKEN_RE='^AOE_LOOP_VERDICT='
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

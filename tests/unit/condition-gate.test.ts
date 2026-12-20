@@ -96,7 +96,7 @@ describe('GATE_REGISTERED: every constant in one object, bound to T4 REGISTERED 
   it('holds the registered constants and binds the shipped T4 registration', () => {
     expect(GATE_REGISTERED).toMatchObject({
       path: 'audits/aoe-condition-gate-preregistration-2026-12-06.md', alphaTotal: 0.025, maxLooks: 6, power: 0.8, maxChallengers: 3,
-      coolDownRounds: 4, mcRuns: 100_000, mcSeed: 'AOE-CONDITION-GATE-W1', mcQuantile: 0.99, liveSealUntilMs: Date.parse('2027-01-24T10:15:00Z'),
+      coolDownRounds: 4, mcRuns: 100_000, mcSeed: 'AOE-CONDITION-GATE-W1', mcQuantile: 0.99, liveSealUntilMs: Date.parse('2027-01-17T10:00:00Z'),
       t4RegistrationSha: '58877a4939fd220f0e4ce80d29d2790ae288671ad49c7c098eb3cda6cccb1157',
     });
     expect(registrationShaOf(REGISTERED!)).toBe(GATE_REGISTERED.t4RegistrationSha);
@@ -433,10 +433,18 @@ describe('a round that cannot be read is INDETERMINATE and writes nothing', () =
     refused({ ...b, trades: b.trades.map((t, i) => (i === 0 ? { ...t, arm: 2 as 0 } : t)) }, /arm/);
     refused({ ...b, trades: [...b.trades, b.trades[0]] }, /twice/);
     refused({ ...b, conditions: b.conditions.map((c, i) => (i === 1 ? { ...c, confidenceFloor: F + 10 } : c)) }, /hash to/);
-    const early = Date.parse('2027-01-20T00:00:00Z');
+    const early = Date.parse('2027-01-17T09:59:59.999Z');
     const live = tradesFor(FX_INC, { ...INC_ARM, fromDay: -170, days: 1 }).map((t) => ({ ...t }));
     expect(live.every((t) => t.exitMs > T_DIAG_END_MS && t.exitMs < early)).toBe(true);
-    refused({ ...b, timeMs: early, trades: live, spreads: { ...b.spreads, window: { fromMs: early - 2 * DAY, toMs: early - DAY } } }, /sealed \(date\)/);
+    refused({ ...b, timeMs: early, trades: live, spreads: { ...b.spreads, window: { fromMs: early - 2 * DAY, toMs: early - DAY } } }, /^sealed \(date\): a live trade \(exit after T_DIAG_END\) before 2027-01-17T10:00:00\.000Z, /);
+  });
+  it('the date seal\'s boundary pair (AOE-LIVE-SEAL-LIFT-W1): a live trade at 2027-01-17T09:59:59.999Z is sealed, at 10:00:00Z it is not', () => {
+    const b = fixtureRound(), live = tradesFor(FX_INC, { ...INC_ARM, fromDay: -170, days: 1 }).map((t) => ({ ...t }));
+    const at = (timeMs: number) => run({ ...b, timeMs, trades: live, spreads: { ...b.spreads, window: { fromMs: timeMs - 2 * DAY, toMs: timeMs - DAY } } });
+    const before = at(Date.parse('2027-01-17T09:59:59.999Z')), lifted = at(Date.parse('2027-01-17T10:00:00Z'));
+    expect([before.verdict, before.ledger]).toEqual(['INDETERMINATE', []]);
+    expect(before.reason).toMatch(/^sealed \(date\)/);
+    expect(lifted.reason).not.toMatch(/sealed/);
   });
   it('refuses a trade entered on a UTC day before the live start\'s (registry-spec.ts LIVE_FROM_MS), by day, naming the first in canonical order (review-3 F3)', () => {
     const b = fixtureRound();
@@ -688,10 +696,19 @@ describe('the registration binds GATE_REGISTERED by sha', () => {
     expect(md).toContain(`\`${GATE_REGISTERED.t4RegistrationSha}\``);
     expect(registrationShaOf(REGISTERED!)).toBe(GATE_REGISTERED.t4RegistrationSha);
   });
-  it('its GATE_REGISTERED table is gate-spec.ts GATE_REGISTERED, constant for constant', () => {
-    const got = Object.fromEntries(table(/^## GATE_REGISTERED\b.*$/m).map(([k, v]) => [k, v]));
+  it('its GATE_REGISTERED table, as Amendment 2 moves it, is gate-spec.ts GATE_REGISTERED, constant for constant', () => {
+    const got: Record<string, string> = Object.fromEntries(table(/^## GATE_REGISTERED\b.*$/m).map(([k, v]) => [k, v]));
+    // The body is never edited: a moved constant is a `constant | was | is` row of the amendment that moves it, and its
+    // `was` must be what the body states (AOE-LIVE-SEAL-LIFT-W1).
+    const moved = table(/^## Amendment 2 — .*$/m);
+    expect(moved.map(([k]) => k)).toEqual(['liveSealUntilMs']);
+    for (const [k, was, is] of moved) { expect(got[k], k).toBe(was); got[k] = is; }
     const want = Object.fromEntries(Object.entries(GATE_REGISTERED).map(([k, v]) => [k, k === 'liveSealUntilMs' ? new Date(v as number).toISOString() : String(v)]));
     expect(got).toEqual(want);
+  });
+  it('Amendment 2 states gateShaOf from the body\'s sha to the pinned one', () => {
+    const m = /^## Amendment 2 — .*$/m.exec(md), after = m ? md.slice(m.index) : '';
+    expect(after).toContain('`2116a982d5eb3662903328c1e9b5cc3f76caff731a071c97d6be765a9876de27` → `' + PINNED_GATE_SHA + '`');
   });
   it('its §4e and §4f lines carry the fit venue, T4\'s seed and m, and the whole bracket menu', () => {
     expect(/^[A-Z]+/.exec(line('FIT_VENUE'))?.[0]).toBe(GATE_REGISTERED.fitVenue);
@@ -707,4 +724,4 @@ describe('the registration binds GATE_REGISTERED by sha', () => {
     expect(from).toBe(new Date(Math.floor(LIVE_FROM_MS / DAY_MS) * DAY_MS).toISOString().slice(0, 10));
   });
 });
-const PINNED_GATE_SHA = '2116a982d5eb3662903328c1e9b5cc3f76caff731a071c97d6be765a9876de27';
+const PINNED_GATE_SHA = '3a9670324f9a101d020e33be803385acaaa7ec51e150005c20185b12fb9b5f11';

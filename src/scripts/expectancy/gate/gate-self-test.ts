@@ -15,7 +15,7 @@ import { GATE_REGISTERED, TOKEN, gateBindRefusal, type GateRegistered } from './
 import { gateRound, gateTokenOf, type CellIn, type ConditionIn, type GateDeps, type GateInput, type GateResult, type SpreadTable } from './gate-round.js';
 
 const HOUR_MS = 3_600_000;
-/** The fixture's first UTC day: after every seal (live, 2027-01-24; regime, 2027-06-16). */
+/** The fixture's first UTC day: after every seal (live, 2027-01-17; regime, 2027-06-16). */
 export const FX_DAY0 = Date.UTC(2027, 6, 1);
 export const FX_RHO = `${JSON.stringify({
   rho: Object.fromEntries(['long|S2@4h', 'long|S2@8h', 'long|S2@24h', 'short|S2@4h', 'short|S2@24h'].map((k) => [k, { upper: 0 }])),

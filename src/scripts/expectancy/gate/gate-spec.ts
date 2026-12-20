@@ -11,7 +11,7 @@
 // Nothing here is an outcome, a research figure or a vault figure.
 import { canonicalJson, registrationShaOf, sha256Hex } from '../bench/bench-pass.js';
 import type { Registered } from '../bench/bench-spec.js';
-import { REGISTRY_VERSION } from '../registry/registry-spec.js';
+import { LIVE_SEAL_UNTIL_MS, REGISTRY_VERSION } from '../registry/registry-spec.js';
 
 export const WAVE = 'AOE-CONDITION-GATE-W1';
 export const TOKEN = 'CONDITION_GATE_VERDICT';
@@ -40,7 +40,8 @@ export interface GateRegistered {
   /** The model quantile a live streak or drawdown must pass to demote (rule 6). */
   readonly mcQuantile: number;
   /** The date seal: a round before this instant may hold no live trade (one that exits after T_DIAG_END): T12's
-   *  nightly writes the first live window no earlier. */
+   *  nightly writes the first live window no earlier. registry-spec.ts LIVE_SEAL_UNTIL_MS, the arc's one live seal
+   *  (registration Amendment 2). */
   readonly liveSealUntilMs: number;
   /** The one venue whose cells the gate looks at, promotes and demotes on (PREREGISTRATION-PROCEDURE §4e; ruling
    *  Q1 of 2026-12-06). Every other venue's cell is a check venue: one CHECK_VENUE record a round, its challengers
@@ -60,7 +61,7 @@ export const GATE_REGISTERED: GateRegistered = Object.freeze({
   mcRuns: 100_000,
   mcSeed: 'AOE-CONDITION-GATE-W1',
   mcQuantile: 0.99,
-  liveSealUntilMs: Date.parse('2027-01-24T10:15:00Z'),
+  liveSealUntilMs: LIVE_SEAL_UNTIL_MS,
   fitVenue: 'BINANCE',
 });
 

@@ -335,7 +335,7 @@ describe('design item 3: eras are the era rule (mutants 5, 6)', () => {
 });
 
 describe('design item 7: the seals and the token (mutant 9)', () => {
-  it('mutant 9: before 2027-01-24T10:00Z every condition is SEALED: no archive, no store, nothing written, exit 3', async () => {
+  it('mutant 9: before 2027-01-17T10:00Z every condition is SEALED: no archive, no store, nothing written, exit 3', async () => {
     const touched: string[] = [];
     const store: NightlyStore = {
       facts: async () => { touched.push('facts'); return new Map(); }, putFacts: async () => { touched.push('putFacts'); return 0; },
@@ -348,7 +348,7 @@ describe('design item 7: the seals and the token (mutant 9)', () => {
       rho: null, R, store, write: async (p) => { touched.push('write'); return fakeWrite(p); }, log: () => undefined,
     });
     expect(r.code).toBe(3);
-    expect(r.line).toMatch(/^CONDITION_SCORER_VERDICT=SEALED — every condition sealed, nothing read or written; .* new_records=0 read_back=0 bybit_requests=0 fetched_bytes=0 run=live-2027-01-24$/);
+    expect(r.line).toMatch(/^CONDITION_SCORER_VERDICT=SEALED — every condition sealed, nothing read or written; .* new_records=0 read_back=0 bybit_requests=0 fetched_bytes=0 run=live-2027-01-17$/);
     expect(touched).toEqual([]);
     expect(r.counts.SEALED).toBe(CONDITIONS.length);
   });

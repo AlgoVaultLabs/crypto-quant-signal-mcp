@@ -1,6 +1,6 @@
 [
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "PROMOTE",
@@ -58,7 +58,7 @@
   "reason": "LB(E) 0.38 > 0, LB(ΔE) 0.46 > 0 at α 0.0042, point E 0.55 > the serving condition's 0.17; model (p 0.5667, k 2, c 0.15) registered"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "REFUSED",
@@ -100,7 +100,7 @@
   "reason": "2 dials differ from its parent 71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e (sideRule, floor); exactly one of DIAL_ORDER may"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "UNDERPOWERED",
@@ -154,7 +154,7 @@
   "reason": "power multiple 1.9827 > 1 at α_look 0.0042"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "DEFERRED",
@@ -196,7 +196,7 @@
   "reason": "the round judges 3 challengers (first_run_id, condition_id); deferred to a later round"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "CELL",
@@ -228,7 +228,7 @@
   "why": "promoted f450dbc51d904485bb2475b39193a1bd62ac4e8d7ea8948ae80700e25110535d over 71412a27b97fc9985a03f9cf817035a070128ee3a0ed95450565e5e85052d76e"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "CELL",
@@ -260,7 +260,7 @@
   "why": "none cleared: no challenger; the incumbent f471b9415919ebfd5b91c27eb156d55cae87c79062c1d2aeaa0a72b5d1cbd3a0 is still serving"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "REFUSED",
@@ -302,7 +302,7 @@
   "reason": "a BYBIT cell is a check venue: the gate looks, promotes and demotes on BINANCE cells only (PREREGISTRATION-PROCEDURE §4e); no look, no α"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "CELL",
@@ -334,7 +334,7 @@
   "why": "check venue (§4e): the gate looks, promotes and demotes on BINANCE cells only; 1 challenger(s) REFUSED (fit venue); the incumbent a7c92d1faac9035fddaf47815679a4fd547d88f287b594bf4738e5f8de8394de is still serving"
  },
  {
-  "gate": "38ad7c77f2bdce41bef4669ab03b550350e72517a3cbf180313ccfea8437d0eb",
+  "gate": "2f3901b86b4ba2b3c11f2ef873ec0af13ce17d53b0a445744d1a19d4df20123a",
   "round": 1,
   "timeMs": 1817078400000,
   "kind": "ROUND",

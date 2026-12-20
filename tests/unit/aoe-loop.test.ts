@@ -8,7 +8,8 @@
 //   AC1.3 refusals  one verdict line each, and nothing written.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { AoeRoute } from '../../src/lib/aoe-route-assignment.js';
@@ -252,12 +253,21 @@ describe('AC1.3 every refusal prints one verdict and writes nothing', () => {
 
   it('SEALED by the clock to the millisecond, before ρ̂ or the store is opened', async () => {
     const w = world(), until = LOOP_G.liveSealUntilMs;
-    expect(GATE_REGISTERED.liveSealUntilMs).toBe(Date.parse('2027-01-24T10:15:00Z'));
+    expect(GATE_REGISTERED.liveSealUntilMs).toBe(Date.parse('2027-01-17T10:00:00Z'));
     const r = await ran(w.deps({ nowMs: until - 1, rhoFile: '/nonexistent', R: null }));
-    expect(r.line).toBe('AOE_LOOP_VERDICT=SEALED — no live window is read before 2027-01-24T10:15:00.000Z; nothing read or written');
+    expect(r.line).toBe('AOE_LOOP_VERDICT=SEALED — no live window is read before 2027-01-17T10:00:00.000Z; nothing read or written');
     expect(r.log).toEqual([r.line]);
     expect(w.opened()).toBe(0);
     expect((await ran(w.deps({ nowMs: until }))).line).not.toMatch(/SEALED/);
+    expect(w.opened()).toBe(1);
+  });
+
+  it('the boundary pair, by the instant itself (AOE-LIVE-SEAL-LIFT-W1): SEALED at 2027-01-17T09:59:59.999Z, read at 10:00:00Z', async () => {
+    const w = world();
+    const before = await ran(w.deps({ nowMs: Date.parse('2027-01-17T09:59:59.999Z'), rhoFile: '/nonexistent', R: null }));
+    expect(before.line).toBe('AOE_LOOP_VERDICT=SEALED — no live window is read before 2027-01-17T10:00:00.000Z; nothing read or written');
+    expect(w.opened()).toBe(0);
+    expect((await ran(w.deps({ nowMs: Date.parse('2027-01-17T10:00:00Z') }))).line).not.toMatch(/SEALED/);
     expect(w.opened()).toBe(1);
   });
 
@@ -529,5 +539,37 @@ describe('migration 063: one insert-only table beside 060 and 062', () => {
     await put('live-2027-12-31', NIGHT); await put('live-2027-01-01', NIGHT + 1);
     expect(await pgLoopStore(db).newestRun()).toEqual({ runId: 'live-2027-01-01', scoredAtMs: NIGHT + 1 });
     await pg.close();
+  });
+});
+
+// ══ the wrapper's seal (AOE-LIVE-SEAL-LIFT-W1) ══════════════════════════════════════════════════════════════════════
+describe('ops/cron/aoe-loop.sh: the seal\'s end is where its 8-day stale clock starts (AOE_LOOP_NOW_S)', () => {
+  // The wrapper judges no seal itself (the loop does, in the container); its clock is whole seconds, read only by
+  // aoe_loop_stale, which counts from the later of the last RECORDED cycle and SEAL_END. With no cycle ever recorded,
+  // the page's boundary is SEAL_END + 8 d: 2027-01-25T10:00:00Z.
+  it('no cycle recorded: no page at 2027-01-25T09:59:59Z, a page at 10:00:00Z naming the seal\'s end 2027-01-17T10:00:00Z', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aoe-loop-seal.'));
+    try {
+      mkdirSync(join(dir, 'bin'));
+      const exe = (f: string, body: string): void => { writeFileSync(join(dir, f), `#!/usr/bin/env bash\n${body}\n`); chmodSync(join(dir, f), 0o755); };
+      exe('bin/docker', 'exit 1'); // the container is down: the wrapper ends INDETERMINATE without the loop
+      exe('send.sh', `{ echo "CALL $*"; case "$*" in --*) ;; *) cat;; esac; } >> "${join(dir, 'pages')}"`);
+      const run = (iso: string) => {
+        rmSync(join(dir, 'pages'), { force: true });
+        const r = spawnSync('bash', [join(ROOT, 'ops/cron/aoe-loop.sh')], {
+          encoding: 'utf8', env: {
+            ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, AOE_LOOP_SEND: join(dir, 'send.sh'), AOE_LOOP_STATE: join(dir, 'state'),
+            AOE_LOOP_NOW_S: String(Date.parse(iso) / 1000), AOE_LOOP_RESULT_LOG_DIR: join(ROOT, 'ops/monitoring'), CANARY_RESULT_LOG_PATH: join(dir, 'results.jsonl'),
+          },
+        });
+        return { code: r.status, verdicts: r.stdout.split('\n').filter((l) => VERDICT.test(l)), pages: existsSync(join(dir, 'pages')) ? readFileSync(join(dir, 'pages'), 'utf8') : '' };
+      };
+      const before = run('2027-01-25T09:59:59Z'), at = run('2027-01-25T10:00:00Z');
+      for (const r of [before, at]) expect([r.code, r.verdicts]).toEqual([3, [expect.stringMatching(/^AOE_LOOP_VERDICT=INDETERMINATE — container \S+ is not running$/)]]);
+      expect(before.pages).toBe('');
+      expect(at.pages).toContain('CALL aoe_loop_stale CRITICAL_PERSISTENT -');
+      expect(at.pages).toContain('last RECORDED never, the seal ended 2027-01-17T10:00:00Z');
+      expect(existsSync(join(dir, 'state'))).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

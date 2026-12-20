@@ -14,15 +14,15 @@
 #   --dry-run     write nothing (never WROTE)
 #
 # ── Seals, refused in code (src/scripts/expectancy/registry/registry-spec.ts sealOf) ───────────────────────────
-# No live outcome before 2027-01-24T10:00Z; no regime-filter condition on rows dated from 2026-11-01 before
+# No live outcome before 2027-01-17T10:00Z; no regime-filter condition on rows dated from 2026-11-01 before
 # 2027-06-16T00:00Z. Until then a run prints CONDITION_SCORER_VERDICT=SEALED, exits 3 and writes nothing.
 #
 # ── Schedule, and running it by hand ────────────────────────────────────────
 # NOT scheduled yet: AOE-CONDITION-NIGHTLY-W1 CH3 installs the nightly line, at its date, with its own inventory and
-# interlock rows. Before 2027-01-24T10:00Z a hand run is SEALED and writes nothing. From that instant the code lifts
-# the date seal on the clock alone, but the arc's seal ALSO needs both one-shot reads recorded in the ledger (B-DIR v3
-# FULL and AOE-ADS1-FORWARD-READ-W1 — CH4's date rule): do not run it by hand, dry run included, until both entries
-# exist. A run reads outcomes, dry run included. The store is insert-only (060: INSERT … ON CONFLICT DO NOTHING; 062:
+# interlock rows. Before 2027-01-17T10:00Z a hand run is SEALED and writes nothing. From that instant the code lifts
+# the date seal on the clock alone, but the arc's seal ALSO needs B-DIR v3 FULL recorded in the ledger (ruling
+# 2026-12-20: the arc installs the nightly only after it): do not run it by hand, dry run included, until that entry
+# exists. A run reads outcomes, dry run included. The store is insert-only (060: INSERT … ON CONFLICT DO NOTHING; 062:
 # plain INSERTs of whole rows, never a rewrite): a rerun keeps every stored row and reads it back, and
 # a rerun writes only what the run before it left unscored (a condition whose archive load failed, named by that
 # run's INDETERMINATE token) or left unsimulated. So rerun after such a token; the read has happened either way.
