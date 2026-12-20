@@ -18,9 +18,11 @@ implements them and never retunes them. owed-read-runner.py runs it once READ_AT
   4 FLAG              FAIL           100 x (k_A/n_A - k_B/n_B) >= +10, exactly (fractions, nothing rounded first). The
                                      runner pages once; the page shows the delta with n per arm
   5 PASS              PASS           otherwise; carries interval_excludes_+10 = (Newcombe upper bound < +10 points)
-  Every verdict but UNREADABLE carries n per arm and the pre-registration's "Always reported" list; an UNREADABLE
-  attempt carries no figure. The verdict is the FIRST attempt that read the store (one not ending UNREADABLE): the
-  runner retries every INDETERMINATE, and each later attempt is a re-read, disclosed, never the verdict (prereg §8 D3).
+  Every attempt whose auditor report parsed carries n per arm and the pre-registration's "Always reported" list. That
+  includes UNREADABLE because only Stripe could not be read, with `m3: {"state": "UNREAD"}` and nothing decided. An
+  attempt that failed before the auditor's report parsed carries no figure. The verdict is the FIRST attempt whose
+  state is a §6 verdict (INSTRUMENT_DARK, NOT_IDENTIFIABLE, FLAG or PASS): the runner retries every INDETERMINATE, and
+  each later attempt is a re-read, disclosed, never the verdict (prereg §8 D3).
 
 NOTHING BEFORE READ_AT. A run whose --now OR whose own clock is before READ_AT prints `OWED_READ_NOTE reason=not_due`
 and INDETERMINATE (exit 3) having run no auditor and asked Stripe nothing. The clock is read too, so a sandbox run's
@@ -411,12 +413,23 @@ def day_share(n_day, n):
     return {"n_day": n_day, "n": n, "share": round(n_day / n, 4) if n else None}
 
 
+def report_m3(m3, n_a):
+    """M3's part of the report; `m3` None is a Stripe leg that could not be read (review 1 F2)."""
+    if m3 is None:
+        return {"state": "UNREAD"}
+    g = garwood(len(m3["counted"]))
+    return {"state": "READ", "label": M3_LABEL, "count": len(m3["counted"]), "garwood": [round(g[0], 3), round(g[1], 3)],
+            "ended_within_24h": len(m3["ended_within_24h"]), "tg_check_before_t3": m3["before_t3"],
+            "floor_met": n_a >= FLOOR_PER_ARM, "dates": sorted(m3["counted"]),
+            "ended_within_24h_dates": sorted(m3["ended_within_24h"])}
+
+
 def report(state, dark, c, m3, deploys):
-    """Prereg §6 "Always reported", whatever the verdict, with n per arm beside every share."""
+    """Prereg §6 "Always reported", whatever the verdict, with n per arm beside every share. With M3 unread the
+    state is UNREADABLE and the bot's half is still reported."""
     n_a, k_a, n_b, k_b = c["n_A"], c["k_A"], c["n_B"], c["k_B"]
     exact = 100 * (Fraction(k_a, n_a) - Fraction(k_b, n_b)) if n_a and n_b else None
     nc = newcombe(k_a, n_a, k_b, n_b)
-    g = garwood(len(m3["counted"]))
     m = {
         "state": state, "n_A": n_a, "n_B": n_b, "k_A": k_a, "k_B": k_b,
         "m1_A": share(k_a, n_a), "m1_B": share(k_b, n_b),
@@ -426,10 +439,7 @@ def report(state, dark, c, m3, deploys):
         "m2": ({"state": "M2_DARK", "n": n_a} if c["check_rows_since_t3"] == 0
                else dict(share(c["m2_k_A"], n_a), state="READ")),
         "check_rows_before_t3": c["check_rows_before_t3"],
-        "m3": {"label": M3_LABEL, "count": len(m3["counted"]), "garwood": [round(g[0], 3), round(g[1], 3)],
-               "ended_within_24h": len(m3["ended_within_24h"]), "tg_check_before_t3": m3["before_t3"],
-               "floor_met": n_a >= FLOOR_PER_ARM, "dates": sorted(m3["counted"]),
-               "ended_within_24h_dates": sorted(m3["ended_within_24h"])},
+        "m3": report_m3(m3, n_a),
         "detected_new": c["detected_new"], "detected_new_with_moment": c["detected_new_with_moment"],
         "blocked_private_in_read_span": c["blocked_private_in_read_span"],
         "max_day_share_A": day_share(c["max_day_n_A"], n_a), "max_day_share_B": day_share(c["max_day_n_B"], n_b),
@@ -439,7 +449,8 @@ def report(state, dark, c, m3, deploys):
         # The runner's page prints each leg's verdict and its first three int/str values, keys sorted: these three.
         "legs": {"m1": {"verdict": state, "delta_points": "undefined" if exact is None else "%.4f" % float(exact),
                         "n_A": n_a, "n_B": n_b}},
-        "verdict_rule": "the first attempt not ending UNREADABLE is the verdict; later attempts are re-reads (D3)",
+        "verdict_rule": "the verdict is the first attempt whose state is INSTRUMENT_DARK, NOT_IDENTIFIABLE, FLAG or "
+                        "PASS; later attempts are re-reads (D3)",
     }
     if dark:
         m["dark"] = dark
@@ -491,10 +502,21 @@ def run(now, anchors_json, sandbox=False, env=None, clock=time.time, key_of=None
         argv, replaced = auditor_argv("read", env)
         metrics["auditor"] = "replaced" if replaced else "default"
         counts = parse_auditor(run_auditor(argv), "read")
-        pp = load_prepaid()
-        m3 = read_m3(pp, key_of or pp.container_key, handlers)
-        state, dark = decide(counts)
-        return VERDICT_OF[state], fit(dict(metrics, **report(state, dark, counts, m3, bot_deploys(listdir)))), []
+        # From here the bot's half is read, so every attempt reports it (prereg §6 "Always reported"). A Stripe leg
+        # that cannot be read is §6 rule 1, UNREADABLE, and nothing is decided on the rest.
+        try:
+            pp = load_prepaid()
+            m3 = read_m3(pp, key_of or pp.container_key, handlers)
+        except (Unread, Refuted) as e:
+            unread = fold(e)
+        except Exception as e:  # noqa: BLE001 — the type alone: a message can quote a request header
+            unread = "M3: fault %s" % type(e).__name__
+        else:
+            state, dark = decide(counts)
+            return VERDICT_OF[state], fit(dict(metrics, **report(state, dark, counts, m3, bot_deploys(listdir)))), []
+        carried = report("UNREADABLE", [], counts, None, bot_deploys(listdir))
+        return "INDETERMINATE", fit(dict(metrics, reason=unread if unread.startswith("M3: ") else "M3: " + unread,
+                                         **carried)), []
     except (Unread, Refuted) as e:
         reason = fold(e)
     except Exception as e:  # noqa: BLE001 — it verified nothing. The type alone: a message can quote a request header
@@ -605,7 +627,7 @@ def instrument_check(env=None, registry=None, key_of=None, handlers=()):
 # ── Self-test (hermetic: the auditor is a stub command, Stripe is prepaid-first-120d's in-memory fake) ──
 
 # Floor = the measured check count, so removing any scenario trips it.
-_SELF_TEST_MIN_CHECKS = 113
+_SELF_TEST_MIN_CHECKS = 115
 # What CH3's gate greps a host smoke for: an outcome figure printed before READ_AT.
 FIGURE_RE = re.compile(r"(^|[^a-z_])(n_A|k_A|n_B|k_B)=|delta=", re.M)
 
@@ -811,22 +833,40 @@ def self_test():
               lambda: v == "INDETERMINATE" and m["state"] == "UNREADABLE" and "n_A" not in m and not sent
               and sorted(m) == ["auditor", "now", "owner_wave", "read_at", "reason", "sandbox", "state"])
 
-    # ── UNREADABLE: Stripe ──
+    # ── UNREADABLE: Stripe, after the auditor's report parsed (review 1 F2: prereg §6 "Always reported") ──
+    def carried(m):
+        """The bot's half of the report is there, M3 is UNREAD, and nothing decides: no dark, no qualifier."""
+        return (m["state"] == "UNREADABLE" and m["m3"] == {"state": "UNREAD"}
+                and (m["n_A"], m["k_A"], m["n_B"], m["k_B"]) == (60, 5, 40, 4)
+                and m["m1_A"]["k"] == 5 and m["delta"]["exact"] == "-5/3" and m["m2"]["state"] == "READ"
+                and m["detected_new"] == 6 and m["bot_deploys"]["stamps"]
+                and m["legs"] == {"m1": {"verdict": "UNREADABLE", "delta_points": "-1.6667", "n_A": 60, "n_B": 40}}
+                and not {"dark", "interval_excludes_+10", "record_says"} & set(m))
     v, m, _, sent = read(key_of=lambda: pp.container_key(lambda *a, **k: subprocess.CompletedProcess(a, 0, b"")))
-    check("UNREADABLE: no live Stripe key; Stripe not asked, no figure recorded",
-          lambda: v == "INDETERMINATE" and m["state"] == "UNREADABLE" and "key" in m["reason"] and not sent
-          and "n_A" not in m)
+    check("UNREADABLE: no live Stripe key; Stripe not asked; the report is carried with m3 UNREAD",
+          lambda: v == "INDETERMINATE" and "key" in m["reason"] and m["reason"].startswith("M3: ") and not sent
+          and carried(m))
     for status in (401, 500):
-        v, m, _, _ = read([subscription(due - 86400 * 30)],
-                          answer=lambda n, r, s=status: (s, b'{"error":{"message":"LEAK"}}', {}))
-        check("UNREADABLE: Stripe answers %d; its words are not repeated" % status,
-              lambda: v == "INDETERMINATE" and "HTTP %d" % status in m["reason"] and "LEAK" not in metrics_json(m))
+        v, m, _, sent = read([subscription(due - 86400 * 30)],
+                             answer=lambda n, r, s=status: (s, b'{"error":{"message":"LEAK"}}', {}))
+        check("UNREADABLE: a good auditor, then Stripe answers %d: the report is carried with m3 UNREAD; Stripe's "
+              "words are not repeated" % status,
+              lambda: v == "INDETERMINATE" and "HTTP %d" % status in m["reason"] and "LEAK" not in metrics_json(m)
+              and sent and carried(m))
     v, m, _, _ = read(answer=lambda n, r: (200, b'{"data":[]}', {}))
-    check("UNREADABLE: a Stripe page that does not say whether more follow",
-          lambda: v == "INDETERMINATE" and m["state"] == "UNREADABLE")
+    check("UNREADABLE: a Stripe page that does not say whether more follow; the report is carried",
+          lambda: v == "INDETERMINATE" and carried(m))
     v, m, _, _ = read(answer=lambda n, r: (_ for _ in ()).throw(RuntimeError("Bearer " + key)))
-    check("UNREADABLE: a fault that quotes the key is reported by its type alone",
-          lambda: v == "INDETERMINATE" and key not in metrics_json(m))
+    check("UNREADABLE: a fault in M3 that quotes the key is reported by its type alone; the report is carried",
+          lambda: v == "INDETERMINATE" and key not in metrics_json(m) and m["reason"] == "M3: fault RuntimeError"
+          and carried(m))
+    v, m, _, _ = read(answer=lambda n, r: (500, b"{}", {}), c=counts(n_A=12, k_A=1))
+    check("UNREADABLE outranks NOT_IDENTIFIABLE: an arm under 30 and Stripe unread is UNREADABLE, never a §6 verdict",
+          lambda: v == "INDETERMINATE" and m["state"] == "UNREADABLE" and m["n_A"] == 12 and "dark" not in m)
+    v, m, _, _ = read()
+    check("the report names the D3 rule: the verdict is the first attempt whose state is a §6 verdict",
+          lambda: m["verdict_rule"] == "the verdict is the first attempt whose state is INSTRUMENT_DARK, "
+          "NOT_IDENTIFIABLE, FLAG or PASS; later attempts are re-reads (D3)" and m["m3"]["state"] == "READ")
 
     # ── §6 rules 2-5, the single derivation ──
     flag_exact = counts(n_A=30, k_A=9, n_B=30, k_B=6)                 # 0.3 - 0.2: float says 9.999..., exactly 10

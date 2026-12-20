@@ -19,8 +19,9 @@ owed-read-runner.py runs it hourly while it is due, and it prints
 
 It prints booleans, never a count and never a chat. THE AUDITOR is check_read, run as in owed-read-tg-check-60d.py,
 whose plumbing it imports from beside itself (one pinned copy of check_read's output). THE JOURNAL is read by this
-process (root: the bot's user cannot read the system journal); only the time of each `check_answered` line is looked
-at, and nothing of a message is kept or printed. TG_CHECK_AUDITOR and TG_CHECK_JOURNAL replace either command (test
+process (root: the bot's user cannot read the system journal), with `--grep=check_answered` so it is bounded by the
+answers and not by the unit's whole log; journalctl's exit 1 with no output at all is its "no match". Only the time of
+each `check_answered` line is looked at, and nothing of a message is kept or printed. TG_CHECK_AUDITOR and TG_CHECK_JOURNAL replace either command (test
 seams); the metrics say whether either was replaced. Stdlib only.
 
     owed-read-tg-check-first-answer.py --run --now EPOCH [--sandbox] < anchors.json   (the runner)
@@ -50,7 +51,11 @@ ANSWER_AFTER = "2026-12-20T11:53:00Z"   # after T3's own smoke call (11:48:40Z):
 ANSWER_AGE_S = 3600                     # the row lands before the log line; an hour is the margin P5 set
 ANSWERED = '"event": "check_answered"'  # check.py logs json.dumps({"event": "check_answered", ...}) once delivered
 JOURNAL_ENV = "TG_CHECK_JOURNAL"
-JOURNAL_DEFAULT = "/usr/bin/journalctl -u algovault-bot.service -o json --output-fields=MESSAGE --no-pager"
+# --grep keeps the read bounded by the answers, not by the unit's whole log since ANSWER_AFTER (review 1 F6). Measured
+# on signal-1 (systemd 255 +PCRE2, 2026-12-20): a match exits 0; NO match exits 1 with no output on either stream; a
+# bad pattern or directory exits 1 with a line on stderr. run_journal reads exactly that.
+JOURNAL_DEFAULT = ("/usr/bin/journalctl -u algovault-bot.service -o json --output-fields=MESSAGE --no-pager"
+                   " --grep=check_answered")
 JOURNAL_TIMEOUT_S = 60
 DIGITS = re.compile(r"^[0-9]+$")
 
@@ -104,6 +109,8 @@ def run_journal(argv):
         raise Unread("the journal read exceeded %ds" % JOURNAL_TIMEOUT_S) from None
     except (OSError, subprocess.SubprocessError) as e:
         raise Unread("the journal could not be read: %s" % type(e).__name__) from None
+    if p.returncode == 1 and not p.stdout and not p.stderr:
+        return ""                              # --grep matched nothing: no answer yet, never an unread journal
     if p.returncode != 0:
         raise Unread("the journal read exited %d" % p.returncode)
     return p.stdout
@@ -191,7 +198,7 @@ def emit(verdict, metrics):
 # ── Self-test (hermetic: the auditor and the journal are stub commands; nothing opens a database or the journal) ──
 
 # Floor = the measured check count, so removing any scenario trips it.
-_SELF_TEST_MIN_CHECKS = 45
+_SELF_TEST_MIN_CHECKS = 48
 
 
 def self_test():
@@ -256,9 +263,11 @@ def self_test():
     check("the rule: a journal answer later than 2026-12-20T11:53:00Z and at least 1 h old; exit codes 0/1/3",
           lambda: (ANSWER_AFTER, ANSWER_AGE_S) == ("2026-12-20T11:53:00Z", 3600)
           and EXIT_FOR == {"PASS": 0, "FAIL": 1, "INDETERMINATE": 3})
-    check("the default journal read: the bot's unit, as JSON, MESSAGE only, since ANSWER_AFTER",
+    check("the default journal read: the bot's unit, as JSON, MESSAGE only, check_answered lines only, since "
+          "ANSWER_AFTER",
           lambda: journal_argv({}) == (["/usr/bin/journalctl", "-u", "algovault-bot.service", "-o", "json",
-                                        "--output-fields=MESSAGE", "--no-pager", "--since=@%d" % after], False))
+                                        "--output-fields=MESSAGE", "--no-pager", "--grep=check_answered",
+                                        "--since=@%d" % after], False))
     check("TG_CHECK_JOURNAL replaces the command, the bound still appended; an empty one does not",
           lambda: journal_argv({JOURNAL_ENV: "cat x"}) == (["cat", "x", "--since=@%d" % after], True)
           and journal_argv({JOURNAL_ENV: " "})[1] is False)
@@ -300,8 +309,9 @@ def self_test():
                             "check_failed", "check_undelivered", "check_capped", "check_send_failed"))),
                         ("a line whose MESSAGE is null", (line(now - 7200, message=None, MESSAGE=None),)),
                         ("a line with no MESSAGE", (json.dumps({"__REALTIME_TIMESTAMP": str((now - 7200) * 10 ** 6)}),)),
-                        ("an empty journal", ())):
-        v, m = read(dict(auditor(), **journal(*lines)))
+                        ("an empty journal", ()),
+                        ("journalctl --grep matching nothing: exit 1, no output at all", None)):
+        v, m = read(dict(auditor(), **(journal(rc=1) if lines is None else journal(*lines))))
         check("INDETERMINATE (pending): " + name,
               lambda v=v, m=m: v == "INDETERMINATE" and m.get("answered_an_hour_ago") is False
               and m["reason"].startswith("pending") and m["legs"]["first_answer"]["journal_answer"] == "false")
@@ -311,7 +321,10 @@ def self_test():
                       ("a journal line that is not an object", journal("[1]")),
                       ("a journal entry without its time", journal(json.dumps({"MESSAGE": "x"}))),
                       ("a journal time that is not digits", journal(json.dumps({"__REALTIME_TIMESTAMP": "1e6"}))),
-                      ("a journal read that exits 1", journal(line(now - 7200), rc=1)),
+                      ("a journal read that exits 1 with output", journal(line(now - 7200), rc=1)),
+                      ("a journal read that exits 1 with an error (a bad pattern, a bad directory)",
+                       stub(JOURNAL_ENV, "", 1, "Failed to compile pattern")),
+                      ("a journal read that exits 2 with nothing", journal(rc=2)),
                       ("a journal that cannot be run", {JOURNAL_ENV: "/nonexistent/journalctl"})):
         v, m = read(dict(auditor(), **env))
         check("INDETERMINATE (unread): " + name,
