@@ -3,7 +3,7 @@
  * (TRADIFI-SIGNAL-HARDENING-W1, R1/R7).
  *
  * Covers: weekend/RTH/holiday/extended for EQUITY (via America/New_York, DST-
- * aware), KR_EQUITY + COMMODITY weekend-level, PREMARKET, CRYPTO, the
+ * aware), KR_EQUITY + INTL_EQUITY + COMMODITY weekend-level, PREMARKET, CRYPTO, the
  * note-gating contract, and the holiday-table staleness canary.
  */
 import { describe, it, expect } from 'vitest';
@@ -12,7 +12,10 @@ import {
   isClosedState,
 } from '../../src/lib/market-sessions.js';
 import {
+  ASSET_CLASSES,
+  ASSET_CLASS_TAXONOMY,
   US_MARKET_HOLIDAYS,
+  classesInFamilies,
   isUsMarketHoliday,
   latestHolidayYear,
 } from '../../src/lib/market-sessions-constants.js';
@@ -94,6 +97,30 @@ describe('classifyUnderlyingSession — other classes', () => {
     const wkdy = classifyUnderlyingSession({ assetClass: 'COMMODITY', at: new Date('2026-06-10T15:00:00Z') });
     expect(wknd.state).toBe('CLOSED_WEEKEND');
     expect(wkdy.state).toBe('OPEN_REGULAR');
+  });
+});
+
+describe('INTL_EQUITY — a stock on a market that has no class of its own (Japan, Taiwan, …)', () => {
+  it('sits between CN_EQUITY and COMMODITY: equity family, weekend-level session, TradFi funding', () => {
+    expect(ASSET_CLASSES).toEqual([
+      'CRYPTO', 'EQUITY', 'KR_EQUITY', 'HK_EQUITY', 'CN_EQUITY', 'INTL_EQUITY', 'COMMODITY', 'INDEX', 'FX', 'PREMARKET',
+    ]);
+    expect(ASSET_CLASS_TAXONOMY.INTL_EQUITY).toEqual({ family: 'EQUITY', session: 'WEEKEND_LEVEL', funding: 'TRADFI_AGGREGATE' });
+    expect(classesInFamilies(['EQUITY'])).toEqual(['EQUITY', 'KR_EQUITY', 'HK_EQUITY', 'CN_EQUITY', 'INTL_EQUITY']); // the scan's `equity` filter
+  });
+
+  it('never follows US hours: no extended session, no NYSE holiday, no US note', () => {
+    const at = (iso: string) => classifyUnderlyingSession({ assetClass: 'INTL_EQUITY', at: new Date(iso) });
+    const usAt = (iso: string) => classifyUnderlyingSession({ assetClass: 'EQUITY', at: new Date(iso) }).state;
+    expect(usAt('2026-12-22T03:00:00Z')).toBe('OPEN_EXTENDED'); // Tokyo trades; New York doesn't
+    expect(at('2026-12-22T03:00:00Z')).toEqual({ state: 'OPEN_REGULAR', note: '' });
+    expect(usAt('2026-12-25T03:00:00Z')).toBe('OPEN_EXTENDED');
+    expect(usAt('2026-12-25T15:00:00Z')).toBe('CLOSED_HOLIDAY');
+    expect(at('2026-12-25T15:00:00Z')).toEqual({ state: 'OPEN_REGULAR', note: '' });
+    const weekend = at('2026-12-19T12:00:00Z'); // Saturday
+    expect(weekend.state).toBe('CLOSED_WEEKEND');
+    expect(weekend.note).toMatch(/weekend-level approximation/);
+    expect(weekend.note).not.toMatch(/US|NYSE/);
   });
 });
 

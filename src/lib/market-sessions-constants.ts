@@ -21,10 +21,12 @@
  * The underlying asset classes we session/tier-classify. CRYPTO = 24/7.
  * INDEX + FX added by OPS-TIER-CLASSIFIER-XVENUE-W1 (Gate `indices`/`forex`, BingX
  * `NCSI`/`NCFX`, MEXC index/forex zones); HK_EQUITY + CN_EQUITY by
- * OPS-ASSET-CLASS-TOTALITY-W1 (Binance `underlyingType`). Every non-CRYPTO class ⇒ Tier 3.
+ * OPS-ASSET-CLASS-TOTALITY-W1 (Binance `underlyingType`); INTL_EQUITY by
+ * OPS-ASSET-CLASS-TOTALITY-W3: a stock on a market with no class of its own here (Japan, Taiwan,
+ * …), so nothing claims US hours for it. Every non-CRYPTO class ⇒ Tier 3.
  */
 export type AssetClass =
-  | 'CRYPTO' | 'EQUITY' | 'KR_EQUITY' | 'HK_EQUITY' | 'CN_EQUITY'
+  | 'CRYPTO' | 'EQUITY' | 'KR_EQUITY' | 'HK_EQUITY' | 'CN_EQUITY' | 'INTL_EQUITY'
   | 'COMMODITY' | 'INDEX' | 'FX' | 'PREMARKET';
 
 /** The family a class belongs to — what the `assetClass` scan filters and the funding note read. */
@@ -44,8 +46,8 @@ export interface AssetClassTraits {
  * THE taxonomy (OPS-ASSET-CLASS-TOTALITY-W1). Every consumer — scan filters, session model,
  * funding path, funding note — derives from this one table, so a new class is ONE row and
  * tsc refuses a class without one. Key ORDER is data: it drives the public docs cell and
- * every derived list (`ASSET_CLASSES`), pinned by `tests/unit/asset-class-taxonomy.test.ts`.
- * The traits reproduce the pre-wave behaviour exactly; HK/CN_EQUITY take KR_EQUITY's.
+ * every derived list (`ASSET_CLASSES`), pinned by `tests/scan-market-regimes.test.ts`.
+ * The traits reproduce the pre-wave behaviour exactly; HK/CN/INTL_EQUITY take KR_EQUITY's.
  */
 export const ASSET_CLASS_TAXONOMY: Readonly<Record<AssetClass, AssetClassTraits>> = {
   CRYPTO:    { family: 'CRYPTO',    session: 'ALWAYS_OPEN',   funding: 'CRYPTO_XVENUE' },
@@ -53,6 +55,7 @@ export const ASSET_CLASS_TAXONOMY: Readonly<Record<AssetClass, AssetClassTraits>
   KR_EQUITY: { family: 'EQUITY',    session: 'WEEKEND_LEVEL', funding: 'TRADFI_AGGREGATE' },
   HK_EQUITY: { family: 'EQUITY',    session: 'WEEKEND_LEVEL', funding: 'TRADFI_AGGREGATE' },
   CN_EQUITY: { family: 'EQUITY',    session: 'WEEKEND_LEVEL', funding: 'TRADFI_AGGREGATE' },
+  INTL_EQUITY: { family: 'EQUITY',  session: 'WEEKEND_LEVEL', funding: 'TRADFI_AGGREGATE' },
   COMMODITY: { family: 'COMMODITY', session: 'WEEKEND_LEVEL', funding: 'TRADFI_AGGREGATE' },
   INDEX:     { family: 'INDEX',     session: 'UNMODELED',     funding: 'CRYPTO_XVENUE' },
   FX:        { family: 'FX',        session: 'UNMODELED',     funding: 'CRYPTO_XVENUE' },
@@ -124,8 +127,8 @@ export const VENUE_TAG_CLASS = {
     stockindex: { cls: 'INDEX', level: 2 },
     hkstocks: { cls: 'HK_EQUITY', level: 2 },
     usstocks: { cls: 'EQUITY', level: 2 },
-    jpstocks: { cls: 'EQUITY', level: 1 },
-    twstocks: { cls: 'EQUITY', level: 1 },
+    jpstocks: { cls: 'INTL_EQUITY', level: 2 },
+    twstocks: { cls: 'INTL_EQUITY', level: 2 },
     etf: { cls: 'EQUITY', level: 1 },
     stock: { cls: 'EQUITY', level: 1 },
     tradfi: { cls: 'EQUITY', level: 0 },
@@ -224,14 +227,14 @@ export const VENUE_TAG_CLASS = {
   // 2026-11-12: 193 of 712 USDT perps are not CRYPTO). The detector's tag is PRE_MARKET for a pre-market
   // stock (OpenAI, Anthropic, OURA, MOONSHOT), else the stock's market, else the asset class; a CRYPTO
   // pre-market contract is a pre-launch token (BP, PREDICT). A market row names class and market
-  // (level 2), as MEXC's do, except JP: the taxonomy has no Japanese class (MEXC `jpstocks` is level 1).
+  // (level 2), as MEXC's do.
   KUCOIN: {
     CRYPTO: 'CRYPTO',
     PRE_MARKET: { cls: 'PREMARKET', level: 2 },
     'US.STOCK': { cls: 'EQUITY', level: 2 },
     'HK.STOCK': { cls: 'HK_EQUITY', level: 2 },
     'KR.STOCK': { cls: 'KR_EQUITY', level: 2 },
-    'JP.STOCK': { cls: 'EQUITY', level: 1 },
+    'JP.STOCK': { cls: 'INTL_EQUITY', level: 2 },
     METAL: { cls: 'COMMODITY', level: 2 },
     COMMODITY: { cls: 'COMMODITY', level: 2 },
   },
@@ -369,10 +372,12 @@ export const STATIC_ASSET_CLASS_MAP: Record<string, AssetClass> = {
   USAR: 'EQUITY', LITE: 'EQUITY', GLW: 'EQUITY', // GLW (Corning): OPS-TIER-CLASSIFIER-XVENUE-W1 verified canonical (venue-less seed)
   SPY: 'EQUITY', QQQ: 'EQUITY', SP500: 'EQUITY', VIX: 'EQUITY',
   XLE: 'EQUITY', URNM: 'EQUITY',
-  // ── KR_EQUITY: Korean/Japanese single-names + Asia indices/ETFs (weekend-level v1) ──
+  // ── KR_EQUITY: Korean single-names + Asia indices/ETFs (weekend-level v1) ──
   SMSN: 'KR_EQUITY', SAMSUNG: 'KR_EQUITY', SKHX: 'KR_EQUITY', SKHYNIX: 'KR_EQUITY',
-  HYUNDAI: 'KR_EQUITY', SOFTBANK: 'KR_EQUITY', KIOXIA: 'KR_EQUITY',
+  HYUNDAI: 'KR_EQUITY',
   JP225: 'KR_EQUITY', KR200: 'KR_EQUITY', EWY: 'KR_EQUITY', EWJ: 'KR_EQUITY',
+  // ── INTL_EQUITY: Tokyo single-names (weekend-level v1) ──
+  SOFTBANK: 'INTL_EQUITY', KIOXIA: 'INTL_EQUITY',
   // ── COMMODITY (weekend-level v1) ──
   GOLD: 'COMMODITY', SILVER: 'COMMODITY', PLATINUM: 'COMMODITY', PALLADIUM: 'COMMODITY',
   COPPER: 'COMMODITY', NATGAS: 'COMMODITY', CL: 'COMMODITY', BRENTOIL: 'COMMODITY',

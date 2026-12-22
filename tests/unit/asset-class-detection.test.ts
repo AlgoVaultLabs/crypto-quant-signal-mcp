@@ -146,6 +146,23 @@ describe('engine — never dropped, refinement guards, the ledger', () => {
     expect(getAssetClass('FOO', 'BITGET')).toBe('COMMODITY');
   });
 
+  it('a Japanese or Taiwanese label names INTL_EQUITY, and names it on the exchanges that only say "stock"', () => {
+    _loadVenueRecordsForTest({
+      MEXC: [['TOYOTASTOCK_USDT', 'jpstocks'], ['MEDIATEKSTOCK_USDT', 'twstocks']],
+      KUCOIN: [['NINTENDOUSDTM', 'JP.STOCK'], ['SONYUSDTM', 'US.STOCK']], // a coin the static seed does not know
+      BYBIT: [['NINTENDOUSDT', 'stock'], ['TOYOTASTOCKUSDT', 'stock']],
+      WEEX: [['MEDIATEKUSDT', 'Stocks'], ['MEDIATEKSTOCKUSDT', 'Stocks']],
+      GATE: [['SONY_USDT', 'stocks']],
+    });
+    for (const [coin, venue] of [['TOYOTASTOCK', 'MEXC'], ['MEDIATEKSTOCK', 'MEXC'], ['NINTENDO', 'KUCOIN'],
+      ['NINTENDO', 'BYBIT'], ['TOYOTASTOCK', 'BYBIT'], ['MEDIATEKSTOCK', 'WEEX']] as const) {
+      expect(getAssetClass(coin, venue), `${coin}@${venue}`).toBe('INTL_EQUITY');
+    }
+    // A stock its own exchange labels US keeps EQUITY, and names it elsewhere (Sony's New York line).
+    expect(getAssetClass('SONY', 'KUCOIN')).toBe('EQUITY');
+    expect(getAssetClass('SONY', 'GATE')).toBe('EQUITY');
+  });
+
   it('a level-2 clash keeps the own record and records a conflict', () => {
     _loadVenueRecordsForTest({ BINANCE: [['SPYUSDT', 'EQUITY']], GATE: [['SPY_USDT', 'indices']] });
     expect(getAssetClass('SPY', 'BINANCE')).toBe('EQUITY');
@@ -169,6 +186,10 @@ describe('engine — degradation', () => {
     expect(getAssetClass('ANTHROPIC', 'BINANCE')).toBe('PREMARKET');
     expect(getAssetClass('NOTATHING')).toBeNull();
     expect(getAssetClass('USDC')).toBe('CRYPTO');
+    for (const coin of ['SOFTBANK', 'KIOXIA']) expect(getAssetClass(coin), coin).toBe('INTL_EQUITY'); // Tokyo
+    for (const coin of ['SMSN', 'SAMSUNG', 'SKHX', 'SKHYNIX', 'HYUNDAI', 'JP225', 'KR200', 'EWY', 'EWJ']) {
+      expect(getAssetClass(coin), coin).toBe('KR_EQUITY');
+    }
   });
 
   it('one detector failing does not block the others; it is listed as failed', async () => {
@@ -424,7 +445,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     expect(getAssetClass('ACNX', 'KUCOIN')).toBe('EQUITY');
     expect(getAssetClass('SHEINHKD', 'KUCOIN')).toBe('HK_EQUITY');
     expect(getAssetClass('SAMSUNG', 'KUCOIN')).toBe('KR_EQUITY');
-    expect(getAssetClass('KIOXIA', 'KUCOIN')).toBe('KR_EQUITY'); // JP is level 1 (no Japanese class): the STATIC seed's market fills it
+    expect(getAssetClass('KIOXIA', 'KUCOIN')).toBe('INTL_EQUITY');
     expect(getAssetClass('OPENAI', 'KUCOIN')).toBe('PREMARKET');
     expect(getAssetClass('GOLD', 'KUCOIN')).toBe('COMMODITY');   // the adapter's alias → XAUTUSDTM
     expect(getAssetClass('XAUT', 'KUCOIN')).toBe('CRYPTO');      // the deny-list

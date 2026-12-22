@@ -18,7 +18,7 @@
  *    RTH 09:30–16:00 ET, extended 04:00–20:00 ET, weekend + NYSE full-holiday
  *    closures. Weekday overnight (20:00–04:00 ET) folds into OPEN_EXTENDED.
  *    1pm early-close days are treated as open (underlying still trades).
- *  - KR/HK/CN_EQUITY + COMMODITY are modeled at WEEKEND-LEVEL only (Sat/Sun closed,
+ *  - KR/HK/CN/INTL_EQUITY + COMMODITY are modeled at WEEKEND-LEVEL only (Sat/Sun closed,
  *    weekday open); intraday local-exchange hours + local holidays are NOT
  *    modeled in v1. The returned `note` names this simplification.
  *  - CRYPTO → ALWAYS_OPEN; PREMARKET → PREIPO_INTERNAL (no external market);
@@ -135,7 +135,7 @@ export function classifyUnderlyingSession(input: {
 
   const { weekday, isoDate, minutesOfDay } = nyParts(at);
 
-  // Weekend-level (KR/HK/CN equities, commodities): v1 weekend-level only (no intraday / holiday model).
+  // Weekend-level (KR/HK/CN/INTL equities, commodities): v1 weekend-level only (no intraday / holiday model).
   if (model === 'WEEKEND_LEVEL') {
     if (isWeekend(weekday)) {
       return { state: 'CLOSED_WEEKEND', note: NOTE_ASIA_WEEKEND_SIMPLIFIED };

@@ -533,8 +533,8 @@ export interface TradeCallResult {
     underlying_session: import('./lib/market-sessions.js').UnderlyingSessionState;
     /**
      * TRADIFI-SIGNAL-HARDENING-W1: TradFi funding interpretation note. OMITTED
-     * for CRYPTO / UNKNOWN (no annotation). Present for EQUITY / KR_EQUITY /
-     * COMMODITY / PREMARKET.
+     * for CRYPTO / UNKNOWN (no annotation). Present for the equity classes
+     * (EQUITY, KR/HK/CN/INTL_EQUITY), COMMODITY and PREMARKET.
      */
     funding_note?: string;
   };

@@ -255,9 +255,25 @@ describe('CH1.10 — every perp lands in its class, from its own venue’s recor
     expect(SNAP.ledger.venues.WEEX!.crypto).toBe(0);
   });
 
+  it('every stock MEXC or KuCoin labels Japanese or Taiwanese is INTL_EQUITY there, and nothing else is on those two', () => {
+    const labelled = { MEXC: ['jpstocks', 'twstocks'], KUCOIN: ['JP.STOCK'] } as const;
+    for (const v of ['MEXC', 'KUCOIN'] as const) {
+      const own = rowsWithTag(v, labelled[v]).map(([n]) => n).sort();
+      expect(own.length, v).toBeGreaterThan(0);
+      const read = [...SNAP.byNative.get(v)!.values()].filter((r) => r.cls === 'INTL_EQUITY').map((r) => r.native).sort();
+      expect(read, v).toEqual(expect.arrayContaining(own));
+      for (const native of read.filter((n) => !own.includes(n))) {
+        // Named by the other one's label, never by a US, Korean, Hong Kong or Chinese label of its own.
+        const tag = CENSUS.venues[v]!.find(([n]) => n === native)![1];
+        const row = (VENUE_TAG_CLASS[v] as Record<string, { level: number } | string>)[tag];
+        expect(typeof row === 'object' && row.level < 2, `${v} ${native} ${tag}`).toBe(true);
+      }
+    }
+  });
+
   it('an injected unknown tag (JP_EQUITY) lands by TAG_PATTERNS and in the ledger', () => {
     const snap = buildAssetClassSnapshot(records({ BINANCE: [['TOYOTAUSDT', 'JP_EQUITY']] }));
-    expect(assetClassIn(snap, 'TOYOTA', 'BINANCE')).toBe('EQUITY');
+    expect(assetClassIn(snap, 'TOYOTA', 'BINANCE')).toBe('INTL_EQUITY'); // its market from MEXC's `jpstocks`
     expect(snap.ledger.unmapped).toEqual([{ venue: 'BINANCE', tag: 'JP_EQUITY', natives: ['TOYOTAUSDT'] }]);
   });
 
