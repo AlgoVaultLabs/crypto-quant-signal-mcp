@@ -8,7 +8,7 @@
  */
 import { join } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderedRowText } from '../../scripts/check-mcp-client-copy.mjs';
 import { tutorialReaderText } from '../../scripts/lib/tutorial-markdown.mjs';
 import {
@@ -73,6 +73,53 @@ describe('every row prints its ways in or the safe line, never both and never ne
     for (const row of ROWS) {
       expect(withRouteState(withRouteState(row, at('safe')), at('ok')), row.slug).toEqual(withRouteState(row, at('ok')));
     }
+  });
+});
+
+describe('allowances', () => {
+  const PLANS_MODULE = '../../src/lib/plans.js';
+  type Plans = typeof import('../../src/lib/plans.js');
+  const labels = (p: Plans) => [
+    p.freeKeylessCallsLabel(), p.freeCallsLabel(), p.freeDailyCallsLabel(), p.planCallsLabel('starter'), p.planDailyCallsLabel('starter')!,
+  ];
+  // doMock outlives resetModules, so every test after this block would get the changed plans.
+  const reset = () => { vi.doUnmock(PLANS_MODULE); vi.resetModules(); };
+  afterEach(reset);
+
+  /** All a client row holds and all its tutorial prints, in both states, with the plan labels it was built from. */
+  async function built(change?: Partial<Plans>) {
+    reset();
+    if (change) vi.doMock(PLANS_MODULE, async (original) => ({ ...await original<Plans>(), ...change }));
+    const rows = (await import('../../src/lib/integrations-data/mcp-clients.js')).default.entries;
+    const readme = (await import('../../src/lib/integrations-data/readme-mcp-clients.js')).README_ONLY_MCP_CLIENT_ROWS;
+    const routes = await import('../../src/lib/integrations-data/client-routes.js');
+    const text = Object.fromEntries([
+      ...rows.map((r) => [r.slug, JSON.stringify([
+        r, ...(r.hasDedicatedPage ? (['ok', 'safe'] as const).map((state) => routes.tutorialRegions(r, at(state))) : []),
+      ], null, 1)]),
+      ...readme.map((r) => [r.key, JSON.stringify(r, null, 1)]),
+    ]) as Record<string, string>;
+    return { text, labels: labels(await import('../../src/lib/plans.js')) };
+  }
+
+  it('every number of calls on a client row comes from plans.ts', async () => {
+    const today = await built();
+    const changed = await built({
+      freeKeylessCallsLabel: () => '23', freeCallsLabel: () => '456', freeDailyCallsLabel: () => '78',
+      planCallsLabel: () => '9,876', planDailyCallsLabel: () => '543',
+    });
+    expect(changed.labels).toEqual(['23', '456', '78', '9,876', '543']);
+    const seen = new Set<string>();
+    const typed: string[] = [];
+    // A whole number, and not a version such as "Node.js 20+".
+    const number = new RegExp(`(?<![\\d.,$-])(?:${today.labels.join('|')})(?![\\d+]|[.,]\\d)`, 'g');
+    for (const [slug, text] of Object.entries(today.text)) {
+      const want = text.replace(number, (n) => { seen.add(n); return changed.labels[today.labels.indexOf(n)]!; });
+      const lines = changed.text[slug]!.split('\n');
+      want.split('\n').forEach((line, i) => { if (line !== lines[i]) typed.push(`${slug}: ${lines[i]?.trim()}`); });
+    }
+    expect(typed, 'an allowance typed by hand, or taken from the wrong label').toEqual([]);
+    expect([...seen].sort(), 'an allowance no row shows any more').toEqual([...today.labels].sort());
   });
 });
 

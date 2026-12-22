@@ -38,7 +38,9 @@
 import type { EvidencedEntry, SurfaceModule } from './types.js';
 import { projectClientRows } from './client-routes.js';
 import { README_CELLS } from './readme-mcp-clients.js';
-import { freeCallsLabel, freeDailyCallsLabel, freeKeylessCallsLabel } from '../plans.js';
+import {
+  freeCallsLabel, freeDailyCallsLabel, freeKeylessCallsLabel, planCallsLabel, planDailyCallsLabel,
+} from '../plans.js';
 
 /** R13: the surface footer, derived from the rows. Our own host is evidence, not vendor documentation. */
 function footerLinksFrom(entries: readonly EvidencedEntry[]): Array<{ label: string; href: string }> {
@@ -221,7 +223,7 @@ ${codeBlock(SETUP_CONFIG_SNIPPETS['claude-desktop']({ apiKey: 'av_live_&hellip;'
 
 ${fence('json', SETUP_CONFIG_SNIPPETS['claude-desktop']({ apiKey: 'av_live_…', trackToken: 'int-claude-desktop' }))}
 
-Set your key in the env block. Free tier: put a free key in the \`Authorization\` header for 200 calls a month. Or drop it and the env block to try 20 calls. Keep the \`X-AlgoVault-Track-Token\` header either way.`,
+Set your key in the env block. Free tier: put a free key in the \`Authorization\` header for ${freeCallsLabel()} calls a month. Or drop it and the env block to try ${freeKeylessCallsLabel()} calls. Keep the \`X-AlgoVault-Track-Token\` header either way.`,
         },
       ],
       fullTutorialUrl: '/integrations/claude-desktop',
@@ -348,10 +350,10 @@ Set \`AV_API_KEY\` in your shell. Restart Grok Build. Its agent now has AlgoVaul
 - **Network timeout** — AlgoVault MCP is hosted at \`api.algovault.com\`. Check VPN/firewall.`,
           },
           faq: {
-            ok: `**Free tier OK?** Yes. Remove the \`headers\` block from \`mcp.json\`: 20 calls a month without a key; a free key gives 200 (100/day), every coin + timeframe.
+            ok: `**Free tier OK?** Yes. Remove the \`headers\` block from \`mcp.json\`: ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), every coin + timeframe.
 
 **Per-project vs global?** Per-project (\`.cursor/mcp.json\`) is commit-friendly — teammates inherit. Global is private.`,
-            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), every coin + timeframe.`,
+            safe: `**Free tier OK?** Yes. ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), every coin + timeframe.`,
           },
         },
       },
@@ -418,13 +420,13 @@ ${fence('json', clineConfig('int-cline'))}
 - **"Server not initialized"** — first call needs the MCP handshake; Cline handles this automatically on \`streamableHttp\`. If you see this, switch \`type\` to \`streamableHttp\` (NOT \`sse\`).
 - **\`autoApprove\` not respected** — Cline asks before each tool call by default. Add tool names to \`autoApprove\` (e.g. \`["get_trade_call"]\`) to pre-approve.
 - **Cline can't find \`cline_mcp_settings.json\`** — the path varies by OS. [Cline's guide](https://docs.cline.bot/mcp/mcp-overview) shows how to open it.
-- **Tool calls silently rejected on free tier** — your free-tier counter is full (20 calls a month without a key; a free key gives 200 and 100/day; the monthly counter resets at the UTC month boundary and the daily one at 00:00 UTC). Remove the \`headers\` block if you accidentally left an empty Bearer; or upgrade at \`algovault.com/account\` for Starter (10,000/mo, 1,000/day).`,
+- **Tool calls silently rejected on free tier** — your free-tier counter is full (${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} and ${freeDailyCallsLabel()}/day; the monthly counter resets at the UTC month boundary and the daily one at 00:00 UTC). Remove the \`headers\` block if you accidentally left an empty Bearer; or upgrade at \`algovault.com/account\` for Starter (${planCallsLabel('starter')}/mo, ${planDailyCallsLabel('starter')}/day).`,
             safe: `- **\`streamableHttp\` transport not supported** — update Cline to v3.x or later. v2.x only supports SSE.
-- **Tool calls silently rejected on free tier** — your free-tier counter is full (20 calls a month without a key; a free key gives 200 and 100/day; the monthly counter resets at the UTC month boundary and the daily one at 00:00 UTC). Upgrade at \`algovault.com/account\` for Starter (10,000/mo, 1,000/day).`,
+- **Tool calls silently rejected on free tier** — your free-tier counter is full (${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} and ${freeDailyCallsLabel()}/day; the monthly counter resets at the UTC month boundary and the daily one at 00:00 UTC). Upgrade at \`algovault.com/account\` for Starter (${planCallsLabel('starter')}/mo, ${planDailyCallsLabel('starter')}/day).`,
           },
           free: {
-            ok: `**Free tier?** Yes. Remove the \`headers\` field: 20 calls a month without a key; a free key gives 200 (100/day).`,
-            safe: `**Free tier?** Yes. 20 calls a month without a key; a free key gives 200 (100/day).`,
+            ok: `**Free tier?** Yes. Remove the \`headers\` field: ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day).`,
+            safe: `**Free tier?** Yes. ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day).`,
           },
         },
       },
@@ -525,10 +527,10 @@ Set \`AV_API_KEY\` in your shell or \`.envrc\`.`,
           faq: {
             ok: `**Project scope vs user scope?** Project (\`.mcp.json\` in repo root) shares with the team. User (\`~/.claude/mcp.json\`) is private.
 
-**Free tier works?** Yes. Drop the \`--header\` arg from \`claude mcp add\`: 20 calls a month without a key; a free key gives 200 (100/day), all coins + timeframes.
+**Free tier works?** Yes. Drop the \`--header\` arg from \`claude mcp add\`: ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), all coins + timeframes.
 
 **Multiple MCP servers?** Yes — repeat \`claude mcp add\` per server.`,
-            safe: `**Free tier works?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), all coins + timeframes.`,
+            safe: `**Free tier works?** Yes. ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), all coins + timeframes.`,
           },
         },
       },
@@ -649,7 +651,7 @@ The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so
           verified: { ok: `> *Config verified 2026-12-22 against <https://learn.chatgpt.com/docs/extend/mcp>.*`, safe: '' },
           trouble: {
             ok: `- **AlgoVault tools not listed** — restart Codex. \`config.toml\` is read at startup.
-- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`). To try 20 calls without a key, remove \`bearer_token_env_var\`.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`). To try ${freeKeylessCallsLabel()} calls without a key, remove \`bearer_token_env_var\`.
 - **TOML parse error** — header names contain a hyphen, so they must stay quoted inside \`[mcp_servers.algovault.http_headers]\`.
 - **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
             safe: `- **AlgoVault tools not listed** — restart Codex.
@@ -657,10 +659,10 @@ The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so
 - **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
           },
           faq: {
-            ok: `**Free tier OK?** Yes. Drop \`bearer_token_env_var\`: 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.
+            ok: `**Free tier OK?** Yes. Drop \`bearer_token_env_var\`: ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), every coin and timeframe.
 
 **CLI and IDE together?** Yes. They share one config file, so add the block once.`,
-            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.`,
+            safe: `**Free tier OK?** Yes. ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), every coin and timeframe.`,
           },
         },
       },
@@ -743,7 +745,7 @@ Run \`/mcp-config\` in the TUI to add, edit or delete servers without touching t
           trouble: {
             ok: `- **AlgoVault not listed** — restart Kimi Code, or run \`/mcp-config\` and confirm the entry is enabled.
 - **Treated as a stdio server** — remove any \`command\` or \`transport\` key. A bare \`url\` is what marks it HTTP.
-- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`). To try 20 calls without a key, remove \`bearerTokenEnvVar\`.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`). To try ${freeKeylessCallsLabel()} calls without a key, remove \`bearerTokenEnvVar\`.
 - **Project config ignored** — the project file must sit at the repo root as \`.kimi-code/mcp.json\`.
 - **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
             safe: `- **AlgoVault not listed** — restart Kimi Code.
@@ -751,12 +753,12 @@ Run \`/mcp-config\` in the TUI to add, edit or delete servers without touching t
 - **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
           },
           faq: {
-            ok: `**Free tier OK?** Yes. Drop \`bearerTokenEnvVar\`: 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.
+            ok: `**Free tier OK?** Yes. Drop \`bearerTokenEnvVar\`: ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), every coin and timeframe.
 
 **User vs project config?** Project config is commit-friendly, so teammates inherit it. User config stays private.
 
 **Do I need a transport field?** No. Adding one switches Kimi Code to the legacy SSE path.`,
-            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.`,
+            safe: `**Free tier OK?** Yes. ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} (${freeDailyCallsLabel()}/day), every coin and timeframe.`,
           },
         },
       },
@@ -878,10 +880,10 @@ Add one line to the same \`headers\` block:
           Authorization: Bearer av_live_...
 \`\`\`
 
-\`headers\` is a plain string-to-string dict. Without a key you get 20 calls a month. A free key gives 200 a month and 100 a day, on every coin and timeframe.`,
+\`headers\` is a plain string-to-string dict. Without a key you get ${freeKeylessCallsLabel()} calls a month. A free key gives ${freeCallsLabel()} a month and ${freeDailyCallsLabel()} a day, on every coin and timeframe.`,
             safe: `## Paid tier
 
-Without a key you get 20 calls a month. A free key gives 200 a month and 100 a day, on every coin and timeframe.`,
+Without a key you get ${freeKeylessCallsLabel()} calls a month. A free key gives ${freeCallsLabel()} a month and ${freeDailyCallsLabel()} a day, on every coin and timeframe.`,
           },
           trouble: {
             ok: `- **Nothing mounted, no error** — the patch entry is missing its \`- insert:\` wrapper. DSH read it as an override of a row that does not exist and skipped it.
@@ -896,10 +898,10 @@ Without a key you get 20 calls a month. A free key gives 200 a month and 100 a d
           faq: {
             ok: `**Do I need to install a plugin first?** No. \`dsh\` ships \`@deepseek-ai/dsh-mcp-client\` as its own dependency, and the patch entry above resolves it from the profile's Node parent walk. The config entry is the whole job.
 
-**Free tier OK?** Yes. Drop the \`Authorization\` header: 20 calls a month without a key; a free key gives 200 a month and 100 a day.
+**Free tier OK?** Yes. Drop the \`Authorization\` header: ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} a month and ${freeDailyCallsLabel()} a day.
 
 **One profile or all?** \`~/.dsh/profiles/<name>/cordis.patch.yml\` patches one. \`~/.dsh/cordis.patch.yml\` patches every profile.`,
-            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 a month and 100 a day.`,
+            safe: `**Free tier OK?** Yes. ${freeKeylessCallsLabel()} calls a month without a key; a free key gives ${freeCallsLabel()} a month and ${freeDailyCallsLabel()} a day.`,
           },
         },
       },
