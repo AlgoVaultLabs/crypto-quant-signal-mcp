@@ -52,8 +52,8 @@
     "deepseek-harness": {
       "state": "ok",
       "since": "2026-12-22",
-      "why": "its steps were tested against one prerelease, so a person re-checks them",
-      "by": "hand"
+      "why": "its setup page matches our steps",
+      "by": "nightly"
     },
     "zai-api": {
       "state": "ok",

@@ -33,6 +33,11 @@
  * AWAY from the correction (a surface silently regenerated from a stale
  * source, or a page dropped from the generator chain).
  *
+ * The PRESENT half follows the row's state (OPS-CLIENT-ROUTE-AUTO-SWITCH-W1). While
+ * client-route-state.json has the row `ok`, every page carries the full steps. While it is `safe`,
+ * the pages carry the safe line instead, and only the producer and the fixture keep the steps.
+ * FORBIDDEN is checked in both states.
+ *
  * Scoped to a FIXED file list — the two producers and the four artifacts they
  * generate — because an unscoped grep would trip on this file's own prose.
  */
@@ -40,18 +45,26 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { routeStateOf, safeLines } from '../../src/lib/integrations-data/client-routes.js';
+import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** The two hand-authored producers, then every artifact generated from them. */
-const SURFACES = [
+/** What a visitor reads. Each shows the row in the state on record. */
+const PAGES = [
   'docs/integrations/mcp-clients/deepseek-harness.md',
-  'src/lib/integrations-data/mcp-clients.ts',
   'landing/integrations/deepseek-harness.html',
   'landing/docs.html',
   'landing/mcp.html',
-  'tests/fixtures/mcp-usage-html-pre-refactor.txt',
 ];
+const STATE = routeStateOf('deepseek-harness');
+
+/** The hand-authored producer and the fixture, which hold the steps whatever the state, then the pages. */
+const SURFACES = ['src/lib/integrations-data/mcp-clients.ts', 'tests/fixtures/mcp-usage-html-pre-refactor.txt', ...PAGES];
+/** Links and code as plain words, so one phrase finds the safe line in markdown and in HTML. */
+const visible = (body: string): string =>
+  body.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>]*>|`/g, '').replace(/\s+/g, ' ');
+const SAFE_LINE = visible(safeLines(MCP_CLIENTS.entries.find((e) => e.slug === 'deepseek-harness')!, STATE, 'docs').line);
 
 /**
  * Strip comments before grepping. A spec literal quoted in a maintenance
@@ -114,8 +127,13 @@ describe('OPS-DSH-TUTORIAL-INSTALL-CLAIM-W1 — no DSH install step in public co
       }
     });
 
-    it(`${rel} states the bridge ships with the CLI`, () => {
+    it(`${rel} says what the row's state says (${STATE.state})`, () => {
       const body = readStripped(rel);
+      if (STATE.state === 'safe' && PAGES.includes(rel)) {
+        expect(visible(body), `${rel} lost the safe line — run npm run clients:build`).toContain(SAFE_LINE);
+        expect(/dependency closure/i.test(body), `${rel} still shows the steps in safe`).toBe(false);
+        return;
+      }
       expect(
         /dependency closure/i.test(body),
         `${rel} lost the "dependency closure" fact — regenerate it from its producer`,
@@ -123,7 +141,7 @@ describe('OPS-DSH-TUTORIAL-INSTALL-CLAIM-W1 — no DSH install step in public co
     });
   }
 
-  it('the markdown tutorial keeps the verified `- insert:` wrapper guidance', () => {
+  it.skipIf(STATE.state === 'safe')('the markdown tutorial keeps the verified `- insert:` wrapper guidance', () => {
     const md = readStripped('docs/integrations/mcp-clients/deepseek-harness.md');
     expect(md).toContain('- insert:');
     expect(/wrapper is required/i.test(md)).toBe(true);

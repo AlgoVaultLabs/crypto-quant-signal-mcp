@@ -13,6 +13,7 @@ import ts from 'typescript';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { clientPages } from '../../scripts/build_client_regions.mjs';
 import { renderedRowText } from '../../scripts/check-mcp-client-copy.mjs';
+import { homeRegions } from '../../scripts/lib/landing-client-rows.mjs';
 import { tutorialReaderText } from '../../scripts/lib/tutorial-markdown.mjs';
 import * as routesModule from '../../src/lib/integrations-data/client-routes.js';
 import {
@@ -78,6 +79,18 @@ describe('every row prints its ways in or the safe line, never both and never ne
   it('a row projected twice is the row projected once', () => {
     for (const row of ROWS) {
       expect(withRouteState(withRouteState(row, at('safe')), at('ok')), row.slug).toEqual(withRouteState(row, at('ok')));
+    }
+  });
+});
+
+describe('the homepage says which row a card is and the state it shows', () => {
+  it.each(['ok', 'safe'] as const)('every row %s', (state) => {
+    const surface = { ...MCP_CLIENTS, entries: ROWS.map((r) => withRouteState(r, at(state))) };
+    const regions = homeRegions(surface as never, routesModule as never);
+    for (const variant of ['desktop', 'mobile']) {
+      const html = regions[`home-clients-${variant}`]! + regions[`home-models-${variant}`]!;
+      const marks = [...html.matchAll(/ data-client="([^"]*)" data-route-state="([^"]*)">/g)].map((m) => `${m[1]} ${m[2]}`);
+      expect(marks.sort(), variant).toEqual(ROWS.map((r) => `${r.slug} ${state}`).sort());
     }
   });
 });

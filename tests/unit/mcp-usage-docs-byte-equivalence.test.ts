@@ -160,6 +160,10 @@
  * this red. Line diff checked before regenerating: 24 lines
  * leave and 26 arrive, all in the claude-desktop, cursor, cline, codex and glm-zcode rows; every
  * other row is unchanged. 425 -> 427 non-empty lines.
+ *
+ * FIXTURE MAINTENANCE — OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 (2026-12-22): no fixture byte changed. Every
+ * row now renders in a state pinned here (SAFE_ROWS), where hand rows used to follow the shipped
+ * record: a row's state is data, and a switch must not turn this red.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -184,12 +188,15 @@ const FIXTURE_PATH = join(__dirname, '..', 'fixtures', 'mcp-usage-html-pre-refac
  * exercised separately — at C1 it equals the renderer output with
  * exchangeKits:null; from C2 onward it adds the exchangeKits H3 too.
  */
+/** The rows the fixture shows with the safe line. Every other row shows its ways in. */
+const SAFE_ROWS = ['claude-desktop', 'glm-zcode'];
+
 describe('mcp-usage-docs byte-equivalence (C1 refactor contract)', () => {
   const renderedWithoutExchangeKits = renderIntegrationH2({
     mcpClients: withLabels({
       ...MCP_CLIENTS,
       entries: MCP_CLIENTS.entries.map((e) =>
-        e.routeState.by === 'nightly' ? withRouteState(e, { ...e.routeState, state: 'ok' }) : e),
+        withRouteState(e, { state: SAFE_ROWS.includes(e.slug) ? 'safe' : 'ok', since: '2026-12-22', why: 'pinned', by: 'hand' })),
     }),
     aiAgents: AI_AGENTS,
     exchangeKits: null,

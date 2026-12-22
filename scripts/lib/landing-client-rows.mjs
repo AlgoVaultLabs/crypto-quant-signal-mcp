@@ -51,6 +51,7 @@ const tagForLanding = (text) =>
 export function landingClientRows(surface, routes) {
   return surface.entries.map((e) => ({
     slug: e.slug,
+    state: e.routeState.state,
     label: routes.clientLabel(e),
     kind: e.kind || 'native',
     connect: tagForLanding(landingHtml(routes.withRouteState(e, e.routeState, 'landing').setupSummary)),
@@ -75,7 +76,9 @@ function clientCard(row, mobile) {
     `<div style="font-family:var(--font-mono);font-size:11.5px;line-height:1.5;color:${row.tutorial ? 'var(--accent, var(--mint))' : 'var(--fg-3)'};word-break:${row.tutorial ? 'normal' : 'break-word'}">${row.tutorial ? 'Tutorial →' : row.connect}</div>`,
   ].join('');
   const style = `padding:${mobile ? '16px 16px' : '18px 20px'};border:1px solid var(--line);border-radius:14px;background:oklch(0.18 0.014 265 / 0.55);display:flex;flex-direction:column;text-decoration:none`;
-  return row.tutorial ? `<a href="${row.tutorial}" style="${style}">${inner}</a>` : `<div style="${style}">${inner}</div>`;
+  // The live page's own word for the state it shows: ops/monitoring/client-route-switch.py reads it.
+  const mark = `data-client="${row.slug}" data-route-state="${row.state}"`;
+  return row.tutorial ? `<a href="${row.tutorial}" style="${style}" ${mark}>${inner}</a>` : `<div style="${style}" ${mark}>${inner}</div>`;
 }
 
 const stepTitle = (text, mobile) =>

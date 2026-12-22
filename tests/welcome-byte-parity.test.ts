@@ -64,9 +64,18 @@
  * after verifying it differs from the pre-wave organic bytes in exactly two hrefs (the button's
  * `interval=month&` and the Pro / Enterprise link) — the monthly-first rendering a flip of
  * LEAD_BILLING_INTERVAL would serve.
+ *
+ * SNAPSHOT MAINTENANCE — OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 (2026-12-22): no snapshot changed. The page
+ * now renders from the state record pinned below, not from client-route-state.json, because a
+ * client's state is data that changes without a wave. Both states of the Claude card are covered in
+ * tests/unit/client-routes.test.ts.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getWelcomePageHtml } from '../src/lib/welcome-page.js';
+
+vi.mock('../src/lib/integrations-data/client-route-state.json', () => ({
+  default: { schema_version: 1, rows: { 'claude-desktop': { state: 'safe', since: '2026-12-22', why: 'pinned', by: 'hand' } } },
+}));
 
 const OAUTH_BOTH = { google: true, github: true };
 const OAUTH_GH = { google: false, github: true };

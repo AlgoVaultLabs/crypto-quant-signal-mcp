@@ -23,11 +23,16 @@
  *
  * DETERMINISM. Inside each window the clock is frozen, `toLocaleString` is pinned to en-US / ISO and
  * timers are stubbed, so a hash is a function of the renderer and the fixture only — never of the
- * host's time zone or locale.
+ * host's time zone or locale. The same goes for /welcome's Claude card: it renders from the state
+ * record pinned below, because the shipped one changes without a wave (OPS-CLIENT-ROUTE-AUTO-SWITCH-W1).
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { JSDOM, VirtualConsole, type DOMWindow } from 'jsdom';
 import { createHash } from 'node:crypto';
+
+vi.mock('../../src/lib/integrations-data/client-route-state.json', () => ({
+  default: { schema_version: 1, rows: { 'claude-desktop': { state: 'safe', since: '2026-12-22', why: 'pinned', by: 'hand' } } },
+}));
 
 const FROZEN = Date.parse('2026-11-30T12:00:00.000Z');
 const NOW_S = Math.floor(FROZEN / 1000);

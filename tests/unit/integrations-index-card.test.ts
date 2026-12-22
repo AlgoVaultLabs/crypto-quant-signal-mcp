@@ -92,6 +92,32 @@ describe.each(SURFACES)('renderIndexGrid(%s) — stretched-link cards', (_name, 
   });
 });
 
+// OPS-CLIENT-ROUTE-AUTO-SWITCH-W1: the switch script on signal-1 reads these two attributes on the
+// live page to learn whether a switch arrived. A card with no route state must not carry them.
+describe('the route-state marker', () => {
+  const OPEN = '      <div class="card-hover bg-navy-700 border border-line rounded-xl p-5 relative"';
+  const MARK = / data-client="[^"]*" data-route-state="[^"]*"/g;
+
+  it('every MCP-client card says its row and the state it shows', () => {
+    const cards = [...parseGrid(MCP_CLIENTS).getElementById('g')!.children];
+    expect(cards.map((c) => [c.getAttribute('data-client'), c.getAttribute('data-route-state')]))
+      .toEqual(MCP_CLIENTS.entries.filter((e) => e.hasDedicatedPage).map((e) => [e.slug, e.routeState!.state]));
+  });
+
+  it('it is the only thing a route state adds to a card', () => {
+    const without = { ...MCP_CLIENTS, entries: MCP_CLIENTS.entries.map((e) => ({ ...e, routeState: undefined })) } as unknown as Surface;
+    expect(renderIndexGrid(without)).not.toMatch(MARK);
+    expect(renderIndexGrid(MCP_CLIENTS).replace(MARK, '')).toBe(renderIndexGrid(without));
+  });
+
+  it.each([['ai-agents', AI_AGENTS], ['exchange-kits', EXCHANGE_KITS]] as Array<[string, Surface]>)('%s cards stay as they were', (_name, surface) => {
+    const html = renderIndexGrid(surface);
+    expect(html).not.toContain('data-client');
+    expect(html).not.toContain('data-route-state');
+    expect(html.split(`${OPEN}>`)).toHaveLength(surface.entries.filter((e) => e.hasDedicatedPage).length + 1);
+  });
+});
+
 describe('EXCHANGE_DEMO_URL', () => {
   const dedicated = new Set(EXCHANGE_KITS.entries.filter((e) => e.hasDedicatedPage).map((e) => e.slug));
 

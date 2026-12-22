@@ -540,7 +540,7 @@ export function checkShellGlobs(files, readFile) {
 // MCP_CLIENTS fails CI until the homepage is re-baked.
 
 /** The ClientCard container (vault JSX): an <a> for a row with a tutorial, a <div> otherwise. */
-const CARD_RE = /<(a|div)\b(?: href="([^"]*)")? style="padding:[^"]*;border:1px solid var\(--line\);border-radius:14px;background:oklch\(0\.18 0\.014 265 \/ 0\.55\);display:flex;flex-direction:column;text-decoration:none">/g;
+const CARD_RE = /<(a|div)\b(?: href="([^"]*)")? style="padding:[^"]*;border:1px solid var\(--line\);border-radius:14px;background:oklch\(0\.18 0\.014 265 \/ 0\.55\);display:flex;flex-direction:column;text-decoration:none"(?: data-client="[^"]*" data-route-state="[^"]*")?>/g;
 /** The card's label line (16px desktop, 15px mobile). */
 const CARD_LABEL_RE = /<div style="font-family:var\(--font-display\);font-size:1[56]px;font-weight:500;[^"]*">([^<]*)<\/div>/;
 
@@ -948,14 +948,23 @@ export function checkClientCopy(files, { rows, address, exemptions = [] }) {
   return { hits, unused: exemptions.filter((x) => !used.has(x)), links };
 }
 
+/** The named files under `root`, or which one is not there: a page or a name source that is gone is "cannot verify". */
+export function readPaths(root, paths) {
+  const files = [];
+  for (const path of paths) {
+    try { files.push({ path, src: readFileSync(join(root, path), 'utf8') }); } catch (e) { return { files: [], problem: `${path} cannot be read (${e.code})` }; }
+  }
+  return { files };
+}
+
 /** What the four rules read: every page, the names typed in source, the rows in both states and /welcome. */
 export function clientCopyFiles(clients, root = ROOT) {
   const paths = blocklistFiles(root);
   if (!paths) return { files: [], problem: 'landing/ or README.md is missing' };
   const partials = join(root, 'docs-src');
   if (existsSync(partials)) walkExts(partials, paths, (n) => /\.(?:html|md)$/.test(n));
-  const files = [...paths.map((f) => f.slice(root.length + 1)), ...NAME_SOURCES]
-    .map((path) => ({ path, src: readFileSync(join(root, path), 'utf8') }));
+  const { files, problem } = readPaths(root, [...paths.map((f) => f.slice(root.length + 1)), ...NAME_SOURCES]);
+  if (problem) return { files, problem };
 
   const { withRouteState, tutorialRegions, projectReadmeOnlyRow } = clients.routes;
   const cells = (r) => `${r.client}\n\n${r.cell}`;
@@ -1004,8 +1013,9 @@ function fixNames() {
   const names = clientNames(by.rows);
   const pages = files.filter((f) => !f.as).map((f) => f.path);
   let sources = 0;
-  for (const path of [ROWS_FILE, README_ROWS_FILE, ...pages]) {
-    const src = readFileSync(join(ROOT, path), 'utf8');
+  const typed = readPaths(ROOT, [ROWS_FILE, README_ROWS_FILE, ...pages]);
+  if (typed.problem) { console.error(`✗ cannot fix: ${typed.problem}`); return 3; }
+  for (const { path, src } of typed.files) {
     const exempt = by.exemptions.filter((x) => x.rule === 'old-name' && [path, ROWS_FILE, README_ROWS_FILE].includes(x.path)).map((x) => x.text);
     const { text, count } = renameClients(src, path, names, exempt);
     if (!count) continue;
@@ -1423,6 +1433,18 @@ function selfTest() {
   mustFire++;
   const unmarked = checkLandingGrid(page10.replace('<!-- BUILD:home-step-1-desktop:start -->', ''), proj10, regions10);
   if (!unmarked.indeterminate) fails.push('check10 must be INDETERMINATE when a marked region is gone');
+
+  // A page or a name source that is gone: "cannot verify", with the path in the words, never a crash.
+  mustFire++;
+  try {
+    const gone = readPaths(ROOT, [NAME_SOURCES[0], 'src/lib/not-here.ts']);
+    if (gone.files.length || !gone.problem?.includes('src/lib/not-here.ts')) fails.push('a missing file must be INDETERMINATE and named');
+  } catch (e) { fails.push(`a missing file crashes the gate: ${e.message}`); }
+  const named = readPaths(ROOT, NAME_SOURCES);
+  if (named.problem) {
+    console.error(`✗ ${named.problem} — cannot verify the client names typed in source.`);
+    return 'INDETERMINATE';
+  }
 
   // ── CHECK 11 (C-CLIENT-REGIONS): the filler's own two-way self-test.
   mustFire++;

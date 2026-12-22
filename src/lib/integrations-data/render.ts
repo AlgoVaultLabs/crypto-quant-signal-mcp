@@ -180,7 +180,10 @@ function renderIndexCard(entry: IntegrationEntry): string {
   const demoLink = demoUrl
     ? `\n          <a href="${demoUrl}" class="card-secondary text-steel-400 hover:text-mint-400">Demo &rarr;</a>`
     : '';
-  return `      <div class="card-hover bg-navy-700 border border-line rounded-xl p-5 relative">
+  // OPS-CLIENT-ROUTE-AUTO-SWITCH-W1: ops/monitoring/client-route-switch.py reads this on the live page
+  // to learn which state a client's card shows. Only MCP-client rows have one.
+  const mark = entry.routeState ? ` data-client="${entry.slug}" data-route-state="${entry.routeState.state}"` : '';
+  return `      <div class="card-hover bg-navy-700 border border-line rounded-xl p-5 relative"${mark}>
         <div class="flex items-center gap-3 mb-3">
           ${headIcon}
           <h3 class="text-white font-semibold text-base">${heading}</h3>
