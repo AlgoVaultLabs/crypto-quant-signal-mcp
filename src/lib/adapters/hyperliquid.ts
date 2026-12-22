@@ -170,9 +170,9 @@ export function _resetHyperliquidMetaCache(): void {
   metaCacheImpl._clear();
   universeCache._clear();
   lastUniverseLoadError = null;
-  firstBarCache._clear();
-  firstBars.clear();
-  firstBarErrors.clear();
+  startHourCache._clear();
+  startHours.clear();
+  startHourErrors.clear();
   named = null;
   lastUnnamedReported = '';
 }
@@ -202,11 +202,17 @@ export function _resetHyperliquidMetaCache(): void {
 //   - ONE NAME, ONE CONTRACT (OPS-ASSET-CLASS-TOTALITY-W2 CH1). HL lists `STX` twice: the coin, and since 2026-12-09
 //     a stock on dex xyz. `buildHlMarketListing` alone turns a market into a name, and every reader takes it from there:
 //       · a name one market claims is that market's, delisted or not (its past rows mean that contract);
-//       · a name two markets claim stays with the one whose first daily bar is older;
+//       · a name two markets claim stays with the one that started first;
 //       · a younger xyz market is served as `<NAME>STOCK`, unless a market already claims that; a younger standard
 //         market gets no name. Whatever is left without one is reported in `unnamed`, with the reason, and never served;
-//       · until both first bars are read, neither is served (HlMarketAmbiguousError). Never a guess.
-//     A first bar never changes: it is read once per process, for shared names only, and only by a caller that needs it.
+//       · until it is known which did, neither is served (HlMarketAmbiguousError). Never a guess.
+//     Which started first: a coin HL listed before its stock dexes went live is older than any stock, and nothing is read
+//     for it. For a later coin it is the older first funding record, which HL writes every hour from the start on. The
+//     first bar can't tell: 6 of the 18 coins HL listed since then have bars from 33 to 999 days before their start,
+//     without a trade in them. A market HL flags `isDelisted` that has no record has not started, so it is the younger
+//     one: dex xyz lists stocks ahead under that flag, xyz:IBIDEN for 168 days, and a coin that trades must not lose its
+//     name for that long (all measured 2026-12-22). A first funding record never changes, so it is read once per process,
+//     and for shared names only.
 const HL_MARKET_DEXES: readonly DexType[] = ['standard', 'xyz'];
 /** How long a listing may be relied on as HL's current one. */
 export const HL_MARKET_TTL_MS = 10 * 60_000;
@@ -214,8 +220,13 @@ const HL_MARKET_REFRESH_MS = 0.8 * HL_MARKET_TTL_MS;
 const HL_MARKET_MAX_STALE_MS = 24 * 3_600_000;
 const HL_MARKET_NEGATIVE_TTL_MS = 30_000;
 const HL_MARKET_LISTING_KEY = 'all';
-/** Before HL's oldest daily bar (BTC, 2020-08-19): the bars since then bound what a read from time 0 can return. */
-const HL_FIRST_BAR_FLOOR_MS = Date.UTC(2020, 0, 1);
+/**
+ * How many coins HL listed before its stock dexes went live on 2025-10-13. A coin's position in HL's list is its asset
+ * id, so it never moves: the last coin before that day is MET (position 216, 2025-10-10), the next is MEGA (2025-10-22).
+ */
+const HL_COINS_BEFORE_STOCKS = 217;
+/** The records one `fundingHistory` answer holds, oldest first. */
+const HL_FUNDING_PAGE = 500;
 
 /** HL lists the coin in none of its perp universes, so no request is sent. */
 export class HlMarketNotListedError extends Error {
@@ -257,16 +268,17 @@ export interface HlMarket {
   dex: DexType;
 }
 
-/** One HL perp market: the wire name its requests carry, its dex, and whether HL has delisted it. */
+/** One HL perp market: the wire name its requests carry, and its dex. */
 export interface HlMarketRow {
   market: string;
   dex: DexType;
+  /** HL's `isDelisted`: it does not trade. It is closed, or HL has listed it and not started it yet. */
   delisted: boolean;
 }
 /** A market served under no name, the name it claims, and why it does not get it. */
 export interface HlUnnamedMarket extends HlMarketRow {
   name: string;
-  reason: 'first_bar_unread' | 'first_bar_tie' | 'stock_name_taken' | 'younger_standard';
+  reason: 'age_unread' | 'same_age' | 'stock_name_taken' | 'younger_standard';
 }
 /** HL's markets by name: one name, one contract. */
 export interface HlMarketListing {
@@ -276,12 +288,13 @@ export interface HlMarketListing {
   markets: ReadonlyMap<string, HlMarketRow>;
   /** market → the name it is served under. */
   names: ReadonlyMap<string, string>;
-  /** Refused name → the markets whose first bars would settle it (the shared name, and the STOCK name at stake). */
+  /** Refused name → the markets whose ages would settle it (the shared name, and the STOCK name at stake). */
   ambiguous: ReadonlyMap<string, readonly HlMarketRow[]>;
   unnamed: readonly HlUnnamedMarket[];
 }
-/** What HL lists per dex, before any market has a name. */
-type HlUniverse = { dex: DexType; markets: ReadonlyArray<{ name: string; delisted: boolean }> };
+/** What HL lists per dex, before any market has a name. `position` is the market's place in HL's own list. */
+type HlUniverseRow = { name: string; delisted: boolean; position: number };
+type HlUniverse = { dex: DexType; markets: readonly HlUniverseRow[] };
 interface HlUniverses {
   loadedAt: number;
   byDex: readonly HlUniverse[];
@@ -293,16 +306,20 @@ export function hlClaimedName(market: string): string {
   return dex === undefined ? market : market.slice(dex.length + 1);
 }
 
-/** Pure: HL's per-dex universes + the first daily bars read so far → one name per market, by the rules above. */
+/** Pure: HL's per-dex universes + the start hours read so far → one name per market, by the rules above. */
 export function buildHlMarketListing(
   universes: readonly HlUniverse[],
   loadedAt: number,
-  firstBarOf: ReadonlyMap<string, number>,
+  startHourOf: ReadonlyMap<string, number>,
 ): HlMarketListing {
   // A request carries the wire name and nothing else, so one wire name is one market however often it is listed.
   const rows = new Map<string, HlMarketRow>();
+  const beforeStocks = new Set<string>();
   for (const { dex, markets: listed } of universes) {
-    for (const m of listed) if (!rows.has(m.name)) rows.set(m.name, { market: m.name, dex, delisted: m.delisted });
+    for (const m of listed) {
+      if (!rows.has(m.name)) rows.set(m.name, { market: m.name, dex, delisted: m.delisted });
+      if (dex === 'standard' && m.position < HL_COINS_BEFORE_STOCKS) beforeStocks.add(m.name);
+    }
   }
   const claims = new Map<string, HlMarketRow[]>();
   for (const row of rows.values()) {
@@ -324,12 +341,12 @@ export function buildHlMarketListing(
       continue;
     }
     const stockName = `${name}STOCK`;
-    const bars = rivals.map((r) => firstBarOf.get(r.market));
-    const unread = bars.includes(undefined);
-    const oldest = Math.min(...bars.map((t) => t ?? 0));
-    const holders = rivals.filter((_, i) => bars[i] === oldest);
+    const hours = rivals.map((r) => (beforeStocks.has(r.market) ? 0 : startHourOf.get(r.market)));
+    const oldest = Math.min(...hours.map((h) => h ?? Infinity));
+    const unread = oldest > 0 && hours.includes(undefined);
+    const holders = rivals.filter((_, i) => hours[i] === oldest);
     if (unread || holders.length !== 1) {
-      for (const r of rivals) unnamed.push({ ...r, name, reason: unread ? 'first_bar_unread' : 'first_bar_tie' });
+      for (const r of rivals) unnamed.push({ ...r, name, reason: unread ? 'age_unread' : 'same_age' });
       ambiguous.set(name, rivals);
       if (!claims.has(stockName)) ambiguous.set(stockName, rivals);
       continue;
@@ -346,9 +363,9 @@ export function buildHlMarketListing(
 }
 
 /** The well-formed rows of one HL `universe` array. */
-function universeRows(universe: unknown): Array<{ name: string; delisted: boolean }> {
+function universeRows(universe: unknown): HlUniverseRow[] {
   return (Array.isArray(universe) ? (universe as Array<{ name?: unknown; isDelisted?: unknown } | null>) : [])
-    .flatMap((a) => (typeof a?.name === 'string' && a.name !== '' ? [{ name: a.name, delisted: a.isDelisted === true }] : []));
+    .flatMap((a, position) => (typeof a?.name === 'string' && a.name !== '' ? [{ name: a.name, delisted: a.isDelisted === true, position }] : []));
 }
 
 let lastUniverseLoadError: unknown = null;
@@ -396,24 +413,35 @@ async function hlUniverses(): Promise<HlUniverses> {
   return u;
 }
 
-/** Market → its first daily bar, for the life of the process, and what the last failed read of one said. */
-const firstBars = new Map<string, number>();
-const firstBarErrors = new Map<string, unknown>();
+let named: { universes: HlUniverses; listing: HlMarketListing } | null = null;
 
-const firstBarCache = coalescedCache<number | null>({
+/** Market → the hour of its first funding record, for the life of the process. Infinity: it had not started when read. */
+const startHours = new Map<string, number>();
+/** Market → what the last failed read of it said. */
+const startHourErrors = new Map<string, unknown>();
+const NO_RECORD_YET = new Error('Hyperliquid has no funding record of this market');
+
+function setStartHour(market: string, hour: number): void {
+  if (startHours.get(market) === hour) return;
+  startHours.set(market, hour);
+  named = null; // the names follow from the hours
+}
+
+const startHourCache = coalescedCache<number | null>({
   load: async (market) => {
     try {
-      const now = Date.now();
-      const bars = await hlInfoPost<Array<{ t?: number }> | null>(
-        { type: 'candleSnapshot', req: { coin: market, interval: '1d', startTime: 0, endTime: now } },
-        { weightHint: expectedCandleItems('1d', HL_FIRST_BAR_FLOOR_MS, now) },
+      const records = await hlInfoPost<Array<{ time?: number }> | null>(
+        { type: 'fundingHistory', coin: market, startTime: 0 },
+        { weightHint: HL_FUNDING_PAGE },
       );
-      const first = Math.min(...(Array.isArray(bars) ? bars.map((b) => Number(b?.t)) : []));
-      if (!(first > 0) || first === Infinity) throw new Error(`Hyperliquid candleSnapshot(${market}, 1d) returned no first bar`);
-      firstBars.set(market, first);
-      return first;
+      if (Array.isArray(records) && records.length === 0) throw NO_RECORD_YET;
+      const first = Math.min(...(Array.isArray(records) ? records.map((r) => Number(r?.time)) : []));
+      const hour = Math.floor(first / 3_600_000); // a record is stamped some milliseconds past its hour
+      if (!(hour > 0) || hour === Infinity) throw new Error(`Hyperliquid fundingHistory(${market}) returned no first record`);
+      setStartHour(market, hour);
+      return hour;
     } catch (err) {
-      firstBarErrors.set(market, err);
+      startHourErrors.set(market, err);
       throw err;
     }
   },
@@ -423,18 +451,19 @@ const firstBarCache = coalescedCache<number | null>({
   negativeTtlMs: HL_MARKET_NEGATIVE_TTL_MS,
 });
 
-/** Have the first bars of `rows` read. Never throws: one that cannot be read leaves its name refused. */
-async function readFirstBars(rows: readonly HlMarketRow[]): Promise<void> {
-  await Promise.all(rows.map((r) => firstBarCache.get(r.market)));
+/** Have the start hours of `rows` read. Never throws: one that cannot be read leaves its name refused. */
+async function readStartHours(rows: readonly HlMarketRow[]): Promise<void> {
+  await Promise.all(rows.map(async (r) => {
+    const hour = await startHourCache.get(r.market);
+    // A market that trades gets its first record within the hour, so "none" proves something only of one that does not.
+    if (hour === null && r.delisted && startHourErrors.get(r.market) === NO_RECORD_YET) setStartHour(r.market, Infinity);
+  }));
 }
 
-let named: { universes: HlUniverses; bars: number; listing: HlMarketListing } | null = null;
-
-/** The names as they stand: a function of the last universes and the first bars read so far, derived once per change. */
+/** The names as they stand: a function of the last universes and the start hours read so far, derived once per change. */
 function nameHlMarkets(universes: HlUniverses): HlMarketListing {
-  if (named === null || named.universes !== universes || named.bars !== firstBars.size) {
-    const listing = buildHlMarketListing(universes.byDex, universes.loadedAt, firstBars);
-    named = { universes, bars: firstBars.size, listing };
+  if (named === null || named.universes !== universes) {
+    named = { universes, listing: buildHlMarketListing(universes.byDex, universes.loadedAt, startHours) };
   }
   return named.listing;
 }
@@ -449,12 +478,12 @@ function reportUnnamed(listing: HlMarketListing): void {
 }
 
 /**
- * HL's markets by name, with the first bars its shared names need. Rejects like `resolveHlMarket` when no listing
- * ≤ 24 h old can be had; a first bar that cannot be read only leaves its own names out.
+ * HL's markets by name, with the ages its shared names need. Rejects like `resolveHlMarket` when no listing
+ * ≤ 24 h old can be had; an age that cannot be read only leaves its own names out.
  */
 export async function listHlMarkets(): Promise<HlMarketListing> {
   const universes = await hlUniverses();
-  await readFirstBars([...nameHlMarkets(universes).ambiguous.values()].flat());
+  await readStartHours([...nameHlMarkets(universes).ambiguous.values()].flat());
   const listing = nameHlMarkets(universes);
   reportUnnamed(listing);
   return listing;
@@ -468,7 +497,7 @@ export function readHlMarketListing(): HlMarketListing | null {
 
 /**
  * The same names from ONE request, for the asset-class warm: every seeder process runs it (2,879 a day, up to 7 in a
- * minute) and the regime sampler is held to one HL call per run, so it never starts a first-bar read (weight 63 each).
+ * minute) and the regime sampler is held to one HL call per run, so it never starts an age read (weight 45 each).
  * A shared name this process has not settled yet has no name here; the warm's evidence from other exchanges covers it.
  */
 export async function fetchHlMarketListing(): Promise<HlMarketListing> {
@@ -479,21 +508,21 @@ export async function fetchHlMarketListing(): Promise<HlMarketListing> {
     if (markets.length === 0) throw new Error(`Hyperliquid allPerpMetas returned no ${dex} universe`);
     return { dex, markets };
   });
-  return buildHlMarketListing(byDex, Date.now(), firstBars);
+  return buildHlMarketListing(byDex, Date.now(), startHours);
 }
 
 /**
  * The market HL lists `coin` under, or null when no HL market carries that name. Throws HlMarketUnavailableError (or
  * our own rate-limit error) when no listing ≤ 24 h old can be had, and HlMarketAmbiguousError for a shared name whose
- * first bars cannot be read or are equal. Every per-coin request in this adapter goes through here.
+ * ages cannot be read or are equal. Every per-coin request in this adapter goes through here.
  */
 export async function resolveHlMarket(coin: string): Promise<HlMarket | null> {
   const universes = await hlUniverses();
   const rivals = nameHlMarkets(universes).ambiguous.get(coin);
-  if (rivals) await readFirstBars(rivals);
+  if (rivals) await readStartHours(rivals);
   const listing = nameHlMarkets(universes);
   if (rivals && listing.ambiguous.has(coin)) {
-    const unread = rivals.filter((r) => !firstBars.has(r.market)).map((r) => firstBarErrors.get(r.market));
+    const unread = rivals.filter((r) => !startHours.has(r.market)).map((r) => startHourErrors.get(r.market));
     throw unread.find(isOwnLimiter) ?? new HlMarketAmbiguousError(coin);
   }
   const m = listing.markets.get(coin);

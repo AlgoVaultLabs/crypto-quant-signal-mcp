@@ -44,7 +44,7 @@ const { net } = vi.hoisted(() => {
     },
     hyperliquid(body: HlBody): unknown {
       if (state.hl.fails) throw new Error('HL is down');
-      if (body.type === 'candleSnapshot') return []; // no first bar, so a shared name stays unread
+      if (body.type === 'fundingHistory') return []; // no record, so a shared name stays unsettled
       if (body.type !== 'metaAndAssetCtxs') throw new Error(`venue-listing: HL request not modelled (${body.type})`);
       const names = body.dex === 'xyz' ? state.hl.xyz : state.hl.standard;
       return [
@@ -340,18 +340,18 @@ describe('AC 2.1 — each row of the gate\'s table', () => {
 
 describe('Hyperliquid answers from its own listing', () => {
   it('trading, delisted, absent, and a name two live markets still share', async () => {
-    net.hl.xyz = ['xyz:GOLD', 'xyz:RIVN', 'xyz:HIMS', 'xyz:STX'];
-    net.hl.standard = ['BTC', 'STX'];
+    net.hl.xyz = ['xyz:GOLD', 'xyz:RIVN', 'xyz:HIMS', 'xyz:RDDT'];
+    net.hl.standard = ['BTC', ...Array<string>(216).fill(''), 'RDDT']; // a coin HL listed after its first stocks
     net.hl.delisted = new Set(['xyz:HIMS']);
-    world({ BINANCE: ['RIVN', 'HIMS', 'AAPL', 'STX'] });
+    world({ BINANCE: ['RIVN', 'HIMS', 'AAPL', 'RDDT'] });
     expect(readListing('RIVN', 'HL')).toEqual({ state: 'unknown' });
     await read();
-    const states = ['RIVN', 'HIMS', 'AAPL', 'STX'].map((coin) => readListing(coin, 'HL').state);
+    const states = ['RIVN', 'HIMS', 'AAPL', 'RDDT'].map((coin) => readListing(coin, 'HL').state);
     expect(states).toEqual(['trading', 'absent', 'absent', 'unknown']);
     expect(refusal('RIVN', 'HL')).toBeNull();
     expect(refusal('HIMS', 'HL')?.suggestedVenues).toEqual(['BINANCE']);
     expect(refusal('AAPL', 'HL')?.suggestedVenues).toEqual(['BINANCE']);
-    expect(refusal('STX', 'HL')).toBeNull();
+    expect(refusal('RDDT', 'HL')).toBeNull();
     expect(refusal('RIVN', 'KUCOIN')?.suggestedVenues).toEqual(['HL', 'BINANCE']);
   });
 

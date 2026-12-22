@@ -26,7 +26,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-type HlBody = { type?: string; dex?: string; coin?: string; req?: { coin?: string; interval?: string; startTime?: number } };
+type HlBody = { type?: string; dex?: string; coin?: string; startTime?: number; req?: { coin?: string; interval?: string; startTime?: number } };
 
 const { hl } = vi.hoisted(() => {
   // Per-market context prices, so a context read from the WRONG universe is visible in the value.
@@ -43,8 +43,8 @@ const { hl } = vi.hoisted(() => {
     price: {} as Record<string, string>,
     /** When set, every metaAndAssetCtxs read throws what it returns (HL refusing, or our own budget). */
     metaFailure: null as null | (() => Error),
-    /** A market's first daily bar: its open time, or what HL answers instead (a throw, no rows, a read that hangs). */
-    firstBar: {} as Record<string, number | (() => unknown)>,
+    /** When a market's first funding was paid, or what HL answers instead (a throw, no records, a read that hangs). */
+    firstFunding: {} as Record<string, number | (() => unknown)>,
     requests: [] as HlBody[],
     reset(): void {
       state.standard = ['BTC', 'SPX', 'kPEPE', 'MATIC'];
@@ -52,16 +52,14 @@ const { hl } = vi.hoisted(() => {
       state.delisted = new Set(['MATIC']);
       state.price = {};
       state.metaFailure = null;
-      state.firstBar = {};
+      state.firstFunding = {};
       state.requests = [];
     },
     of(type: string): HlBody[] { return state.requests.filter((b) => b.type === type); },
-    /** The naming read, `candleSnapshot` at 1d from time 0, told apart from a caller's candles. */
-    isFirstBarRead(b: HlBody): boolean { return b.type === 'candleSnapshot' && b.req?.interval === '1d' && b.req.startTime === 0; },
-    firstBarReads(): string[] { return state.requests.filter(state.isFirstBarRead).map((b) => b.req?.coin ?? '<none>'); },
-    candleCoins(): string[] {
-      return state.of('candleSnapshot').filter((b) => !state.isFirstBarRead(b)).map((b) => b.req?.coin ?? '<none>');
-    },
+    /** The naming read, `fundingHistory` from time 0, told apart from a caller's funding. */
+    isAgeRead(b: HlBody): boolean { return b.type === 'fundingHistory' && b.startTime === 0; },
+    ageReads(): string[] { return state.requests.filter(state.isAgeRead).map((b) => b.coin ?? '<none>').sort(); },
+    candleCoins(): string[] { return state.of('candleSnapshot').map((b) => b.req?.coin ?? '<none>'); },
     metaReads(dex: 'standard' | 'xyz'): number {
       return state.of('metaAndAssetCtxs').filter((b) => (b.dex === 'xyz' ? 'xyz' : 'standard') === dex).length;
     },
@@ -85,11 +83,11 @@ const { hl } = vi.hoisted(() => {
         return [state.standard, state.xyz, ['flx:NVDA']]
           .map((names) => ({ universe: names.map((name) => ({ name, ...(state.delisted.has(name) ? { isDelisted: true } : {}) })) }));
       }
-      if (state.isFirstBarRead(body)) {
-        const first = state.firstBar[body.req?.coin ?? ''];
+      if (state.isAgeRead(body)) {
+        const first = state.firstFunding[body.coin ?? ''];
         if (first === undefined) throw new Error('HL API 500: Internal Server Error');
         if (typeof first === 'function') return first();
-        return Array.from({ length: 3 }, (_, i) => ({ t: first + i * 86_400_000, o: '1', h: '1', l: '1', c: '1', v: '1' }));
+        return Array.from({ length: 3 }, (_, i) => ({ time: first + i * 3_600_000, coin: body.coin, fundingRate: '0.0001', premium: '0' }));
       }
       if (body.type === 'candleSnapshot') {
         // Three hourly bars ending at the slot of the request's end, as HL answers [startTime, endTime ?? now]. A
@@ -415,8 +413,8 @@ describe('AC2 — fail-closed: a listing that cannot be had is a typed error and
     expect(hl.candleCoins()).toHaveLength(3);
   });
 
-  it('a name HL lists in two universes is refused while their first bars cannot be read, never guessed', async () => {
-    hl.standard = [...hl.standard, 'GOLD']; // GOLD now in standard AND as xyz:GOLD, and HL answers neither first bar
+  it('a name HL lists in two universes is refused while their ages cannot be read, never guessed', async () => {
+    hl.standard = [...hl.standard, ...Array<string>(213).fill(''), 'GOLD']; // a new coin GOLD beside xyz:GOLD, and HL answers neither age
     await expect(adapter.getCandles('GOLD', '1h', START, undefined, END)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
     expect(hl.candleCoins()).toEqual([]);
     // The rest of the listing is unaffected.
@@ -426,16 +424,28 @@ describe('AC2 — fail-closed: a listing that cannot be had is a typed error and
 });
 
 describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL', () => {
-  const day = (iso: string): number => Date.parse(`${iso}T00:00:00Z`);
-  const list = (standard: string[], xyz: string[], firstBar: typeof hl.firstBar = {}): void => {
+  const at = (iso: string): number => Date.parse(`${iso}Z`);
+  const list = (standard: string[], xyz: string[], firstFunding: typeof hl.firstFunding = {}): void => {
     hl.standard = [...hl.standard, ...standard];
     hl.xyz = [...hl.xyz, ...xyz];
-    hl.firstBar = { ...hl.firstBar, ...firstBar };
+    hl.firstFunding = { ...hl.firstFunding, ...firstFunding };
   };
-  /** As measured 2026-12-22: the coin trades since 2023, a stock of the same name since 2026-12-09. */
-  const listStx = (): void => list(['STX'], ['xyz:STX'], { STX: day('2023-02-21'), 'xyz:STX': day('2026-12-09') });
-  /** `BB` was the stock's name for seven months when a coin called BB is listed. */
-  const listBb = (): void => list(['BB'], ['xyz:BB'], { BB: day('2026-12-20'), 'xyz:BB': day('2026-05-26') });
+  /** HL's list as long as it was when the stock dexes went live; one entry is unreadable, and still holds its place. */
+  const fillTo = (length: number): void => {
+    hl.standard = [...hl.standard, '', ...Array.from({ length: length - hl.standard.length - 1 }, (_, i) => `OLD${i}`)];
+  };
+  /** As HL has it: the coin since 2023, a stock of the same name since 2026-12-09. Nobody has to ask for either date. */
+  const listStx = (): void => list(['STX'], ['xyz:STX']);
+  /** `BB` was the stock's name for seven months when HL lists a coin called BB. */
+  const listBb = (firstFunding: typeof hl.firstFunding = {}): void => {
+    fillTo(217);
+    list(['BB'], ['xyz:BB'], { BB: at('2026-12-20T09:00:00.031'), 'xyz:BB': at('2026-05-26T19:00:00.012'), ...firstFunding });
+  };
+  /** A coin HL listed after its first stocks, and a younger stock of its name: without their ages neither has a name. */
+  const listLate = (): void => {
+    fillTo(217);
+    list(['LATE'], ['xyz:LATE'], { LATE: at('2026-01-22T15:00'), 'xyz:LATE': at('2026-12-01T15:00') });
+  };
   const market = async (coin: string): Promise<string | null> => (await resolveHlMarket(coin))?.market ?? null;
 
   it('the older market keeps the name and the younger stock is <NAME>STOCK, in every per-coin request', async () => {
@@ -452,10 +462,21 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     expect(await adapter.getCurrentPrice('STXSTOCK')).toBe(900);
   });
 
+  it('a coin HL listed before the stock dexes went live is older than any stock: it keeps its name and nothing is read for it', async () => {
+    fillTo(216);
+    list(['OLDCO', 'NEWCO'], ['xyz:OLDCO', 'xyz:NEWCO'], { NEWCO: at('2025-10-22T14:00'), 'xyz:NEWCO': at('2025-10-20T14:00') });
+    hl.delisted.add('xyz:OLDCO'); // nothing about the stock can change that
+    expect([await market('OLDCO'), await market('OLDCOSTOCK')]).toEqual(['OLDCO', 'xyz:OLDCO']); // position 216
+    expect(hl.ageReads()).toEqual([]);
+    expect([await market('NEWCO'), await market('NEWCOSTOCK')]).toEqual(['xyz:NEWCO', null]); // position 217
+    expect(hl.ageReads()).toEqual(['NEWCO', 'xyz:NEWCO']);
+  });
+
   it('a stock older than a new coin of its name keeps the name; the coin gets none, and says why', async () => {
     listBb();
     expect(await market('BB')).toBe('xyz:BB');
     expect(await market('BBSTOCK')).toBeNull();
+    expect(hl.candleCoins()).toEqual([]); // a new coin's bars can go back years before its listing, so they decide nothing
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const l = await listHlMarkets();
     expect(l.unnamed).toEqual([{ market: 'BB', dex: 'standard', delisted: false, name: 'BB', reason: 'younger_standard' }]);
@@ -478,65 +499,101 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
   });
 
   it('a delisted market keeps its claim: the older delisted coin keeps the name, a new stock of that name is STOCK', async () => {
-    list([], ['xyz:MATIC'], { MATIC: day('2020-10-22'), 'xyz:MATIC': day('2026-12-01') }); // MATIC is delisted in the stub
-    expect(await market('MATIC')).toBe('MATIC');
-    expect(await market('MATICSTOCK')).toBe('xyz:MATIC');
+    listLate();
+    list([], ['xyz:MATIC']);
+    hl.delisted.add('LATE'); // as MATIC is in the stub
+    expect([await market('MATIC'), await market('MATICSTOCK')]).toEqual(['MATIC', 'xyz:MATIC']);
+    expect([await market('LATE'), await market('LATESTOCK')]).toEqual(['LATE', 'xyz:LATE']);
+  });
+
+  it('a stock HL lists but has not started is younger than a coin that trades: the coin keeps its name, then and later', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    listLate();
+    hl.firstFunding['xyz:LATE'] = () => [];
+    hl.delisted.add('xyz:LATE'); // HL's flag for a market that does not trade, whether it is closed or not started yet
+    expect([await market('LATE'), await market('LATESTOCK')]).toEqual(['LATE', 'xyz:LATE']);
+    hl.delisted.delete('xyz:LATE'); // it starts, and has no record in its first hour
+    vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS);
+    expect([await market('LATE'), await market('LATESTOCK')]).toEqual(['LATE', 'xyz:LATE']);
+    expect(hl.ageReads()).toEqual(['LATE', 'xyz:LATE']);
+  });
+
+  it('two markets that have not started are refused, and are read again until one has', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    listBb({ BB: () => [], 'xyz:BB': () => [] });
+    for (const m of ['BB', 'xyz:BB']) hl.delisted.add(m);
+    for (const coin of ['BB', 'BBSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
+    hl.firstFunding.BB = START;
+    vi.setSystemTime(START + 40_000);
+    expect([await market('BB'), await market('BBSTOCK')]).toEqual(['BB', 'xyz:BB']);
+  });
+
+  it('a failed read of a delisted stock is no proof that it never started: a new coin does not get its name', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    listBb({ 'xyz:BB': () => { throw new Error('HL API 500: Internal Server Error'); } });
+    hl.delisted.add('xyz:BB');
+    for (const coin of ['BB', 'BBSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
+    hl.firstFunding['xyz:BB'] = at('2026-05-26T19:00');
+    vi.setSystemTime(START + 40_000);
+    expect([await market('BB'), await market('BBSTOCK')]).toEqual(['xyz:BB', null]);
   });
 
   it.each([
     ['HL refuses the read', () => { throw new Error('HL API 500: Internal Server Error'); }],
-    ['HL answers no bars', () => []],
+    ['HL answers no records of a market that trades', () => []],
     ['HL answers null', () => null],
-    ['HL answers a bar without a time', () => [{ o: '1' }]],
-    ['HL answers a bar at time 0', () => [{ t: 0 }]],
-  ] as [string, () => unknown][])('a first bar that cannot be read refuses both names and nothing else, then is retried (%s)', async (_why, bad) => {
+    ['HL answers a record without a time', () => [{ fundingRate: '1' }]],
+    ['HL answers a record at time 0', () => [{ time: 0 }]],
+  ] as [string, () => unknown][])('an age that cannot be read refuses both names and nothing else, then is retried (%s)', async (_why, bad) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(START);
-    listStx();
-    hl.firstBar['xyz:STX'] = bad;
-    for (const coin of ['STX', 'STXSTOCK', 'STX']) {
+    listBb({ 'xyz:BB': bad });
+    for (const coin of ['BB', 'BBSTOCK', 'BB']) {
       await expect(adapter.getCandles(coin, '1h', START, undefined, END)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
     }
     expect(hl.candleCoins()).toEqual([]);
     expect(await market('SPCX')).toBe('xyz:SPCX');
-    expect((await listHlMarkets()).unnamed.map((u) => `${u.market} ${u.reason}`)).toEqual(['STX first_bar_unread', 'xyz:STX first_bar_unread']);
-    expect(hl.firstBarReads().sort()).toEqual(['STX', 'xyz:STX']); // one try each inside the ~30 s memo
-    hl.firstBar['xyz:STX'] = day('2026-12-09');
+    expect((await listHlMarkets()).unnamed.map((u) => `${u.market} ${u.reason}`)).toEqual(['BB age_unread', 'xyz:BB age_unread']);
+    expect(hl.ageReads()).toEqual(['BB', 'xyz:BB']); // one try each inside the ~30 s memo
+    hl.firstFunding['xyz:BB'] = () => [{ time: at('2026-12-20T10:00') }]; // an hour after BB's first record, before its last
     vi.setSystemTime(START + 40_000);
-    expect(await market('STX')).toBe('STX');
-    expect(await market('STXSTOCK')).toBe('xyz:STX');
-    expect(hl.firstBarReads().sort()).toEqual(['STX', 'xyz:STX', 'xyz:STX']); // the bar already read is not read again
+    expect([await market('BB'), await market('BBSTOCK')]).toEqual(['BB', 'xyz:BB']);
+    expect(hl.ageReads()).toEqual(['BB', 'xyz:BB', 'xyz:BB']); // the age already read is not read again
   });
 
-  it('two markets that start on the same day are refused: age decides, never the dex', async () => {
-    list(['STX'], ['xyz:STX'], { STX: day('2026-12-09'), 'xyz:STX': day('2026-12-09') });
-    for (const coin of ['STX', 'STXSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
-    expect((await listHlMarkets()).unnamed.map((u) => u.reason)).toEqual(['first_bar_tie', 'first_bar_tie']);
+  it('two markets listed within the same hour are refused: age decides, never the dex or the milliseconds of a record', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    listBb({ BB: at('2026-12-20T09:00:00.031'), 'xyz:BB': at('2026-12-20T09:00:00.007') });
+    for (const coin of ['BB', 'BBSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
+    vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS);
+    expect((await listHlMarkets()).unnamed.map((u) => u.reason)).toEqual(['same_age', 'same_age']);
+    expect(hl.ageReads()).toEqual(['BB', 'xyz:BB']); // they stay refused, and are not read again for that
   });
 
-  it('our own rate limiting of a first-bar read keeps its type: the fill scripts wait on it instead of failing the row', async () => {
-    listStx();
-    hl.firstBar.STX = () => { throw new WeightBudgetSkipError('Hyperliquid', 63); };
-    for (const coin of ['STX', 'STXSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(WeightBudgetSkipError);
+  it('our own rate limiting of an age read keeps its type: the fill scripts wait on it instead of failing the row', async () => {
+    listBb({ BB: () => { throw new WeightBudgetSkipError('Hyperliquid', 45); } });
+    for (const coin of ['BB', 'BBSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(WeightBudgetSkipError);
   });
 
-  it('first bars are read once per process, for shared names only, and never by a request for another coin', async () => {
+  it('ages are read once per process, for shared names only, and never by a request for another coin', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(START);
     await listHlMarkets();
-    expect(hl.firstBarReads()).toEqual([]); // nothing shared, nothing read
+    expect(hl.ageReads()).toEqual([]); // nothing shared, nothing read
     _resetHyperliquidMetaCache();
-    listStx();
-    hl.firstBar['xyz:STX'] = () => new Promise(() => { /* HL never answers */ });
+    listBb();
     expect(await market('BTC')).toBe('BTC');
-    expect(hl.firstBarReads()).toEqual([]);
-    listStx();
-    await Promise.all(Array.from({ length: 20 }, () => market('STX')));
-    vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS); // a new listing, the same first bars
+    expect(hl.ageReads()).toEqual([]);
+    await Promise.all(Array.from({ length: 20 }, () => market('BB')));
+    vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS); // a new listing, the same ages
     await listHlMarkets();
-    expect(await market('STXSTOCK')).toBe('xyz:STX');
+    expect(await market('BB')).toBe('xyz:BB');
     expect(hl.metaReads('xyz')).toBe(3);
-    expect(hl.firstBarReads().sort()).toEqual(['STX', 'xyz:STX']);
+    expect(hl.ageReads()).toEqual(['BB', 'xyz:BB']);
   });
 
   it('a caller that asks every minute never holds a listing older than the time it may be relied on', async () => {
@@ -576,7 +633,7 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
   });
 
   it('buildHlMarketListing: the wire name is HL\'s verbatim, and a market listed twice is one market', () => {
-    const live = (...names: string[]) => names.map((name) => ({ name, delisted: false }));
+    const live = (...names: string[]) => names.map((name, position) => ({ name, delisted: false, position }));
     const l = buildHlMarketListing([
       { dex: 'standard', markets: live('BTC', 'kPEPE', 'BTC') },
       { dex: 'xyz', markets: live('xyz:SPCX', 'BTC') },
@@ -600,7 +657,7 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
       const scan = (await fetchVenueUniverse('HL')).map((a) => a.coin);
       expect(scan).toContain('STX');
       expect(scan).not.toContain('BB'); // the standard dex's BB is unnamed, and this universe is the standard dex
-      expect(scan).toHaveLength(hl.standard.length - 1);
+      expect(scan).toHaveLength(hl.standard.filter((name) => name !== '').length - 1);
       const seeds = await UNIVERSE_FETCHERS.HL!(0);
       expect(seeds).toEqual(expect.arrayContaining(['STX', 'STXSTOCK', 'BB']));
       expect(new Set(seeds).size).toBe(seeds.length); // BB once: the stock
@@ -633,27 +690,29 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
       expect((await fetchVenueUniverse('HL')).map((a) => a.coin).sort()).toEqual(own.map((n) => n.toUpperCase()).sort());
     });
 
-    it('the asset-class detector: one HL request, no first-bar read, a shared name left out until it is settled', async () => {
+    it('the asset-class detector: one HL request, no age read, a shared name left out until it is settled', async () => {
+      const shared = async (): Promise<string[]> => (await bares()).filter((b) => /^(STX|BB)/.test(b));
       listStx();
-      expect((await bares()).filter((b) => b.startsWith('STX'))).toEqual([]);
+      listBb();
+      expect(await shared()).toEqual(['STX=STX', 'STXSTOCK=xyz:STX']);
       expect(hl.requests).toEqual([{ type: 'allPerpMetas' }]);
-      await listHlMarkets(); // the server's warmer, or the HL seeder's own coin list, has read the first bars
-      expect((await bares()).filter((b) => b.startsWith('STX'))).toEqual(['STX=STX', 'STXSTOCK=xyz:STX']);
+      await listHlMarkets(); // the server's warmer, or the HL seeder's own coin list, has read the ages
+      expect(await shared()).toEqual(['STX=STX', 'STXSTOCK=xyz:STX', 'BB=xyz:BB']);
       const { ledger } = buildAssetClassSnapshot({ HL: await hlRecords() }, []);
       expect([ledger.collisions, ledger.lost]).toEqual([[], []]);
-      expect((await fetchHlMarketListing()).names.get('xyz:STX')).toBe('STXSTOCK');
+      expect((await fetchHlMarketListing()).names.get('xyz:BB')).toBe('BB');
     });
 
     it('classes read before a shared name was settled are read once more after it, and no caller waits for that', async () => {
       const reads = (): number => hl.of('allPerpMetas').length;
-      const classes = (): unknown[] => [getAssetClass('STX', 'HL'), getAssetClass('STXSTOCK', 'HL')];
-      listStx();
+      const classes = (): unknown[] => [getAssetClass('LATE', 'HL'), getAssetClass('LATESTOCK', 'HL')];
+      listLate();
       _setDetectorsForTest({ HL: _detectorForTest('HL') });
       await warmAssetClasses(); // at boot, whichever warmer comes first
       expect(classes()).toEqual([null, null]);
       await warmAssetClasses(); // nothing new to read
       expect(reads()).toBe(1);
-      await listHlMarkets(); // the first trading days are read
+      await listHlMarkets(); // the ages are read
       await warmAssetClasses();
       expect(classes()).toEqual([null, null]); // the caller had the classes in hand, not the new read
       await vi.waitFor(() => expect(classes()).toEqual(['CRYPTO', 'EQUITY']));
@@ -669,9 +728,10 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
       };
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(START);
-      list(['STX'], []);
+      listLate();
+      hl.xyz = hl.xyz.slice(0, -1);
       await listHlMarkets(); // the coin alone has the name, for as long as this listing stands
-      list([], ['xyz:STX'], { STX: day('2023-02-21'), 'xyz:STX': day('2026-12-09') });
+      hl.xyz = [...hl.xyz, 'xyz:LATE'];
       _setDetectorsForTest({ HL: _detectorForTest('HL') });
       await sixCalls();
       expect(reads()).toBe(2);
@@ -679,7 +739,7 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
       await listHlMarkets(); // the next listing settles both
       await sixCalls();
       expect(reads()).toBe(3);
-      expect([getAssetClass('STX', 'HL'), getAssetClass('STXSTOCK', 'HL')]).toEqual(['CRYPTO', 'EQUITY']);
+      expect([getAssetClass('LATE', 'HL'), getAssetClass('LATESTOCK', 'HL')]).toEqual(['CRYPTO', 'EQUITY']);
       _clearAssetClassCache();
     });
 
@@ -693,10 +753,10 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     });
 
     it('a script warms once and has every name: HL\'s names are settled before the classes are read', async () => {
-      listStx();
+      listLate();
       _setDetectorsForTest({ HL: _detectorForTest('HL') });
       await warmTierCaches();
-      expect([getAssetClass('STX', 'HL'), getAssetClass('STXSTOCK', 'HL')]).toEqual(['CRYPTO', 'EQUITY']);
+      expect([getAssetClass('LATE', 'HL'), getAssetClass('LATESTOCK', 'HL')]).toEqual(['CRYPTO', 'EQUITY']);
       expect(hl.of('allPerpMetas')).toHaveLength(1);
       _clearAssetClassCache();
     });
