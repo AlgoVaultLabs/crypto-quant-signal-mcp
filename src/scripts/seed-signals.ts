@@ -49,7 +49,7 @@ import { hasRecentSignalAsync, closeDb, bulkWarmFundingCache } from '../lib/perf
 import { runScript } from '../lib/script-lifecycle.js';
 import { classifyAsset, warmTierCaches, isKnownTradFi } from '../lib/asset-tiers.js';
 import { getTicker24hrFullCoalesced } from '../lib/adapters/binance.js';
-import { hlInfoPost } from '../lib/adapters/hyperliquid.js';
+import { hlInfoPost, listHlMarkets } from '../lib/adapters/hyperliquid.js';
 import { runAsBatch, WeightBudgetSkipError } from '../lib/upstream-weight-budget.js';
 import { seedCallerTag } from '../lib/caller-tags.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS } from '../lib/adapters/_upstream-fetch.js';
@@ -470,11 +470,17 @@ async function fetchHLCoins(topN: number): Promise<string[]> {
     throw err;
   }
   const xyzData = await hlInfoPost<HLMetaTuple>({ type: 'metaAndAssetCtxs', dex: 'xyz' }).catch(() => null);
+  // One name, one contract: HL's listing names every market on both dexes, and a market it leaves without a name is
+  // not seeded. With no listing the adapter answers no request either, so only HL's own standard names are offered.
+  const listing = await listHlMarkets().catch(() => null);
+  const rowsOf = ([meta, ctxs]: HLMetaTuple, nameOf: (market: string) => string | undefined): HLAssetInfo[] =>
+    meta.universe.flatMap((u, i) => {
+      const name = nameOf(u.name);
+      const notionalOI = parseFloat(ctxs[i]?.openInterest || '0') * parseFloat(ctxs[i]?.markPx || '0');
+      return name === undefined ? [] : [{ name, notionalOI }];
+    });
 
-  const stdAll: HLAssetInfo[] = stdData[0].universe.map((u, i) => ({
-    name: u.name,
-    notionalOI: parseFloat(stdData[1][i]?.openInterest || '0') * parseFloat(stdData[1][i]?.markPx || '0'),
-  }));
+  const stdAll = rowsOf(stdData, (market) => (listing ? listing.names.get(market) : market));
   // OPS-ALARM-SINGLE-DERIVATION-W1 CH2: the standard dex passes the SAME admission step as the scan
   // SoT (HL's declaration: notionalOI > 0, measured ≡ meta isDelisted). Before this the uncapped HL
   // lanes evaluated every delisted coin on every fire (56 on 2026-09-29) and discarded them silently.
@@ -484,13 +490,7 @@ async function fetchHLCoins(topN: number): Promise<string[]> {
 
   if (xyzData) {
     try {
-      const xyzAssets: HLAssetInfo[] = xyzData[0].universe
-        .map((u, i) => ({
-          name: u.name.replace(/^xyz:/i, ''),
-          notionalOI: parseFloat(xyzData[1][i]?.openInterest || '0') * parseFloat(xyzData[1][i]?.markPx || '0'),
-        }))
-        .filter(a => a.notionalOI > 0);
-      assets.push(...xyzAssets);
+      assets.push(...rowsOf(xyzData, (market) => listing?.names.get(market)).filter(a => a.notionalOI > 0));
     } catch { /* ignore xyz parse errors */ }
   }
 

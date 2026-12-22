@@ -18,7 +18,7 @@
 
 import type { ExchangeId } from '../types.js';
 import { getTicker24hrFullCoalesced } from './adapters/binance.js';
-import { hlInfoPost } from './adapters/hyperliquid.js';
+import { hlInfoPost, listHlMarkets } from './adapters/hyperliquid.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS } from './adapters/_upstream-fetch.js';
 import type { PromotedVenueId } from './capabilities.js';
 import { normalizeBinanceCoin } from './coin-overrides.js';
@@ -287,15 +287,22 @@ async function finalizeUniverse(
 async function fetchHL(limit: number): Promise<ExchangeAsset[]> {
   // OPS-HL-RATELIMITER-W2: route through the shared HL weight budget (was a
   // direct fetch bypassing the adapter chokepoint).
-  const raw = await hlInfoPost<[
-    { universe: { name: string }[] },
-    { openInterest?: string; markPx?: string; dayNtlVlm?: string; prevDayPx?: string; funding?: string;
-      oraclePx?: string; impactPxs?: [string, string] | string[] }[],
-  ]>({ type: 'metaAndAssetCtxs' });
-  const meta = raw[0];
+  const [raw, listing] = await Promise.all([
+    hlInfoPost<[
+      { universe: { name: string }[] },
+      { openInterest?: string; markPx?: string; dayNtlVlm?: string; prevDayPx?: string; funding?: string;
+        oraclePx?: string; impactPxs?: [string, string] | string[] }[],
+    ]>({ type: 'metaAndAssetCtxs' }),
+    listHlMarkets().catch(() => null),
+  ]);
   const ctxs = raw[1];
-  const assets: ExchangeAsset[] = meta.universe
-    .map((a, i) => {
+  // One name, one contract: a market is offered under the name HL's listing gives it, and one the listing leaves
+  // without a name is not offered. Only when no listing can be had do HL's own standard names stand.
+  const markets = raw[0].universe
+    .map((a, i) => ({ market: a.name, i, name: listing ? listing.names.get(a.name) : a.name }))
+    .filter((m): m is { market: string; i: number; name: string } => m.name !== undefined);
+  const assets: ExchangeAsset[] = markets
+    .map(({ name, i }) => {
       const oi = parseFloat(ctxs[i]?.openInterest || '0');
       const px = parseFloat(ctxs[i]?.markPx || '0');
       const vol = parseFloat(ctxs[i]?.dayNtlVlm || '0');
@@ -304,7 +311,7 @@ async function fetchHL(limit: number): Promise<ExchangeAsset[]> {
       // on this call. Native `premium` is deliberately NOT read: one derivation for every venue.
       const impact = ctxs[i]?.impactPxs;
       return {
-        coin: a.name.toUpperCase(),
+        coin: name.toUpperCase(),
         notionalOI_usd: oi * px,
         baseOI: oi, // CH3: base-coin OI (HL openInterest)
         volume24h_usd: vol, // HL natively reports USD-notional volume
@@ -320,7 +327,7 @@ async function fetchHL(limit: number): Promise<ExchangeAsset[]> {
     });
   // OPS-ALARM-SINGLE-DERIVATION-W1 CH2: the historical `notionalOI_usd > 0` filter IS HL's declaration
   // (`legacy_oi_positive`) and runs inside the one finalize step — byte-identical, measured ≡ isDelisted.
-  return finalizeUniverse('HL', assets, meta.universe.map((a) => ({ symbol: a.name })), limit);
+  return finalizeUniverse('HL', assets, markets.map((m) => ({ symbol: m.market })), limit);
 }
 
 /**

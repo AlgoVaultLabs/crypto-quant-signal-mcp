@@ -7,7 +7,7 @@
  * (session/funding) project from (Single-Derivation-Rule). It lives in its own low-level module
  * because `underlying-type` imports `isKnownTradFi` from `asset-tiers`, and `asset-tiers` imports
  * THIS — co-locating would form an init cycle. Never import asset-tiers / underlying-type /
- * tradfi-funding here; HL's xyz list comes through a dynamic import for the same reason.
+ * tradfi-funding here. The adapters are below this module and import none of them.
  *
  * OPS-ASSET-CLASS-TOTALITY-W1 — every perp gets its class from its own venue's record:
  *  - RECORDS. Each field venue's detector returns one `{native, bare, flag, tag}` per listed
@@ -68,6 +68,7 @@ import { toPhemexSymbol } from './adapters/phemex.js';
 import { toAsterSymbol } from './adapters/aster.js';
 import { toKucoinSymbol } from './adapters/kucoin.js';
 import { toWeexSymbol } from './adapters/weex.js';
+import { fetchHlMarketListing, hlClaimedName } from './adapters/hyperliquid.js';
 
 /**
  * Crypto tickers that collide with (or resemble) TradFi symbols — never Tier 3, whatever a venue
@@ -157,7 +158,7 @@ const VENUE_KEYING: Readonly<Record<FieldVenue, VenueKeying>> = {
   EDGEX: { bare: (s) => s.replace(/USD$/, '') },
   BITMART: { bare: (s) => s.replace(/USDT$/, ''), native: toBitmartSymbol },
   BINGX: { bare: (s) => s.replace(/-USDT$/, ''), native: toBingxSymbol },
-  HL: { bare: (s) => s.replace(/^xyz:/i, '') },
+  HL: { bare: hlClaimedName }, // the detector's records carry the name HL's listing serves instead (`STXSTOCK`)
   OKX: { bare: (s) => s.replace(/-USDT-SWAP$/, ''), native: toOKXInstId },
   XT: { bare: (s) => s.replace(/_usdt$/, ''), native: toXtSymbol },
   HTX: { bare: (s) => s.replace(/-USDT$/, ''), native: toHtxSymbol },
@@ -303,19 +304,12 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
       .map((c) => venueRecord('BINGX', c.symbol!, c.symbol!.match(/^(NC[A-Z]{2})/)?.[1] ?? ''));
   },
   // HL — the main dex is crypto; the xyz builder dex is TradFi. ONE `allPerpMetas` call (the sampler's
-  // ≤ 1 HL call per run) returns every dex's universe as HL names it — `xyz:TSLA` arrives prefixed, so
-  // the adapter alone names an HL market. Only the adapter's dexes (main, xyz) are records; dynamic
-  // import keeps the cycle firewall.
+  // ≤ 1 HL call per run) returns every dex's universe, and the adapter names each market in it: one name,
+  // one contract. Only the adapter's dexes (main, xyz) are records; a contract without a name is none.
   HL: async () => {
-    const { hlInfoPost } = await import('./adapters/hyperliquid.js');
-    const metas = await hlInfoPost<Array<{ universe?: Array<{ name?: string; isDelisted?: boolean }> }>>({ type: 'allPerpMetas' });
-    const names = (Array.isArray(metas) ? metas : []).flatMap((m) => m.universe ?? [])
-      .filter((u) => u.name && !u.isDelisted).map((u) => u.name!);
-    const main = names.filter((n) => !n.includes(':'));
-    const xyz = names.filter((n) => n.startsWith('xyz:'));
-    if (main.length === 0) throw new Error('HL allPerpMetas returned no main universe');
-    if (xyz.length === 0) throw new Error('HL allPerpMetas returned no xyz universe');
-    return [...main.map((n) => venueRecord('HL', n, 'main')), ...xyz.map((n) => venueRecord('HL', n, 'xyz'))];
+    const { markets } = await fetchHlMarketListing();
+    return [...markets].filter(([, m]) => !m.delisted)
+      .map(([name, m]) => ({ ...venueRecord('HL', m.market, m.dex === 'standard' ? 'main' : m.dex), bare: name.toUpperCase() }));
   },
   // OKX — instCategory (1 crypto · 3 stocks · 4 commodities) + ruleType pre_market; USDT-margined swaps.
   OKX: async () => {

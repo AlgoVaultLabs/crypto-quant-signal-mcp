@@ -22,6 +22,7 @@ import { getVenuesSupporting } from './venue-coverage.js';
 import { toBinanceSymbol } from './adapters/binance.js';
 import { toBybitSymbol } from './adapters/bybit.js';
 import { toBitgetSymbol } from './adapters/bitget.js';
+import { readHlMarketListing } from './adapters/hyperliquid.js';
 
 export interface FundingAnnotation {
   /** When set, REPLACES the z-score-bucketed funding_state (PREMARKET → FIXED_PREIPO). */
@@ -115,7 +116,7 @@ function venueNativeSymbol(coin: string, venue: ExchangeId): string {
     case 'BYBIT':   return toBybitSymbol(coin);
     case 'BITGET':  return toBitgetSymbol(coin);
     case 'OKX':     return `${coin}-USDT-SWAP`;
-    case 'HL':      return `xyz:${coin}`;
+    case 'HL':      return readHlMarketListing()?.markets.get(coin)?.market ?? coin;
     default:        return coin;
   }
 }

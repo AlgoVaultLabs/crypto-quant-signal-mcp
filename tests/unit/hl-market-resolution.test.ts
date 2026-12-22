@@ -16,17 +16,22 @@
  *        expression in src/ proves no caller hands the adapter a market.
  *   AC2  fail-closed: a listing that cannot be had is a typed error and no request — never a default market.
  *        Each assertion was broken deliberately (the four AC2 breaks + a site re-passing a market) and seen red.
+ *
+ * OPS-ASSET-CLASS-TOTALITY-W2 CH1 added the second half of the same derivation: HL lists `STX` twice (the coin, and a
+ * stock on dex xyz since 2026-12-09), and one name must mean one contract. The naming rules and their four readers
+ * (the scan universe, the seeder's coin list, the asset-class detector, the funding label) are pinned at the end.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-type HlBody = { type?: string; dex?: string; coin?: string; req?: { coin?: string; interval?: string } };
+type HlBody = { type?: string; dex?: string; coin?: string; req?: { coin?: string; interval?: string; startTime?: number } };
 
 const { hl } = vi.hoisted(() => {
   // Per-market context prices, so a context read from the WRONG universe is visible in the value.
   const PX: Record<string, string> = {
     BTC: '100000', SPX: '6000', kPEPE: '0.01', MATIC: '0.5', GOLD: '1', 'xyz:SPCX': '42', 'xyz:GOLD': '2400',
+    STX: '0.6', 'xyz:STX': '900',
   };
   const FUNDING: Record<string, string> = { 'xyz:SPCX': '0.0005' };
   const state = {
@@ -35,16 +40,24 @@ const { hl } = vi.hoisted(() => {
     delisted: new Set<string>(),
     /** When set, every metaAndAssetCtxs read throws what it returns (HL refusing, or our own budget). */
     metaFailure: null as null | (() => Error),
+    /** A market's first daily bar: its open time, or what HL answers instead (a throw, no rows, a read that hangs). */
+    firstBar: {} as Record<string, number | (() => unknown)>,
     requests: [] as HlBody[],
     reset(): void {
       state.standard = ['BTC', 'SPX', 'kPEPE', 'MATIC'];
       state.xyz = ['xyz:SPCX', 'xyz:GOLD'];
       state.delisted = new Set(['MATIC']);
       state.metaFailure = null;
+      state.firstBar = {};
       state.requests = [];
     },
     of(type: string): HlBody[] { return state.requests.filter((b) => b.type === type); },
-    candleCoins(): string[] { return state.of('candleSnapshot').map((b) => b.req?.coin ?? '<none>'); },
+    /** The naming read, `candleSnapshot` at 1d from time 0, told apart from a caller's candles. */
+    isFirstBarRead(b: HlBody): boolean { return b.type === 'candleSnapshot' && b.req?.interval === '1d' && b.req.startTime === 0; },
+    firstBarReads(): string[] { return state.requests.filter(state.isFirstBarRead).map((b) => b.req?.coin ?? '<none>'); },
+    candleCoins(): string[] {
+      return state.of('candleSnapshot').filter((b) => !state.isFirstBarRead(b)).map((b) => b.req?.coin ?? '<none>');
+    },
     metaReads(dex: 'standard' | 'xyz'): number {
       return state.of('metaAndAssetCtxs').filter((b) => (b.dex === 'xyz' ? 'xyz' : 'standard') === dex).length;
     },
@@ -62,6 +75,17 @@ const { hl } = vi.hoisted(() => {
             dayNtlVlm: '1000000', oraclePx: PX[name] ?? '1', markPx: PX[name] ?? '1',
           })),
         ];
+      }
+      if (body.type === 'allPerpMetas') { // every dex in one answer; the dexes this product does not trade come too
+        if (state.metaFailure) throw state.metaFailure();
+        return [state.standard, state.xyz, ['flx:NVDA']]
+          .map((names) => ({ universe: names.map((name) => ({ name, ...(state.delisted.has(name) ? { isDelisted: true } : {}) })) }));
+      }
+      if (state.isFirstBarRead(body)) {
+        const first = state.firstBar[body.req?.coin ?? ''];
+        if (first === undefined) throw new Error('HL API 500: Internal Server Error');
+        if (typeof first === 'function') return first();
+        return Array.from({ length: 3 }, (_, i) => ({ t: first + i * 86_400_000, o: '1', h: '1', l: '1', c: '1', v: '1' }));
       }
       if (body.type === 'candleSnapshot') {
         // Three hourly bars ending at the slot of the request's end, as HL answers [startTime, endTime ?? now]. A
@@ -90,7 +114,12 @@ import {
   HlMarketNotListedError,
   HlMarketUnavailableError,
   buildHlMarketListing,
+  fetchHlMarketListing,
+  hlClaimedName,
+  listHlMarkets,
+  readHlMarketListing,
   resolveHlMarket,
+  HL_MARKET_TTL_MS,
   _resetHyperliquidMetaCache,
 } from '../../src/lib/adapters/hyperliquid.js';
 import { isKnownTradFi } from '../../src/lib/asset-tiers.js';
@@ -98,6 +127,9 @@ import { WeightBudgetSkipError } from '../../src/lib/upstream-weight-budget.js';
 import { UpstreamRateLimitError } from '../../src/lib/errors.js';
 import { marketUnserved } from '../../src/scripts/backfill-directional-labels.js';
 import { fetchTradFiFundingByVenue, _clearTradFiFundingCache } from '../../src/lib/tradfi-funding.js';
+import { fetchVenueUniverse } from '../../src/lib/exchange-universe.js';
+import { UNIVERSE_FETCHERS } from '../../src/scripts/seed-signals.js';
+import { buildAssetClassSnapshot, collectVenueRecords, FIELD_VENUES } from '../../src/lib/asset-class-detection.js';
 import type { DexType } from '../../src/types.js';
 
 const START = 1_780_000_000_000;
@@ -288,17 +320,16 @@ describe('AC1 — every HL call site hands the adapter the coin, never a market'
     expect(offenders).toEqual([]);
   });
 
-  it('no module re-derives the HL market: getDexForCoin is gone, and no request builds an `xyz:` prefix outside the adapter', () => {
-    // A LABEL is not a request: tradfi-funding's `venueSymbol` names HL symbols for display only.
-    const LABEL_ONLY = new Set(['src/lib/tradfi-funding.ts']);
+  it('no module re-derives the HL market or its name: getDexForCoin is gone, and only the adapter knows the `xyz:` prefix', () => {
     const hits: string[] = [];
     for (const file of walk(SRC)) {
       const rel = path.relative(path.resolve(SRC, '..'), file);
       const src = stripComments(fs.readFileSync(file, 'utf8'));
       if (/\bgetDexForCoin\b/.test(src)) hits.push(`${rel}: getDexForCoin`);
-      if (/`xyz:\$\x7b/.test(src) && !LABEL_ONLY.has(rel)) hits.push(`${rel}: builds xyz:<coin>`);
+      // An object key (`xyz: {…}`, the tag table's) is followed by a space; a prefix never is.
+      if (/\bxyz:(?!\s)/.test(src) && !file.startsWith(ADAPTERS)) hits.push(`${rel}: adds or strips the xyz: prefix`);
     }
-    expect(hits).toEqual([]);
+    expect(hits).toEqual(['src/lib/oi-ranking.ts: adds or strips the xyz: prefix']); // goes with its two helpers in CH3
     expect(fs.existsSync(path.join(ADAPTERS, 'hyperliquid.ts'))).toBe(true);
   });
 
@@ -371,25 +402,219 @@ describe('AC2 — fail-closed: a listing that cannot be had is a typed error and
     expect(hl.candleCoins()).toHaveLength(3);
   });
 
-  it('a name HL lists in two universes is refused, never guessed', async () => {
-    hl.standard = [...hl.standard, 'GOLD']; // GOLD now in standard AND as xyz:GOLD
+  it('a name HL lists in two universes is refused while their first bars cannot be read, never guessed', async () => {
+    hl.standard = [...hl.standard, 'GOLD']; // GOLD now in standard AND as xyz:GOLD, and HL answers neither first bar
     await expect(adapter.getCandles('GOLD', '1h', START, undefined, END)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
     expect(hl.candleCoins()).toEqual([]);
     // The rest of the listing is unaffected.
     await adapter.getCandles('SPCX', '1h', START, undefined, END);
     expect(hl.candleCoins()).toEqual(['xyz:SPCX']);
   });
+});
 
-  it('buildHlMarketListing: the wire name is HL\'s verbatim; a duplicate is ambiguous, never last-write-wins', () => {
+describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL', () => {
+  const day = (iso: string): number => Date.parse(`${iso}T00:00:00Z`);
+  const list = (standard: string[], xyz: string[], firstBar: typeof hl.firstBar = {}): void => {
+    hl.standard = [...hl.standard, ...standard];
+    hl.xyz = [...hl.xyz, ...xyz];
+    hl.firstBar = { ...hl.firstBar, ...firstBar };
+  };
+  /** As measured 2026-12-22: the coin trades since 2023, a stock of the same name since 2026-12-09. */
+  const listStx = (): void => list(['STX'], ['xyz:STX'], { STX: day('2023-02-21'), 'xyz:STX': day('2026-12-09') });
+  /** `BB` was the stock's name for seven months when a coin called BB is listed. */
+  const listBb = (): void => list(['BB'], ['xyz:BB'], { BB: day('2026-12-20'), 'xyz:BB': day('2026-05-26') });
+  const market = async (coin: string): Promise<string | null> => (await resolveHlMarket(coin))?.market ?? null;
+
+  it('the older market keeps the name and the younger stock is <NAME>STOCK, in every per-coin request', async () => {
+    listStx();
+    expect(await resolveHlMarket('STX')).toEqual({ coin: 'STX', market: 'STX', dex: 'standard' });
+    expect(await resolveHlMarket('STXSTOCK')).toEqual({ coin: 'STXSTOCK', market: 'xyz:STX', dex: 'xyz' });
+    for (const coin of ['STX', 'STXSTOCK']) {
+      await adapter.getCandles(coin, '1h', START, undefined, END);
+      await adapter.getFundingHistory(coin, START);
+    }
+    expect(hl.candleCoins()).toEqual(['STX', 'xyz:STX']);
+    expect(hl.of('fundingHistory').map((b) => b.coin)).toEqual(['STX', 'xyz:STX']);
+    expect(await adapter.getCurrentPrice('STX')).toBe(0.6);
+    expect(await adapter.getCurrentPrice('STXSTOCK')).toBe(900);
+  });
+
+  it('a stock older than a new coin of its name keeps the name; the coin gets none, and says why', async () => {
+    listBb();
+    expect(await market('BB')).toBe('xyz:BB');
+    expect(await market('BBSTOCK')).toBeNull();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const l = await listHlMarkets();
+    expect(l.unnamed).toEqual([{ market: 'BB', dex: 'standard', delisted: false, name: 'BB', reason: 'younger_standard' }]);
+    expect(l.names.has('BB')).toBe(false);
+    await listHlMarkets();
+    expect(warn.mock.calls).toEqual([['[hl-market] served under no name: BB (younger_standard)']]); // once per change
+    warn.mockRestore();
+  });
+
+  it.each([
+    ['a standard market', ['STXSTOCK'], [], 'STXSTOCK'],
+    ['another stock', [], ['xyz:STXSTOCK'], 'xyz:STXSTOCK'],
+  ] as [string, string[], string[], string][])('a STOCK name %s already claims stays with it, delisted or not; the younger stock gets none', async (_who, std, xyz, owner) => {
+    listStx();
+    list(std, xyz);
+    hl.delisted.add(owner);
+    expect(await market('STX')).toBe('STX');
+    expect(await market('STXSTOCK')).toBe(owner);
+    expect((await listHlMarkets()).unnamed).toEqual([{ market: 'xyz:STX', dex: 'xyz', delisted: false, name: 'STX', reason: 'stock_name_taken' }]);
+  });
+
+  it('a delisted market keeps its claim: the older delisted coin keeps the name, a new stock of that name is STOCK', async () => {
+    list([], ['xyz:MATIC'], { MATIC: day('2020-10-22'), 'xyz:MATIC': day('2026-12-01') }); // MATIC is delisted in the stub
+    expect(await market('MATIC')).toBe('MATIC');
+    expect(await market('MATICSTOCK')).toBe('xyz:MATIC');
+  });
+
+  it.each([
+    ['HL refuses the read', () => { throw new Error('HL API 500: Internal Server Error'); }],
+    ['HL answers no bars', () => []],
+    ['HL answers null', () => null],
+    ['HL answers a bar without a time', () => [{ o: '1' }]],
+    ['HL answers a bar at time 0', () => [{ t: 0 }]],
+  ] as [string, () => unknown][])('a first bar that cannot be read refuses both names and nothing else, then is retried (%s)', async (_why, bad) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    listStx();
+    hl.firstBar['xyz:STX'] = bad;
+    for (const coin of ['STX', 'STXSTOCK', 'STX']) {
+      await expect(adapter.getCandles(coin, '1h', START, undefined, END)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
+    }
+    expect(hl.candleCoins()).toEqual([]);
+    expect(await market('SPCX')).toBe('xyz:SPCX');
+    expect((await listHlMarkets()).unnamed.map((u) => `${u.market} ${u.reason}`)).toEqual(['STX first_bar_unread', 'xyz:STX first_bar_unread']);
+    expect(hl.firstBarReads().sort()).toEqual(['STX', 'xyz:STX']); // one try each inside the ~30 s memo
+    hl.firstBar['xyz:STX'] = day('2026-12-09');
+    vi.setSystemTime(START + 40_000);
+    expect(await market('STX')).toBe('STX');
+    expect(await market('STXSTOCK')).toBe('xyz:STX');
+    expect(hl.firstBarReads().sort()).toEqual(['STX', 'xyz:STX', 'xyz:STX']); // the bar already read is not read again
+  });
+
+  it('two markets that start on the same day are refused: age decides, never the dex', async () => {
+    list(['STX'], ['xyz:STX'], { STX: day('2026-12-09'), 'xyz:STX': day('2026-12-09') });
+    for (const coin of ['STX', 'STXSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(HlMarketAmbiguousError);
+    expect((await listHlMarkets()).unnamed.map((u) => u.reason)).toEqual(['first_bar_tie', 'first_bar_tie']);
+  });
+
+  it('our own rate limiting of a first-bar read keeps its type: the fill scripts wait on it instead of failing the row', async () => {
+    listStx();
+    hl.firstBar.STX = () => { throw new WeightBudgetSkipError('Hyperliquid', 63); };
+    for (const coin of ['STX', 'STXSTOCK']) await expect(resolveHlMarket(coin)).rejects.toBeInstanceOf(WeightBudgetSkipError);
+  });
+
+  it('first bars are read once per process, for shared names only, and never by a request for another coin', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    await listHlMarkets();
+    expect(hl.firstBarReads()).toEqual([]); // nothing shared, nothing read
+    _resetHyperliquidMetaCache();
+    listStx();
+    hl.firstBar['xyz:STX'] = () => new Promise(() => { /* HL never answers */ });
+    expect(await market('BTC')).toBe('BTC');
+    expect(hl.firstBarReads()).toEqual([]);
+    listStx();
+    await Promise.all(Array.from({ length: 20 }, () => market('STX')));
+    vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS); // a new listing, the same first bars
+    await listHlMarkets();
+    expect(await market('STXSTOCK')).toBe('xyz:STX');
+    expect(hl.metaReads('xyz')).toBe(3);
+    expect(hl.firstBarReads().sort()).toEqual(['STX', 'xyz:STX']);
+  });
+
+  it('a caller that asks every minute never holds a listing older than the time it may be relied on', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const tick = 61_000; // a timer never fires early
+    for (let i = 0; i <= 40; i++) {
+      vi.setSystemTime(START + i * tick);
+      expect(Date.now() + tick - (await listHlMarkets()).loadedAt).toBeLessThanOrEqual(HL_MARKET_TTL_MS);
+    }
+    expect(hl.metaReads('xyz')).toBeLessThanOrEqual(6);
+  });
+
+  it('a listing is as old as the HL answer behind it, not as the moment it was put together', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    await listHlMarkets();
+    vi.setSystemTime(START + 7.5 * 60_000);
+    await adapter.getAssetContext('BTC'); // the standard universe is read here and coalesced for 60 s
+    vi.setSystemTime(START + 8 * 60_000);
+    expect((await listHlMarkets()).loadedAt).toBe(START + 7.5 * 60_000);
+  });
+
+  it('readHlMarketListing answers from memory: nothing before the first load, then each name\'s market, dex and state at the read\'s time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(START);
+    expect(readHlMarketListing()).toBeNull();
+    expect(hl.requests).toEqual([]);
+    listStx();
+    await listHlMarkets();
+    const before = hl.requests.length;
+    vi.setSystemTime(START + 60 * 60_000);
+    const l = readHlMarketListing()!;
+    expect(l.loadedAt).toBe(START);
+    expect(l.markets.get('STXSTOCK')).toEqual({ market: 'xyz:STX', dex: 'xyz', delisted: false });
+    expect(l.markets.get('MATIC')).toEqual({ market: 'MATIC', dex: 'standard', delisted: true });
+    expect(hl.requests).toHaveLength(before);
+  });
+
+  it('buildHlMarketListing: the wire name is HL\'s verbatim, and a market listed twice is one market', () => {
+    const live = (...names: string[]) => names.map((name) => ({ name, delisted: false }));
     const l = buildHlMarketListing([
-      { dex: 'standard', names: ['BTC', 'kPEPE', 'DUP'] },
-      { dex: 'xyz', names: ['xyz:SPCX', 'xyz:DUP'] },
-    ], START);
+      { dex: 'standard', markets: live('BTC', 'kPEPE', 'BTC') },
+      { dex: 'xyz', markets: live('xyz:SPCX', 'BTC') },
+    ], START, new Map());
     expect(Object.fromEntries(l.markets)).toEqual({
-      BTC: { market: 'BTC', dex: 'standard' },
-      kPEPE: { market: 'kPEPE', dex: 'standard' },
-      SPCX: { market: 'xyz:SPCX', dex: 'xyz' },
+      BTC: { market: 'BTC', dex: 'standard', delisted: false },
+      kPEPE: { market: 'kPEPE', dex: 'standard', delisted: false },
+      SPCX: { market: 'xyz:SPCX', dex: 'xyz', delisted: false },
     });
-    expect([...l.ambiguous]).toEqual(['DUP']);
+    expect([[...l.ambiguous.keys()], l.unnamed]).toEqual([[], []]);
+    expect(['xyz:STX', 'XYZ:STX', 'STX', 'flx:NVDA'].map(hlClaimedName)).toEqual(['STX', 'STX', 'STX', 'flx:NVDA']);
+  });
+
+  describe('its four readers take the names from the listing', () => {
+    const hlRecords = async () => (await collectVenueRecords(new Set(FIELD_VENUES.filter((v) => v !== 'HL')))).records.HL!;
+    const bares = async (): Promise<string[]> => (await hlRecords()).map((r) => `${r.bare}=${r.native}`);
+
+    it('the scan universe and the seeder give each contract its own name, and an unnamed one none', async () => {
+      listStx();
+      listBb();
+      const scan = (await fetchVenueUniverse('HL')).map((a) => a.coin);
+      expect(scan).toContain('STX');
+      expect(scan).not.toContain('BB'); // the standard dex's BB is unnamed, and this universe is the standard dex
+      expect(scan).toHaveLength(hl.standard.length - 1);
+      const seeds = await UNIVERSE_FETCHERS.HL!(0);
+      expect(seeds).toEqual(expect.arrayContaining(['STX', 'STXSTOCK', 'BB']));
+      expect(new Set(seeds).size).toBe(seeds.length); // BB once: the stock
+    });
+
+    it('without a listing the scan universe keeps HL\'s own standard names, as before', async () => {
+      const own = [...hl.standard];
+      hl.xyz = []; // no xyz universe → no listing
+      expect((await fetchVenueUniverse('HL')).map((a) => a.coin).sort()).toEqual(own.map((n) => n.toUpperCase()).sort());
+    });
+
+    it('the asset-class detector: one HL request, no first-bar read, a shared name left out until it is settled', async () => {
+      listStx();
+      expect((await bares()).filter((b) => b.startsWith('STX'))).toEqual([]);
+      expect(hl.requests).toEqual([{ type: 'allPerpMetas' }]);
+      await listHlMarkets(); // the server's warmer, or the HL seeder's own coin list, has read the first bars
+      expect((await bares()).filter((b) => b.startsWith('STX'))).toEqual(['STX=STX', 'STXSTOCK=xyz:STX']);
+      const { ledger } = buildAssetClassSnapshot({ HL: await hlRecords() }, []);
+      expect([ledger.collisions, ledger.lost]).toEqual([[], []]);
+      expect((await fetchHlMarketListing()).names.get('xyz:STX')).toBe('STXSTOCK');
+    });
+
+    it('the funding label names the contract behind the coin', async () => {
+      listStx();
+      await listHlMarkets();
+      const rows = await fetchTradFiFundingByVenue('SPCX');
+      expect(rows.find((r) => r.venue === 'HL')?.venueSymbol).toBe('xyz:SPCX');
+    });
   });
 });
