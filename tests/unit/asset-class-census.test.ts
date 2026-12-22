@@ -271,9 +271,9 @@ describe('CH1.10 — every perp lands in its class, from its own venue’s recor
     }
   });
 
-  it('an injected unknown tag (JP_EQUITY) lands by TAG_PATTERNS and in the ledger', () => {
+  it('an injected tag without a row (JP_EQUITY) lands by its word and in the ledger', () => {
     const snap = buildAssetClassSnapshot(records({ BINANCE: [['TOYOTAUSDT', 'JP_EQUITY']] }));
-    expect(assetClassIn(snap, 'TOYOTA', 'BINANCE')).toBe('INTL_EQUITY'); // its market from MEXC's `jpstocks`
+    expect(assetClassIn(snap, 'TOYOTA', 'BINANCE')).toBe('INTL_EQUITY');
     expect(snap.ledger.unmapped).toEqual([{ venue: 'BINANCE', tag: 'JP_EQUITY', natives: ['TOYOTAUSDT'] }]);
   });
 

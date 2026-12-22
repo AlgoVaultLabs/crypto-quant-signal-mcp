@@ -11,9 +11,10 @@
  * OPS-ASSET-CLASS-TOTALITY-W1 — every perp gets its class from its own venue's record:
  *  - RECORDS. Each field venue's detector returns one `{native, bare, flag, tag}` per listed
  *    instrument — crypto ones too, because a venue's own "this is crypto" is evidence.
- *  - ONE TAG TABLE. `VENUE_TAG_CLASS` (market-sessions-constants) maps venue → tag → class+level.
- *    A TradFi-flagged instrument with an unknown tag is never dropped: `TAG_PATTERNS` classes it
- *    and the ledger lists it as `unmapped`.
+ *  - ONE RULE FOR LABELS (OPS-ASSET-CLASS-TOTALITY-W3). `settleLabels` says what an exchange's label
+ *    means: its row in `VENUE_TAG_CLASS` (market-sessions-constants), else its word, checked against the
+ *    other exchanges' lists, else their vote, else nothing: a coin under an undecided label is what most
+ *    other exchanges list it as. A new label needs no code; one without a row is in the ledger.
  *  - REFINEMENT. A level-1/0 tag (Bybit `stock`, Bitget `isRwa`) borrows the most specific level-2
  *    class another venue gives the same underlying — exact bare first, then `refineForms`. Refinement
  *    only ever picks a CLASS; it never decides TradFi vs crypto.
@@ -45,6 +46,7 @@ import {
   STATIC_ASSET_CLASS_MAP,
   VENUE_TAG_CLASS,
   TAG_PATTERNS,
+  ASSET_CLASSES,
   ASSET_CLASS_TAXONOMY,
   type AssetClass,
   type FieldVenue,
@@ -132,9 +134,12 @@ export interface VenueRecord {
   native: string;
   /** `native` minus the venue's quote suffix / dex prefix — nothing else is stripped (`NCSKTSLA2USD`, `EURUSD`). */
   bare: string;
-  flag: VenueFlag;
-  /** The venue's own discriminator value (`HK_EQUITY`, `stocks`, `3`, `isRwa`, ``). */
+  /** What the tag's row in `VENUE_TAG_CLASS` says; null when it has none (`settleLabels` decides then). */
+  flag: VenueFlag | null;
+  /** The venue's own discriminator value (`HK_EQUITY`, `stocks`, `3`, `isRwa`, ``); of several labels, the one that counts. */
   tag: string;
+  /** Every label of the contract, where the venue gives several (MEXC, XT, HTX, Aster). */
+  labels?: readonly string[];
 }
 
 /** A field venue's detector: every listed USDT perp it publishes. Throws on a failed fetch. */
@@ -192,19 +197,241 @@ export function isFieldVenue(v: string): v is FieldVenue {
   return Object.prototype.hasOwnProperty.call(VENUE_TAG_CLASS, v);
 }
 
-function tagEntry(venue: FieldVenue, tag: string): TagClass | 'CRYPTO' | undefined {
-  const table = VENUE_TAG_CLASS[venue] as Readonly<Record<string, TagClass | 'CRYPTO'>>;
-  return Object.prototype.hasOwnProperty.call(table, tag) ? table[tag] : undefined;
-}
-
-/** Build a record: the flag is the venue's own — its tag is crypto evidence in `VENUE_TAG_CLASS`, or it is TradFi. */
-export function venueRecord(venue: FieldVenue, native: string, tag: string): VenueRecord {
+/** Build a record. `labels`: all of them, where the venue gives several. */
+export function venueRecord(venue: FieldVenue, native: string, tag: string, labels?: readonly string[]): VenueRecord {
+  const row = labelRow(VENUE_TAG_CLASS, venue, tag);
   return {
     native,
     bare: VENUE_KEYING[venue].bare(native).toUpperCase(),
-    flag: tagEntry(venue, tag) === 'CRYPTO' ? 'CRYPTO' : 'TRADFI',
+    flag: row ? sideOf(row.cls) : null,
     tag,
+    ...(labels && { labels }),
   };
+}
+
+/** The record of a contract that carries several labels; `none` is its tag when no row and no word is among them. */
+function labelledRecord(venue: FieldVenue, native: string, labels: readonly string[], none: string): VenueRecord {
+  return venueRecord(venue, native, countingLabel(venue, labels, VENUE_TAG_CLASS)?.label ?? none, labels);
+}
+
+// ── What a label means ──
+
+/** venue → label → what it says: `VENUE_TAG_CLASS`, or that table with rows left out. */
+export type LabelRows = Readonly<Record<FieldVenue, Readonly<Record<string, TagClass | 'CRYPTO'>>>>;
+
+const familyOf = (c: AssetClass) => ASSET_CLASS_TAXONOMY[c].family;
+const sideOf = (c: AssetClass): VenueFlag => (c === 'CRYPTO' ? 'CRYPTO' : 'TRADFI');
+const CRYPTO_LISTING: TagClass = { cls: 'CRYPTO', level: 2 };
+
+function labelRow(rows: LabelRows, venue: FieldVenue, label: string): TagClass | undefined {
+  if (!Object.prototype.hasOwnProperty.call(rows[venue], label)) return undefined;
+  const row = rows[venue][label];
+  return row === 'CRYPTO' ? CRYPTO_LISTING : row;
+}
+
+interface LabelWord extends TagClass { country: boolean }
+
+/** What a label's own word says (`TAG_PATTERNS`), or null when it has none. */
+function labelWord(label: string): LabelWord | null {
+  for (const { re, cls, level } of TAG_PATTERNS) {
+    const m = label.match(re);
+    if (!m) continue;
+    if (cls !== 'BY_COUNTRY') return { cls, level, country: false };
+    const country = m[1].toUpperCase();
+    return { cls: country === 'US' ? 'EQUITY' : ASSET_CLASSES.find((c) => c === `${country}_EQUITY`) ?? 'INTL_EQUITY', level, country: true };
+  }
+  return null;
+}
+
+/**
+ * Which of a contract's labels counts: the first row it carries. Two kinds of word beat a row that says less: a
+ * country beats a stock row without a market (`gbstocks` beside `stock`), and any word but a pre-market one beats
+ * MEXC's `tradfi`, which only says "not crypto"; the class then stays open. (MEXC puts `preipo` on contracts whose
+ * funding moves, DEEPSEEK's too, and our pre-IPO note calls it fixed.) Other words beside a row tell us nothing:
+ * `aipowerenergy` sits on US stocks. Without a row, the word that says most; without a word, null.
+ */
+function countingLabel(venue: FieldVenue, labels: readonly string[], rows: LabelRows): { label: string; classOpen: boolean } | null {
+  const words = labels.filter((l) => !labelRow(rows, venue, l)).sort().flatMap((label) => {
+    const word = labelWord(label);
+    return word ? [{ label, ...word }] : [];
+  });
+  const says = (most: typeof words, classOpen: boolean) => most.length > 0
+    ? { label: most.reduce((a, b) => (a.level >= b.level ? a : b)).label, classOpen } : null;
+  const first = Object.keys(rows[venue]).find((l) => l !== '' && labels.includes(l));
+  if (first === undefined) return says(words, false);
+  const row = labelRow(rows, venue, first)!;
+  const country = words.find((w) => w.country);
+  if (country && row.level < 2 && familyOf(row.cls) === 'EQUITY') return { label: country.label, classOpen: false };
+  const generic = venue === 'MEXC' && first === 'tradfi';
+  return (generic ? says(words.filter((w) => w.cls !== 'PREMARKET'), true) : null) ?? { label: first, classOpen: false };
+}
+
+interface Listing extends TagClass { native: string }
+/** bare → venue → how it lists that name. */
+type Listings = Map<string, Map<FieldVenue, Listing>>;
+
+function addListing(to: Listings, venue: FieldVenue, { native, bare }: VenueRecord, cls: AssetClass, level: TagLevel): void {
+  const by = to.get(bare) ?? new Map<FieldVenue, Listing>();
+  to.set(bare, by);
+  const prior = by.get(venue);
+  if (!prior || native < prior.native) by.set(venue, { native, cls, level }); // of two contracts under one name, always the same one
+}
+
+/** How the other venues list a coin: by its exact name, else by the first of its other forms that one lists as TradFi. */
+function listedElsewhere(listings: Listings, venue: FieldVenue, bare: string): { crypto: number; tradfi: Listing[] } {
+  const others = (name: string) => [...(listings.get(name) ?? [])].filter(([v]) => v !== venue).map(([, l]) => l);
+  const exact = others(bare);
+  const tradfi = exact.filter((l) => l.cls !== 'CRYPTO');
+  if (exact.length > 0) return { crypto: exact.length - tradfi.length, tradfi };
+  for (const form of refineForms(bare)) {
+    const found = others(form).filter((l) => l.cls !== 'CRYPTO');
+    if (found.length > 0) return { crypto: 0, tradfi: found };
+  }
+  return { crypto: 0, tradfi: [] };
+}
+
+/** The commonest class, a tie A–Z: never by the order of the lists. */
+function commonest(classes: readonly AssetClass[]): AssetClass | null {
+  const n = new Map<AssetClass, number>();
+  for (const c of classes) n.set(c, (n.get(c) ?? 0) + 1);
+  return [...n].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1))[0]?.[0] ?? null;
+}
+/** The class the others' labels name for a coin: those that name class and market. */
+const namedClass = (tradfi: readonly Listing[]) => commonest(tradfi.filter((l) => l.level === 2).map((l) => l.cls));
+const coinClass = (tradfi: readonly Listing[]) => namedClass(tradfi) ?? commonest(tradfi.map((l) => l.cls));
+
+/** What the other venues say about a label's coins. A coin that as many list as crypto as list it as TradFi is TradFi. */
+interface Evidence {
+  /** Coins that another venue lists. */
+  found: number;
+  crypto: number;
+  tradfi: number;
+  /** The class of each TradFi coin, and of those whose class some label names. */
+  classes: AssetClass[];
+  named: AssetClass[];
+}
+
+function evidenceFor(listings: Listings, venue: FieldVenue, contracts: readonly VenueRecord[]): Evidence {
+  const e: Evidence = { found: 0, crypto: 0, tradfi: 0, classes: [], named: [] };
+  for (const { bare } of contracts) {
+    const { crypto, tradfi } = listedElsewhere(listings, venue, bare);
+    if (crypto + tradfi.length === 0) continue;
+    e.found++;
+    if (crypto > tradfi.length) { e.crypto++; continue; }
+    e.tradfi++;
+    e.classes.push(coinClass(tradfi)!);
+    const named = namedClass(tradfi);
+    if (named) e.named.push(named);
+  }
+  return e;
+}
+
+/** At least 3 coins, and 90 % of them. */
+const oneSided = (n: number, of: number) => of >= 3 && n / of >= 0.9;
+
+/**
+ * A word stands unless the lists speak against it: more of its coins are crypto elsewhere, a pre-market label has
+ * no coin that another venue lists as TradFi (tokens are called pre-market too), or the others name another class
+ * for its coins. That last one overrules only words that name a class and a market we don't know as a country's:
+ * the commonest class they name, left open; an unknown country stays INTL_EQUITY, but each coin may read its own.
+ */
+function judgeWord(word: LabelWord, e: Evidence): TagClass | null {
+  if (e.crypto > e.tradfi || (word.cls === 'PREMARKET' && e.tradfi === 0)) return null;
+  const others = e.named.filter((c) => c !== word.cls);
+  const knownMarket = word.country && word.cls !== 'INTL_EQUITY';
+  if (word.level < 2 || knownMarket || !oneSided(others.length, e.named.length)) return { cls: word.cls, level: word.level };
+  return { cls: word.country ? word.cls : commonest(others)!, level: 0 };
+}
+
+/** A label without a word is what the others list its coins as, or undecided. */
+function judgeVote(e: Evidence): TagClass | null {
+  if (oneSided(e.crypto, e.found)) return CRYPTO_LISTING;
+  return oneSided(e.tradfi, e.found) ? { cls: commonest(e.classes)!, level: 0 } : null;
+}
+
+/** One venue's label and what it means. */
+export interface SettledLabel {
+  venue: FieldVenue;
+  label: string;
+  /** null = undecided. */
+  cls: AssetClass | null;
+  level: TagLevel;
+  by: 'row' | 'word' | 'vote' | 'none';
+  natives: string[];
+  /** Its coins that other venues list: all, those on its side of crypto / TradFi, those on the other (undecided: TradFi, crypto). */
+  found: number;
+  for: number;
+  against: number;
+}
+
+/**
+ * What every label means — one rule for all venues, in no order of venues or contracts. A row wins. Words are
+ * judged all at once, against the rows and each other's words; then each label without one is voted on by the
+ * rows and the words that stood. A label that a vote settled never votes: two unknown labels can't prove each other.
+ */
+export function settleLabels(
+  records: Partial<Record<FieldVenue, readonly VenueRecord[]>>,
+  rows: LabelRows = VENUE_TAG_CLASS,
+): { labels: SettledLabel[]; of: ReadonlyMap<VenueRecord, { label: SettledLabel; level: TagLevel }> } {
+  interface Group { venue: FieldVenue; label: string; row?: TagClass; word: LabelWord | null; contracts: VenueRecord[] }
+  const groups: Group[] = [];
+  const classOpen = new Set<VenueRecord>();
+  for (const venue of FIELD_VENUES) {
+    const byLabel = new Map<string, Group>();
+    const seen = new Set<string>();
+    for (const r of records[venue] ?? []) {
+      if (seen.has(r.native)) continue; // a venue listing the same instrument twice
+      seen.add(r.native);
+      const counts = r.labels ? countingLabel(venue, r.labels, rows) : null;
+      const label = counts?.label ?? r.tag;
+      if (counts?.classOpen) classOpen.add(r);
+      let g = byLabel.get(label);
+      if (!g) {
+        const row = labelRow(rows, venue, label);
+        g = { venue, label, row, word: row ? null : labelWord(label), contracts: [] };
+        byLabel.set(label, g);
+        groups.push(g);
+      }
+      g.contracts.push(r);
+    }
+  }
+  const listingsBy = (says: (g: Group) => TagClass | null | undefined): Listings => {
+    const listings: Listings = new Map();
+    for (const g of groups) {
+      const said = says(g);
+      if (said) for (const r of g.contracts) addListing(listings, g.venue, r, said.cls, classOpen.has(r) ? 0 : said.level);
+    }
+    return listings;
+  };
+
+  const claims = listingsBy((g) => g.row ?? g.word);
+  const words = new Map<Group, { e: Evidence; says: TagClass | null }>();
+  for (const g of groups) {
+    if (!g.word) continue;
+    const e = evidenceFor(claims, g.venue, g.contracts);
+    words.set(g, { e, says: judgeWord(g.word, e) });
+  }
+  const voters = listingsBy((g) => g.row ?? words.get(g)?.says);
+
+  const labels: SettledLabel[] = [];
+  const of = new Map<VenueRecord, { label: SettledLabel; level: TagLevel }>();
+  for (const g of groups) {
+    const e = words.get(g)?.e ?? evidenceFor(voters, g.venue, g.contracts);
+    const says = g.row ?? (g.word ? words.get(g)!.says : judgeVote(e));
+    const label: SettledLabel = {
+      venue: g.venue,
+      label: g.label,
+      cls: says?.cls ?? null,
+      level: says?.level ?? 0,
+      by: says ? (g.row ? 'row' : g.word ? 'word' : 'vote') : 'none',
+      natives: g.contracts.map((r) => r.native),
+      found: e.found,
+      ...(says?.cls === 'CRYPTO' ? { for: e.crypto, against: e.tradfi } : { for: e.tradfi, against: e.crypto }),
+    };
+    labels.push(label);
+    for (const r of g.contracts) of.set(r, { label, level: classOpen.has(r) ? 0 : label.level });
+  }
+  return { labels, of };
 }
 
 // ── Detectors (one per field venue; each reads the venue's own per-instrument field) ──
@@ -213,16 +440,8 @@ function fetchVenue<T>(venue: ExchangeId, url: string): Promise<T> {
   return upstreamFetch<T>(VENUE_FETCH_CONFIGS[venue], { url });
 }
 
-/** MEXC zones, most specific first — the tag is the first one a contract carries. */
-const MEXC_ZONES: readonly string[] = Object.keys(VENUE_TAG_CLASS.MEXC).filter((t) => t !== '');
-/** XT tags in row order — the tag is the first one a contract carries (`Pre-M` before `STOCK`). */
-const XT_TAGS: readonly string[] = Object.keys(VENUE_TAG_CLASS.XT);
-/** HTX class words in row order — the tag is the first one a contract carries (`stocks` before `indices`). */
-const HTX_TAGS: readonly string[] = Object.keys(VENUE_TAG_CLASS.HTX);
 /** Phemex's crypto listing subtypes — no record: the union keeps deciding them, as on XT and HTX. */
 const PHEMEX_CRYPTO_SUBTYPES: ReadonlySet<string> = new Set(['Normal', 'Pilot']);
-/** Aster class words in row order — a symbolType-1 contract's tag is the first one it carries (`pre-launch` before STOCK). */
-const ASTER_TAGS: readonly string[] = Object.keys(VENUE_TAG_CLASS.ASTER).filter((t) => t !== '');
 
 const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
   // Binance — contractType PERPETUAL (crypto) vs TRADIFI_PERPETUAL + underlyingType.
@@ -243,7 +462,7 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
       'GATE', 'https://api.gateio.ws/api/v4/futures/usdt/contracts');
     return (arr ?? []).filter((c) => c.name?.endsWith('_USDT')).map((c) => venueRecord('GATE', c.name!, c.contract_type ?? ''));
   },
-  // MEXC — typeLabel 2 or a tradfi zone marks TradFi; the tag is its most specific zone.
+  // MEXC — typeLabel 2 or a tradfi zone marks TradFi; of its zones, `countingLabel` picks the tag.
   MEXC: async () => {
     const j = await fetchVenue<{ data?: Array<{ symbol?: string; typeLabel?: number | string; conceptPlate?: string[] }> }>(
       'MEXC', 'https://contract.mexc.com/api/v1/contract/detail');
@@ -252,8 +471,7 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
       if (!c.symbol?.endsWith('_USDT')) continue;
       const zones = (c.conceptPlate ?? []).map((z) => z.toLowerCase().replace(/^mc-trade-zone-/, ''));
       const tradfi = String(c.typeLabel) === '2' || zones.includes('tradfi');
-      const tag = tradfi ? (MEXC_ZONES.find((z) => zones.includes(z)) ?? `zones:${zones.join(',')}`) : '';
-      out.push(venueRecord('MEXC', c.symbol, tag));
+      out.push(tradfi ? labelledRecord('MEXC', c.symbol, zones, `zones:${zones.join(',')}`) : venueRecord('MEXC', c.symbol, ''));
     }
     return out;
   },
@@ -324,10 +542,9 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
     return (j.data ?? []).filter((c) => c.instId?.endsWith('-USDT-SWAP'))
       .map((c) => venueRecord('OKX', c.instId!, c.ruleType === 'pre_market' ? 'pre_market' : (c.instCategory ?? '')));
   },
-  // XT — `tags` on the USDT perpetuals: the tag is the first `VENUE_TAG_CLASS.XT` row the contract
-  // carries (an unknown tag set still lands TradFi, by TAG_PATTERNS + the ledger). An UNTAGGED contract
-  // is NOT crypto evidence: XT leaves some stocks untagged (2026-11-12: CLSK, MURATA, SOFTBANK, ZHIPU,
-  // GOPRO sat untagged in its stock plates), so it yields no record and the union keeps deciding it.
+  // XT — `tags` on the USDT perpetuals; `countingLabel` picks one. An UNTAGGED contract is NOT crypto
+  // evidence: XT leaves some stocks untagged (2026-11-12: CLSK, MURATA, SOFTBANK, ZHIPU, GOPRO sat
+  // untagged in its stock plates), so it yields no record and the union keeps deciding it.
   XT: async () => {
     const j = await fetchVenue<{ result?: Array<{ symbol?: string; contractType?: string; quoteCoin?: string; tags?: string[] | null }> }>(
       'XT', 'https://fapi.xt.com/future/market/v1/public/symbol/list');
@@ -336,16 +553,16 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
       if (c.contractType !== 'PERPETUAL' || c.quoteCoin !== 'usdt' || !c.symbol?.endsWith('_usdt')) continue;
       const tags = (c.tags ?? []).filter((t) => typeof t === 'string' && t !== '');
       if (tags.length === 0) continue;
-      out.push(venueRecord('XT', c.symbol, XT_TAGS.find((t) => tags.includes(t)) ?? tags.join('+')));
+      out.push(labelledRecord('XT', c.symbol, tags, tags.join('+')));
     }
     return out;
   },
-  // HTX — its class words, case-folded across `tradfi_labels` and `labels`: the tag is the first
-  // `VENUE_TAG_CLASS.HTX` row the contract carries. A `tradfi_labels` value with no row still lands
-  // TradFi (TAG_PATTERNS + the ledger's `unmapped`); an unknown word in `labels` alone does not, since
-  // that field mixes the class with marketing labels. A contract with no class word is NOT crypto
-  // evidence: HTX leaves FX pairs and some stocks unlabeled (2026-11-12: EURUSD, USDJPY, GBPUSD,
-  // USDBRL, CMCSA, SNPS), so it yields no record and the union keeps deciding it.
+  // HTX — its class words, case-folded across `tradfi_labels` and `labels`; `countingLabel` picks one.
+  // `labels` mixes the class with marketing words and carries `globalindex` on BTC, so a contract needs a
+  // row, the word `tradfi` or a `tradfi_labels` value to be a record; `tradfi` alone is itself the tag
+  // (2026-12-22: OKTA, JD, CGNX and five more). Any other contract is NOT crypto evidence: HTX leaves FX
+  // pairs and some stocks unlabeled (2026-11-12: EURUSD, USDJPY, GBPUSD, USDBRL, CMCSA, SNPS), so it yields
+  // no record and the union keeps deciding it.
   HTX: async () => {
     const j = await fetchVenue<{ data?: Array<{ contract_code?: string; business_type?: string; labels?: string[] | null; tradfi_labels?: string[] | null }> }>(
       'HTX', 'https://api.hbdm.com/linear-swap-api/v1/swap_contract_info');
@@ -355,19 +572,20 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
     for (const c of j.data ?? []) {
       if (c.business_type !== 'swap' || !c.contract_code?.endsWith('-USDT')) continue;
       const tradfi = words(c.tradfi_labels);
-      const carried = new Set([...tradfi, ...words(c.labels)]);
-      const tag = HTX_TAGS.find((t) => carried.has(t)) ?? (tradfi.length > 0 ? tradfi.join('+') : undefined);
-      if (tag !== undefined) out.push(venueRecord('HTX', c.contract_code, tag));
+      const labels = [...new Set([...tradfi, ...words(c.labels)])];
+      const none = labels.includes('tradfi') ? 'tradfi' : tradfi.join('+');
+      if (none === '' && !labels.some((l) => labelRow(VENUE_TAG_CLASS, 'HTX', l))) continue;
+      out.push(labelledRecord('HTX', c.contract_code, labels, none));
     }
     return out;
   },
   // Phemex — `perpProductSubType` on the USDT perpetuals (Normal · Pilot · TradFi · PreMarket): the tag
   // is a TradFi contract's `perpProductSubGroup` (`TradFi` when it has none), else the subtype. Normal
   // and Pilot are Phemex's crypto listings and yield no record (the union keeps deciding them); any
-  // other subtype lands TradFi (TAG_PATTERNS + the ledger's `unmapped`), so a new class is announced,
-  // never dropped. Delisted contracts stay: Phemex keeps them in this list and the track record keeps
-  // their books (2026-11-12: CATX). A list in which no contract carries a subtype is a schema change,
-  // not an empty venue: it throws, so Phemex lands in `failed` instead of silently classing nothing.
+  // other subtype is a tag for `settleLabels`, never dropped. Delisted contracts stay: Phemex keeps them in
+  // this list and the track record keeps their books (2026-11-12: CATX). A list in which no contract carries
+  // a subtype is a schema change, not an empty venue: it throws, so Phemex lands in `failed` instead of
+  // silently classing nothing.
   PHEMEX: async () => {
     const j = await fetchVenue<{ data?: { perpProductsV2?: Array<{ symbol?: string; quoteCurrency?: string; perpProductSubType?: string | null; perpProductSubGroup?: string | null }> } }>(
       'PHEMEX', 'https://api.phemex.com/public/products');
@@ -384,11 +602,10 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
     if (typed === 0) throw new Error('Phemex products: no USDT perpetual carries perpProductSubType');
     return out;
   },
-  // Aster — `symbolType` 1 marks TradFi and `underlyingSubType` names the class: the tag is the first
-  // `VENUE_TAG_CLASS.ASTER` row the contract carries (an unknown word set still lands TradFi, by
-  // TAG_PATTERNS + the ledger). symbolType 0 is crypto evidence (tag ''): Aster's RTX is a 0.22 USDT token,
-  // not Gate's Raytheon (2026-11-12). Any other symbolType lands TradFi as `symbolType:N`, so a new type is
-  // announced, never dropped. A list in which no contract carries a symbolType throws (schema change).
+  // Aster — `symbolType` 1 marks TradFi and `underlyingSubType` names the class, beside category words:
+  // `countingLabel` picks one. symbolType 0 is crypto evidence (tag ''): Aster's RTX is a 0.22 USDT token,
+  // not Gate's Raytheon (2026-11-12). Any other symbolType is a tag of its own, `symbolType:N`, for
+  // `settleLabels`. A list in which no contract carries a symbolType throws (schema change).
   ASTER: async () => {
     const j = await fetchVenue<{ symbols?: Array<{ symbol?: string; contractType?: string; quoteAsset?: string; symbolType?: number | string | null; underlyingSubType?: string[] | null }> }>(
       'ASTER', 'https://fapi.asterdex.com/fapi/v1/exchangeInfo');
@@ -401,16 +618,14 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
       const type = String(s.symbolType);
       if (type === '0') { out.push(venueRecord('ASTER', s.symbol, '')); continue; }
       const words = (s.underlyingSubType ?? []).filter((w) => typeof w === 'string' && w !== '');
-      const tag = type === '1' ? (ASTER_TAGS.find((t) => words.includes(t)) ?? (words.join('+') || 'symbolType:1')) : `symbolType:${type}`;
-      out.push(venueRecord('ASTER', s.symbol, tag));
+      out.push(type === '1' ? labelledRecord('ASTER', s.symbol, words, words.join('+') || 'symbolType:1') : venueRecord('ASTER', s.symbol, `symbolType:${type}`));
     }
     if (typed === 0) throw new Error('Aster exchangeInfo: no USDT perpetual carries symbolType');
     return out;
   },
   // KuCoin — `assetClass` on the USDT-margined perpetuals: the tag is PRE_MARKET for a pre-market stock,
-  // else the stock's `subMarketType`, else the asset class (CRYPTO is crypto evidence; an unknown class
-  // still lands TradFi, by TAG_PATTERNS + the ledger). A list in which no contract carries an assetClass
-  // throws (schema change).
+  // else the stock's `subMarketType`, else the asset class (CRYPTO is crypto evidence). A list in which no
+  // contract carries an assetClass throws (schema change).
   KUCOIN: async () => {
     const j = await fetchVenue<{ data?: Array<{ symbol?: string; type?: string; quoteCurrency?: string; assetClass?: string | null; subMarketType?: string | null; marketStage?: string | null }> }>(
       'KUCOIN', 'https://api-futures.kucoin.com/api/v1/contracts/active');
@@ -427,10 +642,9 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
     if (typed === 0) throw new Error('KuCoin contracts: no USDT perpetual carries assetClass');
     return out;
   },
-  // WEEX — `contractType` TRADIFI_PERPETUAL marks TradFi and `underlyingType` names the class (an
-  // unknown one still lands TradFi, by TAG_PATTERNS + the ledger). A PERPETUAL contract is NOT crypto
-  // evidence: WEEX lists JP225 (the Nikkei) as one (2026-11-12), so it yields no record and the union
-  // decides it. A list in which no contract carries a contractType throws (schema change).
+  // WEEX — `contractType` TRADIFI_PERPETUAL marks TradFi and `underlyingType` names the class. A PERPETUAL
+  // contract is NOT crypto evidence: WEEX lists JP225 (the Nikkei) as one (2026-11-12), so it yields no
+  // record and the union decides it. A list in which no contract carries a contractType throws (schema change).
   WEEX: async () => {
     const j = await fetchVenue<{ symbols?: Array<{ symbol?: string; contractType?: string | null; underlyingType?: string | null }> }>(
       'WEEX', 'https://api-contract.weex.com/capi/v3/market/exchangeInfo');
@@ -451,11 +665,13 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
 
 interface ResolvedRecord extends VenueRecord {
   venue: FieldVenue;
-  /** CRYPTO for a crypto record; otherwise the refined TradFi class. */
-  cls: AssetClass;
+  /** CRYPTO or the refined TradFi class. Under an undecided label (`flag` null): what the other venues list the
+   *  coin as, else its static name's class, else null. */
+  cls: AssetClass | null;
   /** The level of the venue's OWN tag (refinement never raises it). */
   level: TagLevel;
 }
+type DecidedRecord = ResolvedRecord & { cls: AssetClass };
 
 export interface VenueLedger {
   tradfi: number;
@@ -474,7 +690,7 @@ export interface AssetClassLedger {
   probedAt: number;
   /** Field venues whose fetch failed this build. */
   failed: ExchangeId[];
-  /** TradFi tags with no `VENUE_TAG_CLASS` row (classed by TAG_PATTERNS meanwhile). */
+  /** Labels with no `VENUE_TAG_CLASS` row (`settleLabels` read their word, or the other venues' lists). */
   unmapped: Array<{ venue: ExchangeId; tag: string; natives: string[] }>;
   /** Venues disagreeing about one underlying (the own record / first venue kept). */
   conflicts: Array<{ key: string; kind: 'level2' | 'refine' | 'crypto-vs-tradfi'; classes: Array<{ venue: ExchangeId; cls: AssetClass }> }>;
@@ -506,8 +722,6 @@ export function assetClassProbedAt(): number | null {
   return snapshot?.probedAt ?? null;
 }
 
-const familyOf = (c: AssetClass) => ASSET_CLASS_TAXONOMY[c].family;
-
 function staticSeed(keys: readonly string[]): AssetClass | null {
   for (const k of keys) {
     if (!Object.prototype.hasOwnProperty.call(STATIC_ASSET_CLASS_MAP, k)) continue;
@@ -527,46 +741,45 @@ function pickClass(hits: ReadonlyArray<{ venue: FieldVenue; cls: AssetClass }>):
 }
 
 /**
- * Pure: per-venue records → snapshot (tag → class, refinement, union, ledger). `failed` names the
- * field venues whose fetch failed; they simply contribute nothing.
+ * Pure: per-venue records → snapshot (label → class, refinement, union, ledger). `failed` names the
+ * field venues whose fetch failed; they simply contribute nothing. `rows`: see `settleLabels`.
  */
 export function buildAssetClassSnapshot(
   records: Partial<Record<FieldVenue, readonly VenueRecord[]>>,
   failed: readonly ExchangeId[] = [],
   probedAt: number = Date.now(),
+  rows: LabelRows = VENUE_TAG_CLASS,
 ): AssetClassSnapshot {
   const ledger: AssetClassLedger = { probedAt, failed: [...failed], unmapped: [], conflicts: [], lost: [], collisions: [], venues: {} };
   const byNative = new Map<FieldVenue, Map<string, ResolvedRecord>>();
   const byBare = new Map<FieldVenue, Map<string, ResolvedRecord>>();
-  const all: ResolvedRecord[] = [];
+  const all: DecidedRecord[] = [];
+  const undecided: ResolvedRecord[] = [];
+  const voters: DecidedRecord[] = []; // under a label that its row or its word settled
 
-  // 1. Tag → class (never dropped: an unmapped TradFi tag goes through TAG_PATTERNS + the ledger).
+  // 1. Label → class.
+  const settled = settleLabels(records, rows);
+  for (const l of settled.labels) if (l.by !== 'row') ledger.unmapped.push({ venue: l.venue, tag: l.label, natives: l.natives });
   for (const venue of FIELD_VENUES) {
     const recs = records[venue];
     if (!recs) continue;
     const nat = new Map<string, ResolvedRecord>();
     const bar = new Map<string, ResolvedRecord>();
-    const unmapped = new Map<string, string[]>();
     const vl: VenueLedger = { tradfi: 0, crypto: 0, lost: 0, collisions: 0, shadowed: 0, denied: 0 };
     for (const r of recs) {
       if (nat.has(r.native)) continue; // a venue listing the same instrument twice
-      let cls: AssetClass = 'CRYPTO';
-      let level: TagLevel = 2;
-      if (r.flag === 'TRADFI') {
-        const e = tagEntry(venue, r.tag);
-        if (e && e !== 'CRYPTO') {
-          ({ cls, level } = e);
-        } else {
-          const p = TAG_PATTERNS.find((x) => x.re.test(r.tag));
-          cls = p?.cls ?? 'EQUITY';
-          level = p ? 1 : 0;
-          unmapped.set(r.tag, [...(unmapped.get(r.tag) ?? []), r.native]);
-        }
-        vl.tradfi++;
+      const { label: { label: tag, cls, by }, level } = settled.of.get(r)!;
+      let rr: ResolvedRecord;
+      if (cls === null) {
+        rr = { ...r, venue, flag: null, tag, cls, level };
+        undecided.push(rr);
       } else {
-        vl.crypto++;
+        const decided: DecidedRecord = { ...r, venue, flag: sideOf(cls), tag, cls, level };
+        vl[cls === 'CRYPTO' ? 'crypto' : 'tradfi']++;
+        all.push(decided);
+        if (by !== 'vote') voters.push(decided);
+        rr = decided;
       }
-      const rr: ResolvedRecord = { ...r, venue, cls, level };
       nat.set(r.native, rr);
       const prior = bar.get(r.bare);
       if (prior) {
@@ -575,9 +788,7 @@ export function buildAssetClassSnapshot(
       } else {
         bar.set(r.bare, rr);
       }
-      all.push(rr);
     }
-    for (const [tag, natives] of unmapped) ledger.unmapped.push({ venue, tag, natives });
     byNative.set(venue, nat);
     byBare.set(venue, bar);
     ledger.venues[venue] = vl;
@@ -617,6 +828,15 @@ export function buildAssetClassSnapshot(
       if (seed && (family === null || familyOf(seed) === family)) refined = seed;
     }
     if (refined !== null) r.cls = refined;
+  }
+  // A contract under an undecided label is what most other venues list its coin as, counted as in the vote.
+  const listings: Listings = new Map();
+  if (undecided.length > 0) for (const r of voters) addListing(listings, r.venue, r, r.cls, r.level);
+  for (const r of undecided) {
+    const { crypto, tradfi } = listedElsewhere(listings, r.venue, r.bare);
+    if (crypto > tradfi.length) r.cls = 'CRYPTO';
+    else if (tradfi.length > crypto) r.cls = coinClass(tradfi);
+    else r.cls = staticSeed([r.bare, ...refineForms(r.bare).filter((f) => !isDenied(f))]);
   }
 
   // 3. The cross-venue union (no-own-record lookups).

@@ -59,10 +59,10 @@ describe('symbol forms', () => {
 });
 
 describe('records — the flag is the venue’s own (one tag table)', () => {
-  it('a crypto tag is crypto evidence; any other tag is TradFi; the bare strips the quote ONCE', () => {
+  it('a row says crypto or TradFi, a tag without one says neither yet; the bare strips the quote ONCE', () => {
     expect(venueRecord('BINANCE', 'BTCUSDT', 'PERPETUAL')).toEqual({ native: 'BTCUSDT', bare: 'BTC', flag: 'CRYPTO', tag: 'PERPETUAL' });
     expect(venueRecord('BINANCE', 'TENCENTUSDT', 'HK_EQUITY').flag).toBe('TRADFI');
-    expect(venueRecord('BINANCE', 'FOOUSDT', 'JP_EQUITY').flag).toBe('TRADFI'); // unmapped tag: still TradFi
+    expect(venueRecord('BINANCE', 'FOOUSDT', 'JP_EQUITY').flag).toBeNull();       // no row: `settleLabels` decides
     expect(venueRecord('BYBIT', 'EURUSDUSDT', 'forex').bare).toBe('EURUSD');   // not double-stripped to EUR
     expect(venueRecord('BINGX', 'NCSKCVX2USD-USDT', 'NCSK').bare).toBe('NCSKCVX2USD'); // not unwound to CVX
     expect(venueRecord('BINGX', 'CVX-USDT', '').flag).toBe('CRYPTO');
@@ -123,10 +123,10 @@ describe('engine — exact-first through the venue’s own record', () => {
 });
 
 describe('engine — never dropped, refinement guards, the ledger', () => {
-  it('an unmapped tag lands via TAG_PATTERNS and is listed in the ledger', () => {
+  it('a tag without a row reads its word, or no class when it has none, and is listed in the ledger', () => {
     _loadVenueRecordsForTest({ BINANCE: [['TOYOTAUSDT', 'JP_EQUITY'], ['BTCUSDT', 'PERPETUAL']], OKX: [['FOO-USDT-SWAP', '7']] });
-    expect(getAssetClass('TOYOTA', 'BINANCE')).toBe('EQUITY');
-    expect(getAssetClass('FOO', 'OKX')).toBe('EQUITY'); // no pattern matches '7' → level 0, default EQUITY
+    expect(getAssetClass('TOYOTA', 'BINANCE')).toBe('INTL_EQUITY'); // a country without a class of its own here
+    expect(getAssetClass('FOO', 'OKX')).toBeNull(); // '7' has no word, and nobody else lists FOO
     const L = _getAssetClassLedgerForTest()!;
     expect(L.unmapped).toEqual([
       { venue: 'BINANCE', tag: 'JP_EQUITY', natives: ['TOYOTAUSDT'] },
@@ -466,7 +466,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     expect(_getAssetClassLedgerForTest()!.unmapped).toEqual([]);
   });
 
-  it('Aster, KuCoin and WEEX: an unknown class lands TradFi and is announced; a list without the field is a failed fetch', async () => {
+  it('Aster, KuCoin and WEEX: a label without a row is announced; a list without the field is a failed fetch', async () => {
     _setDetectorsForTest(null); // the REAL detector registry; every other venue fails open
     let payloads: Record<string, unknown> = {
       [URLS.ASTER]: { symbols: [asterPerp('NEWUSDT', 2, ['STOCK'])] },
@@ -478,7 +478,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
       throw new Error(`unmocked ${req.url}`);
     });
     await _warmForTest();
-    expect(getAssetClass('EUR', 'KUCOIN')).toBe('FX'); // TAG_PATTERNS
+    expect(getAssetClass('EUR', 'KUCOIN')).toBe('FX'); // the label's word
     expect(_getAssetClassLedgerForTest()!.unmapped).toEqual([
       { venue: 'ASTER', tag: 'symbolType:2', natives: ['NEWUSDT'] },
       { venue: 'KUCOIN', tag: 'FOREX', natives: ['EURUSDTM'] },
@@ -496,7 +496,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     expect(_getAssetClassLedgerForTest()!.failed).toEqual(expect.arrayContaining(['ASTER', 'KUCOIN', 'WEEX']));
   });
 
-  it('Phemex: an unknown subtype lands TradFi and is announced; a list with no subtype at all is a failed fetch', async () => {
+  it('Phemex: a subtype without a row is announced; a list with no subtype at all is a failed fetch', async () => {
     _setDetectorsForTest(null); // the REAL detector registry; every other venue fails open
     let payload = phemexProducts([['EURUSDUSDT', 'Listed', 'USDT', 'Forex'], ['BTCUSDT', 'Listed', 'USDT', 'Normal']]);
     (upstreamFetch as unknown as Mock).mockImplementation(async (_cfg: unknown, req: { url: string }) => {
@@ -504,7 +504,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
       throw new Error(`unmocked ${req.url}`);
     });
     await _warmForTest();
-    expect(getAssetClass('EURUSD', 'PHEMEX')).toBe('FX'); // TAG_PATTERNS
+    expect(getAssetClass('EURUSD', 'PHEMEX')).toBe('FX'); // the label's word
     expect(_getAssetClassLedgerForTest()!.unmapped).toEqual([{ venue: 'PHEMEX', tag: 'Forex', natives: ['EURUSDUSDT'] }]);
     expect(_getAssetClassLedgerForTest()!.failed).not.toContain('PHEMEX');
 

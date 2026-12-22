@@ -93,8 +93,9 @@ export interface TagClass { cls: AssetClass; level: TagLevel }
 /**
  * venue → its own tag → `{cls, level}`, or `'CRYPTO'` for the venue's crypto evidence. The ONE
  * tag table: it replaces the per-detector inline maps and the old Binance-only
- * `BINANCE_UNDERLYING_TO_ASSET_CLASS`. A TradFi-flagged instrument whose tag is NOT here is never
- * dropped: `TAG_PATTERNS` classes it and the ledger lists it as `unmapped` until a row is added.
+ * `BINANCE_UNDERLYING_TO_ASSET_CLASS`. A label that is NOT here needs no row to be read: its word
+ * (`TAG_PATTERNS`) or the other exchanges' lists settle it, see `settleLabels` in asset-class-detection.
+ * A row is for a label whose word misleads, and it beats both.
  * Live-probed 2026-10-29 (OKX codes: OKX API changelog 2026-04-10).
  */
 export const VENUE_TAG_CLASS = {
@@ -154,7 +155,7 @@ export const VENUE_TAG_CLASS = {
   },
   HL: { main: 'CRYPTO', xyz: { cls: 'EQUITY', level: 0 } },
   // OKX `instCategory` (1 Crypto · 3 Stocks · 4 Commodities) + `ruleType: pre_market`. Codes 5/6
-  // (Forex/Bonds per the changelog) are not live; one that appears lands via TAG_PATTERNS + `unmapped`.
+  // (Forex/Bonds per the changelog) are not live; a bare number has no word, so the other exchanges settle one.
   OKX: {
     '': 'CRYPTO',
     '1': 'CRYPTO',
@@ -258,16 +259,20 @@ export const VENUE_TAG_CLASS = {
 export type FieldVenue = keyof typeof VENUE_TAG_CLASS;
 
 /**
- * Never-dropped fallback for a TradFi-flagged instrument whose tag has no `VENUE_TAG_CLASS` row:
- * first match wins (family-level), else level 0 (TradFi, class left to refinement). The instrument
- * also lands in the ledger's `unmapped[]`, so the daily canary asks for the row.
+ * What a label without a `VENUE_TAG_CLASS` row says by its WORD: the first pattern it matches, so ORDER is
+ * data (`stockindex` is an index, `preipostocks` are pre-market). `BY_COUNTRY`: two letters before equity or
+ * stock name a market. US is EQUITY, a country with a class of its own here gets that one, any other is
+ * INTL_EQUITY, so a market we have never seen claims no US hours. Two letters that name no country
+ * (`AI_STOCK`, `isStock`) read the same: the word says a stock, not which market.
  */
-export const TAG_PATTERNS: ReadonlyArray<{ re: RegExp; cls: AssetClass }> = [
-  { re: /_EQUITY$|STOCK|ETF/i, cls: 'EQUITY' },
-  { re: /COMMOD|METAL|ENERGY/i, cls: 'COMMODITY' },
-  { re: /FOREX|^FX$/i, cls: 'FX' },
-  { re: /INDEX|INDIC/i, cls: 'INDEX' },
-  { re: /PRE.?IPO|PRE.?MARKET/i, cls: 'PREMARKET' },
+export const TAG_PATTERNS: ReadonlyArray<{ re: RegExp; cls: AssetClass | 'BY_COUNTRY'; level: TagLevel }> = [
+  { re: /^([a-z]{2})[._ -]?(equity|equities|stocks?)$/i, cls: 'BY_COUNTRY', level: 2 },
+  { re: /INDEX|INDIC/i, cls: 'INDEX', level: 0 },
+  { re: /PRE.?IPO|PRE.?MARKET|PRE.?LAUNCH|^PRE-?M$/i, cls: 'PREMARKET', level: 2 },
+  { re: /COMMOD|METAL|ENERGY/i, cls: 'COMMODITY', level: 2 },
+  { re: /FOREX|^FX$/i, cls: 'FX', level: 2 },
+  { re: /ETF/i, cls: 'EQUITY', level: 1 },
+  { re: /EQUIT|STOCK/i, cls: 'EQUITY', level: 0 },
 ];
 
 export interface MarketHoliday {
