@@ -53,7 +53,9 @@ export function readListing(coin: string, exchange: ExchangeId): Listing {
     const hl = readHlMarketListing();
     if (!hl || hl.ambiguous.has(coin)) return UNKNOWN; // two markets still claim the name: the adapter decides
     const market = hl.markets.get(coin);
-    return { state: market && !market.delisted ? 'trading' : 'absent', readAt };
+    // HL has one flag for "delisted" and "not started yet", so it proves neither: xyz:ADVANTEST carried it until the
+    // hour it started (2026-12-22).
+    return { state: !market ? 'absent' : market.delisted ? 'listed' : 'trading', readAt };
   }
   const list = gateList(exchange);
   const contract = venueNativeName(exchange, coin);

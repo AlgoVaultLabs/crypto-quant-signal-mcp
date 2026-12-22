@@ -339,17 +339,18 @@ describe('AC 2.1 — each row of the gate\'s table', () => {
 });
 
 describe('Hyperliquid answers from its own listing', () => {
-  it('trading, delisted, absent, and a name two live markets still share', async () => {
+  it('trading, flagged as delisted, absent, and a name two live markets still share', async () => {
     net.hl.xyz = ['xyz:GOLD', 'xyz:RIVN', 'xyz:HIMS', 'xyz:RDDT'];
     net.hl.standard = ['BTC', ...Array<string>(216).fill(''), 'RDDT']; // a coin HL listed after its first stocks
-    net.hl.delisted = new Set(['xyz:HIMS']);
+    net.hl.delisted = new Set(['xyz:HIMS']); // HL sets this flag on a stock it has listed but not started, too: no proof
     world({ BINANCE: ['RIVN', 'HIMS', 'AAPL', 'RDDT'] });
     expect(readListing('RIVN', 'HL')).toEqual({ state: 'unknown' });
     await read();
     const states = ['RIVN', 'HIMS', 'AAPL', 'RDDT'].map((coin) => readListing(coin, 'HL').state);
-    expect(states).toEqual(['trading', 'absent', 'absent', 'unknown']);
+    expect(states).toEqual(['trading', 'listed', 'absent', 'unknown']);
     expect(refusal('RIVN', 'HL')).toBeNull();
-    expect(refusal('HIMS', 'HL')?.suggestedVenues).toEqual(['BINANCE']);
+    expect(refusal('HIMS', 'HL')).toBeNull();
+    expect(refusal('HIMS', 'KUCOIN')?.suggestedVenues).toEqual(['BINANCE']); // nor does HL trade it
     expect(refusal('AAPL', 'HL')?.suggestedVenues).toEqual(['BINANCE']);
     expect(refusal('RDDT', 'HL')).toBeNull();
     expect(refusal('RIVN', 'KUCOIN')?.suggestedVenues).toEqual(['HL', 'BINANCE']);
