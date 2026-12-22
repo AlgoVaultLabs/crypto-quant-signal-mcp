@@ -552,8 +552,12 @@ function normaliseTrackRecordBody(bodyHtml) {
   return out;
 }
 
-/** The two dates in a page's structured data. */
-export function pageDates(exchange) {
+/**
+ * The two dates in a page's structured data. `edited`: the caller is changing the source markdown in
+ * this run and hasn't written it yet, so git can't see the edit. Today is its date, as it is for an
+ * edit already on disk.
+ */
+export function pageDates(exchange, { edited = false } = {}) {
   // WEBSITE-REFRESH-W1 follow-up: replaced HowTo (deprecated by Google for
   // SERP rich results in Aug 2023) with TechArticle, which IS rich-result
   // eligible. The HowTo was valid markup but produced "No items detected"
@@ -566,7 +570,7 @@ export function pageDates(exchange) {
   // was published, and a source committed to algovault-skills BEFORE its mirror was added
   // here would otherwise trip the invariant below through no fault of the data. Measured
   // 2026-08-26 it never fires — source >= published on all 25 — so it is a guard, not a lever.
-  const sourceModified = sourceModifiedDate(exchange);
+  const sourceModified = edited ? SNAPSHOT.date : sourceModifiedDate(exchange);
   const modified = sourceModified > published ? sourceModified : published;
   if (!(published <= modified && modified <= SNAPSHOT.date)) {
     throw new Error(

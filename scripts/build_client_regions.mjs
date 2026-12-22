@@ -8,7 +8,8 @@
  * result into marked regions of:
  *   README.md                                 quick-start step 1 and the client table
  *   docs/integrations/mcp-clients/<slug>.md   the tutorial's steps and the parts that go with them
- *   landing/integrations/<slug>.html          the same parts, rendered; a changed page is re-dated
+ *   landing/integrations/<slug>.html          the same parts, rendered; dated today when this run changes
+ *                                             the tutorial's text
  *   landing/faq.html                          the "which clients" answer, visible and structured
  *   landing/index.html                        the quickstart steps and the client grid
  * /docs, /mcp and /integrations read the same rows through build_docs and build_landing. It needs
@@ -138,7 +139,7 @@ export async function clientPages(clients, root = ROOT) {
     } catch (e) {
       throw new Error(`${file}: ${e instanceof Error ? e.message : e}`);
     }
-    return pages[pages.length - 1].after;
+    return pages[pages.length - 1];
   };
 
   page('README.md', 2, (text) => {
@@ -150,17 +151,18 @@ export async function clientPages(clients, root = ROOT) {
   for (const row of surface.entries.filter((e) => e.hasDedicatedPage)) {
     const parts = Object.entries(routes.tutorialRegions(row, row.routeState));
     const name = (part) => `client-${row.slug}-${part}`;
-    const markdown = page(`docs/integrations/mcp-clients/${row.slug}.md`, parts.length, (text) => {
+    const tutorial = page(`docs/integrations/mcp-clients/${row.slug}.md`, parts.length, (text) => {
       const typed = [...text.matchAll(/<!-- BUILD:(client-[a-z0-9-]+):start -->/g)].map((m) => m[1]);
       const unknown = typed.filter((t) => !parts.some(([part]) => name(part) === t));
       if (unknown.length) throw new Error(`nothing writes the region ${unknown.join(', ')}`);
       return parts.reduce((t, [part, content]) => writeRegion(t, name(part), block(content)), text);
     });
     page(`landing/integrations/${row.slug}.html`, parts.length, (html) => {
-      const article = renderArticle(row.slug, markdown);
+      const article = renderArticle(row.slug, tutorial.after);
       const next = parts.reduce((t, [part]) => writeRegion(t, name(part), readRegion(article, name(part))), html);
-      if (next === html) return html;
-      return writeBetween(next, '"dateModified": "', '"', pageDates(row.slug).modified);
+      const edited = tutorial.after !== tutorial.before;
+      if (next === html && !edited) return html;
+      return writeBetween(next, '"dateModified": "', '"', pageDates(row.slug, { edited }).modified);
     });
   }
 

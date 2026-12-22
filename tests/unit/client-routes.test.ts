@@ -6,20 +6,26 @@
  * holding its own copy. So a way in is now an install link, a command or a config file (no menu
  * path compiles), and a client whose ways in stop being true is switched to one line that stays true.
  */
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import ts from 'typescript';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { clientPages } from '../../scripts/build_client_regions.mjs';
 import { renderedRowText } from '../../scripts/check-mcp-client-copy.mjs';
 import { tutorialReaderText } from '../../scripts/lib/tutorial-markdown.mjs';
+import * as routesModule from '../../src/lib/integrations-data/client-routes.js';
 import {
   clientLabel, inlineHtml, installHref, mcpAddress, projectReadmeOnlyRow, retag, routeStateOf, routeStateProblems,
   safeLines, tutorialRegions, withLabels, withRouteState, type Channel,
 } from '../../src/lib/integrations-data/client-routes.js';
 import routeStateRecord from '../../src/lib/integrations-data/client-route-state.json';
 import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
-import { README_ONLY_MCP_CLIENT_ROWS } from '../../src/lib/integrations-data/readme-mcp-clients.js';
+import * as readmeModule from '../../src/lib/integrations-data/readme-mcp-clients.js';
+import * as renderModule from '../../src/lib/integrations-data/render.js';
 import type { LinkRoute, RouteState, RouteStateName } from '../../src/lib/integrations-data/types.js';
 
+const { README_ONLY_MCP_CLIENT_ROWS } = readmeModule;
 const ROWS = MCP_CLIENTS.entries;
 const CHANNELS: Channel[] = ['docs', 'landing', 'bare'];
 const at = (state: RouteStateName, over: Partial<RouteState> = {}): RouteState =>
@@ -191,6 +197,60 @@ describe('names and addresses', () => {
 
   it('inlineHtml escapes what it is given', () => {
     expect(inlineHtml('**[a](x://b?c=1&d=2)** `<k>`', { code: 'C', link: 'L' })).toBe('<strong><a L href="x://b?c=1&amp;d=2">a</a></strong> <code C>&lt;k&gt;</code>');
+  });
+});
+
+describe('the date on a tutorial page', () => {
+  // The builder reads the clock when it first loads, so nothing above may call clientPages().
+  const DAY = 86_400_000;
+  const later = new Date(Date.now() + 30 * DAY); // after every tutorial's last commit
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  const pageOf = (slug: string) => `landing/integrations/${slug}.html`;
+  const dateOf = (html: string) => /"dateModified": "(\d{4}-\d{2}-\d{2})/.exec(html)?.[1];
+  const PAGES = ROWS.filter((r) => r.hasDedicatedPage);
+  /** What `clients:build` would write with these rows switched to the other state. */
+  const build = (switched: string[], root?: string) => clientPages({
+    surface: {
+      ...MCP_CLIENTS,
+      entries: ROWS.map((r) => (switched.includes(r.slug)
+        ? withRouteState(r, { ...r.routeState, state: r.routeState.state === 'ok' ? 'safe' : 'ok' })
+        : r)),
+    },
+    readme: readmeModule,
+    routes: routesModule,
+    render: renderModule,
+  } as unknown as Parameters<typeof clientPages>[0], root);
+  const root = mkdtempSync(join(tmpdir(), 'client-page-dates-'));
+
+  beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: later }); });
+  afterAll(() => { vi.useRealTimers(); rmSync(root, { recursive: true, force: true }); });
+
+  it('a run that changes no text moves no date', async () => {
+    const pages = await build([]);
+    expect(PAGES.filter((r) => pages.some((p) => p.file === pageOf(r.slug)))).toHaveLength(PAGES.length);
+    expect(PAGES.length).toBeGreaterThanOrEqual(8);
+    for (const p of pages) expect(p.after === p.before, p.file).toBe(true);
+  });
+
+  it.each(PAGES.map((r) => r.slug))('%s switched: its page is dated the day of the switch, and no other page moves', async (slug) => {
+    const pages = await build([slug]);
+    for (const { slug: other } of PAGES) {
+      const page = pages.find((p) => p.file === pageOf(other))!;
+      expect(dateOf(page.before), other).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(dateOf(page.after), other).toBe(other === slug ? day(later) : dateOf(page.before));
+    }
+  });
+
+  it('a second run, a day later, changes nothing', async () => {
+    const slugs = PAGES.map((r) => r.slug);
+    for (const { file, after } of await build(slugs)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), after);
+    }
+    vi.setSystemTime(new Date(later.getTime() + DAY));
+    const again = await build(slugs, root);
+    expect(again.length).toBeGreaterThan(2 * slugs.length);
+    for (const p of again) expect(p.after === p.before, p.file).toBe(true);
   });
 });
 
