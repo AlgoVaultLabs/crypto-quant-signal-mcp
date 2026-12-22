@@ -1023,7 +1023,7 @@
     },
     {
       "alert_id": "CLIENT_CLAIM_DRIFT",
-      "owner": "ops/monitoring/client-claim-freshness.py",
+      "owner": "ops/monitoring/client-route-switch.py",
       "hosts": [
         "signal-1"
       ],

@@ -24,9 +24,11 @@
  *   · a code path broken up by `<wbr>` is one word to a reader, so it must be one word to the checker;
  *   · a product can be renamed while every path and flag on its page stays true, so a row's name is
  *     judged against the page's title and main heading and nothing else on the page;
- *   · a PASS clears the alert whatever the night before said (FAIL, INDETERMINATE, PASS left it up);
  *   · `owed-read-client-claim-first-night.py` judges the first nightly run after the install. Its tests
  *     live here because its input is this canary's log: the last one feeds it a log the canary wrote.
+ *
+ * OPS-CLIENT-ROUTE-AUTO-SWITCH-W1: the canary counts failed nights per row and pages nobody. Its state
+ * file is what `client-route-switch.py` decides from, and that script owns CLIENT_CLAIM_DRIFT.
  *
  * SPAWN BUDGET DECLARED — every block here shells out to `python3`, and
  * `scripts/check-test-budget.mjs` blocks a spawning block that declares none. The budget sits in
@@ -45,7 +47,6 @@ const PY = path.join(REPO, 'ops/monitoring/client-claim-freshness.py');
 const SRC = readFileSync(PY, 'utf8');
 
 const TOKEN = 'CLIENT_CLAIM_FRESHNESS_VERDICT';
-const ALERT_ID = 'CLIENT_CLAIM_DRIFT';
 
 const TMP = mkdtempSync(path.join(tmpdir(), 'ccf-test-'));
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
@@ -60,9 +61,8 @@ function tokenLines(stdout: string): string[] {
  * token print and the exit-code mapping are only ever exercised here. `statePath` is a file the
  * run may READ (confirmations); writes are stubbed so no run can leak state into the next — unless
  * the caller passes its own `statePath`, which asks for the real write_state across several runs.
- * A page is printed as `PAGE| <line>` and a clear as `CLEARED| <reason>`.
  */
-function runMain(fetchPy: string, opts: { state?: object; statePath?: string; extra?: string; log?: string } = {}) {
+function runMain(fetchPy: string, opts: { state?: object; statePath?: string; extra?: string; log?: string; day?: string } = {}) {
   const statePath = opts.statePath ?? path.join(TMP, `state-${Math.random().toString(36).slice(2)}.json`);
   if (opts.state) writeFileSync(statePath, JSON.stringify(opts.state));
   const code = [
@@ -71,8 +71,6 @@ function runMain(fetchPy: string, opts: { state?: object; statePath?: string; ex
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
     fetchPy,
     'm.scope_packages = lambda scope: ({}, True)',
-    'm.fire = lambda body: print("\\n".join("PAGE| " + l for l in body.split("\\n")))',
-    'm.clear = lambda reason: print("CLEARED| " + reason)',
     opts.statePath ? '' : 'm.write_state = lambda *a: None',
     opts.extra ?? '',
     'sys.exit(m.main())',
@@ -81,7 +79,7 @@ function runMain(fetchPy: string, opts: { state?: object; statePath?: string; ex
     encoding: 'utf8',
     env: {
       ...process.env,
-      CLIENT_CLAIM_TODAY: '2026-09-29',
+      CLIENT_CLAIM_TODAY: opts.day ?? '2026-09-29',
       CLIENT_CLAIM_STATE: statePath,
       CLIENT_CLAIM_LOG: opts.log ?? path.join(TMP, 'run.log'),
     },
@@ -156,7 +154,7 @@ describe('client-claim-freshness — exit-code contract, through the real main()
       expect(r.stdout).toMatch(/state=confirmed/);
     });
 
-  it('FAIL exits 0 on a CONTRADICTED anchor — the alert IS the action', { timeout: 30_000 }, () => {
+  it('FAIL exits 0 on a CONTRADICTED anchor — the counted night is the action', { timeout: 30_000 }, () => {
     const r = runMain(fetcher(fakeCorpus(12, '2026-09-01'), { 'page/row3': [200, '<p>nothing here</p>'] }));
     expect(r.status, r.stderr).toBe(0);
     expect(tokenLines(r.stdout)).toEqual([`${TOKEN}=FAIL`]);
@@ -227,14 +225,8 @@ describe('client-claim-freshness — exit-code contract, through the real main()
 });
 
 describe('client-claim-freshness — declarations the rest of the estate reads', () => {
-  it('ALERT_ID is a module-level literal, which is what check-alert-registry.mjs matches', () => {
-    expect(SRC).toMatch(new RegExp(`^ALERT_ID = "${ALERT_ID}"$`, 'm'));
-  });
-
-  it('the recommended wave is TEMPLATED W{NEXT}, never a literal wave number', () => {
-    expect(SRC).toContain('RECOMMENDED_WAVE = "LANDING-{CORPUS}-CLAIMS-W{{NEXT}}"');
-    const template = SRC.split('RECOMMENDED_WAVE = ')[1].split('\n')[0];
-    expect(template).not.toMatch(/-W\d+/);
+  it('it can neither send nor clear a page: no alert id, no wrapper, no process of any kind', () => {
+    expect(SRC).not.toMatch(/ALERT_ID|send_telegram|TG_WRAPPER|\bsubprocess\b|os\.(system|popen|exec|spawn)/);
   });
 
   it('the CORPUS line names the SAME corpus and path as the TS contract (identifier lock)', () => {
@@ -266,12 +258,6 @@ describe('client-claim-freshness — declarations the rest of the estate reads',
     expect(SRC).not.toMatch(/^VENDOR_ARTIFACT_KINDS\b/m);
     expect(SRC).not.toMatch(/^def parse_rows\b/m);
     expect(SRC).toContain('npmScopeAbsence');
-  });
-
-  it('the --clear invocation passes /dev/null on stdin', () => {
-    const clearFn = SRC.split('def clear(')[1].split('\ndef ')[0];
-    expect(clearFn).toContain('os.devnull');
-    expect(clearFn).toContain('--clear');
   });
 });
 
@@ -311,13 +297,10 @@ describe('client-claim-freshness — a soft break is not a character, and a rena
     expect(r.stdout).toMatch(/ {4}name contradicted: "Cursor" — /);
     expect(r.stdout).toMatch(/slug=cursor .*state=contradicted .*anchors=1\/2 a1=confirmed name=contradicted/);
     expect(tokenLines(r.stdout)).toEqual([`${TOKEN}=FAIL`]);
-    const page = r.stdout.split('\n').filter((l) => l.startsWith('PAGE| '));
-    expect(page).toContain(
-      `PAGE|     name: "Cursor" is in neither the title nor the main heading of https://cursor.com/docs/mcp (moved → ${MEASURED.final}). Renamed?`,
-    );
-    // The path is true, so the page must not mention it as a finding.
-    expect(page.join('\n')).not.toContain('missing on source');
-    expect(page).toContain('PAGE| 1 public integration claim contradicted by its live source.');
+    // The path is true, so nothing may be reported missing; the finding is the name, and it says where the page moved.
+    expect(r.stdout).not.toContain('missing on source');
+    expect(r.stdout).toContain(`in neither the title nor the main heading, which read: "Model context protocol (MCP) | SpaceXSI Docs"`);
+    expect(r.stdout).toContain(`; moved → ${MEASURED.final})`);
   });
 
   const windsurf = (body: string) => runMain(fetcher(corpusWith({
@@ -347,14 +330,66 @@ describe('client-claim-freshness — a soft break is not a character, and a rena
   });
 });
 
-describe('client-claim-freshness — a PASS always clears the alert', () => {
-  it('FAIL, INDETERMINATE, PASS clears on the PASS and only there, through the real state file', { timeout: 60_000 }, () => {
-    const statePath = path.join(TMP, 'three-nights.json');
-    const night = (pages: Record<string, [number, string]>) =>
-      runMain(fetcher(fakeCorpus(12, '2026-09-01'), pages), { statePath });
-    const nights = [night({ 'page/row3': [200, '<p>gone</p>'] }), night({ 'page/row3': [503, ''] }), night({})];
-    expect(nights.flatMap((r) => tokenLines(r.stdout))).toEqual([`${TOKEN}=FAIL`, `${TOKEN}=INDETERMINATE`, `${TOKEN}=PASS`]);
-    expect(nights.map((r) => r.stdout.split('\n').filter((l) => l.startsWith('CLEARED| ')).length)).toEqual([0, 0, 1]);
+describe('client-claim-freshness — failed nights, through the real state file', () => {
+  type Pages = Record<string, [number, string, string?]>;
+  const BROKEN: Pages = { 'page/row3': [200, '<p>nothing here</p>'] };
+  const DARK: Pages = { 'page/row3': [503, ''] };
+  const fresh = () => path.join(TMP, `nights-${Math.random().toString(36).slice(2)}.json`);
+
+  /** Run the canary once per [day, pages] on one state file; the state after each run. */
+  function nights(runs: Array<[string, Pages, string?]>, statePath = fresh()) {
+    return runs.map(([day, pages, corpus]) => {
+      const r = runMain(fetcher(corpus ?? fakeCorpus(12, '2026-09-01'), pages), { statePath, day });
+      expect(tokenLines(r.stdout), r.stderr).toHaveLength(1);
+      return JSON.parse(readFileSync(statePath, 'utf8'));
+    });
+  }
+  const row3 = (state: { nights: Record<string, unknown> }) => state.nights['mcp-clients/row3'];
+  const failed = (n: number, counted: string, why = 'its page no longer has the command we print', sourceGone = false) =>
+    ({ failed: n, counted, why, sourceGone });
+  const CONFIRMED = { failed: 0, counted: null, why: null, sourceGone: false };
+
+  it('counts one night per date, keeps the count over a dark night, and a confirmed night ends it', { timeout: 60_000 }, () => {
+    const s = nights([
+      ['2026-12-20', BROKEN], ['2026-12-20', BROKEN], ['2026-12-21', DARK], ['2026-12-22', BROKEN], ['2026-12-23', BROKEN], ['2026-12-24', {}],
+    ]);
+    expect(s.map(row3)).toEqual([
+      failed(1, '2026-12-20'), failed(1, '2026-12-20'), failed(1, '2026-12-20'),
+      failed(2, '2026-12-22'), failed(3, '2026-12-23'), CONFIRMED,
+    ]);
+    expect(s.map((x) => x.schema)).toEqual([3, 3, 3, 3, 3, 3]);
+    expect(s.map((x) => x.judged)).toEqual([12, 12, 11, 12, 12, 12]);
+  });
+
+  it('a state written before schema 3 reads as zero failed nights, and keeps its confirmations', { timeout: 30_000 }, () => {
+    const statePath = fresh();
+    writeFileSync(statePath, JSON.stringify({
+      schema: 2, verdict: 'FAIL', row_count: 12, confirmations: { 'mcp-clients/row3': { date: '2026-12-01', evidence_sha: 'x' } },
+      nights: { 'mcp-clients/row3': failed(2, '2026-12-19') },
+    }));
+    const [s] = nights([['2026-12-20', BROKEN]], statePath);
+    expect(row3(s)).toEqual(failed(1, '2026-12-20'));
+    expect(s.confirmations['mcp-clients/row3']).toEqual({ date: '2026-12-01', evidence_sha: 'x' });
+  });
+
+  it('names the reason from what the page showed: gone, renamed, or not read for 150 days', { timeout: 60_000 }, () => {
+    const named = corpusWith({
+      slug: 'row0', source: 'https://example.test/page/row0', vendorName: { text: 'Acme', source: 'https://example.test/page/row0' },
+      evidence: [{ claim: 'fixture add', source: 'https://example.test/page/row0', expect: ['fixture add'] }],
+    });
+    const why = (pages: Pages, corpus?: string, slug = 'row0') => nights([['2026-12-20', pages, corpus]])[0].nights[`mcp-clients/${slug}`];
+    expect(why({ 'page/row0': [404, ''] }, named)).toEqual(failed(1, '2026-12-20', 'its page is gone', true));
+    expect(why({ 'page/row0': [200, '<title>Devin</title><p>fixture add</p>'] }, named)).toEqual(failed(1, '2026-12-20', 'its page now uses another name'));
+    expect(why({ 'page/row0': [200, '<title>Devin</title>'] }, named)).toEqual(failed(1, '2026-12-20'));
+    expect(why({ 'page/row3': [503, ''] }, fakeCorpus(12, '2026-01-01'), 'row3'))
+      .toEqual(failed(1, '2026-12-20', 'its page could not be read for 150 days'));
+  });
+
+  it('a row count that moved counts no night and judges no row', { timeout: 60_000 }, () => {
+    const [a, b, c] = nights([['2026-12-20', BROKEN], ['2026-12-21', BROKEN, fakeCorpus(16, '2026-09-01')], ['2026-12-22', BROKEN, fakeCorpus(16, '2026-09-01')]]);
+    expect([row3(a), row3(b), row3(c)]).toEqual([failed(1, '2026-12-20'), failed(1, '2026-12-20'), failed(2, '2026-12-22')]);
+    expect([a.judged, b.judged, c.judged]).toEqual([12, 0, 16]);
+    expect(b.reason).toMatch(/^row count moved 12 -> 16/);
   });
 });
 
@@ -364,7 +399,9 @@ describe('client-claim-freshness — the self-test can fail', () => {
   const mutations: Array<[string, string, string]> = [
     ['R1: soft breaks are deleted', 'return _SOFT_BREAK_RE.sub("", s)', 'return s'],
     ['R3: only the title and the h1 count', 'if not present(name["text"], page["headings"]):', 'if not present(name["text"], page["spaces"]):'],
-    ['R5: every PASS clears', 'elif token == "PASS":', 'elif token == "PASS" and (prev_state or {}).get("verdict") == "FAIL":'],
+    ['a date counts once', '(0 if before["counted"] == day else 1)', '1'],
+    ['schema 2 reads as zero', 'if (prev_state or {}).get("schema") != STATE_SCHEMA:', 'if not prev_state:'],
+    ['a moved row count counts no night', 'if moved:', 'if False:'],
   ];
   it.each(mutations)('turns red without %s', { timeout: 60_000 }, (_rule, from, to) => {
     expect(SRC.split(from).length - 1, `anchor text not unique: ${from}`).toBe(1);

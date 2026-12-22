@@ -2,6 +2,8 @@
 """client-claim-freshness.py — v2: confirm every rendered claim against the live page that makes it true.
 
 Built by OPS-CLIENT-CLAIM-FRESHNESS-W1 (v1, 2026-08-28); arms rebuilt by OPS-CLIENT-CLAIM-EVIDENCE-W1 CH2.
+Since OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 it pages nobody: it counts each row's failed nights in its state
+file, and client-route-switch.py decides from them and owns the CLIENT_CLAIM_DRIFT page.
 
 ── What v1 measured, and why its arms are gone ──────────────────────────────────────────────
 v1 aged a hand-typed `verifiedAt` (AGE arm) and counted the token `mcp` on each row's `source`
@@ -29,7 +31,7 @@ Every row carries evidence entries: {claim, source, expect[], reject[]?, npmScop
     Case-SENSITIVE — measured: the Claude support page carries "Organization settings > Connectors",
     so a case-insensitive match would CONFIRM the false "Settings > Connectors". Other tags become
     SPACES — measured: "mcp_servers Ignored" exists only across a </td><td> boundary.
-    HTTP 404 or 410 grades `contradicted`: the page is gone, a definite finding that pages on that
+    HTTP 404 or 410 grades `contradicted`: the page is gone, a definite finding that counts on that
     run. Any other non-200 (403, 429, 5xx, a timeout) is `unreachable`. A final URL on a different host + path (ignoring a trailing `/`,
     the query and the fragment) is a `moved` NOTE — reported, never a finding on its own.
     Row evidence: any contradicted -> contradicted; else any unreachable -> unreachable; else
@@ -62,6 +64,14 @@ fired on five rows at install and buried the first contradiction; 150 still boun
 claim to <= 5 months. Unchanged here. In v2 it bounds how long a row may go UNCONFIRMED, not how
 old a human's date may be. Widen it only with a measurement, never to quiet the alert.
 
+── Failed nights: what the switch script reads ──────────────────────────────────────────────
+A failed night is a UTC date on which the row was `contradicted` or `stale`; a date counts once, however
+often the script runs on it. A `confirmed` run sets the count back to 0. `source unreachable` and
+`predicate indeterminate` change nothing: they verified nothing. State schema 3 keeps, per row, `failed`,
+`counted` (the last date counted), `why` (one of the WHY_* sentences) and `sourceGone`; a state of any
+other schema reads as zero failed nights. `judged` says how many rows this run judged confirmed,
+contradicted or stale. A run whose row count moved counts no night and judged none.
+
 ── Contract ─────────────────────────────────────────────────────────────────────────────────
 Row state = the strongest of: evidence (contradicted | unreachable | indeterminate | confirmed)
 and age (stale), in this precedence:
@@ -77,14 +87,11 @@ have raised INDETERMINATE for the WHOLE run the day the 4-row ai-agents module j
 12 mcp-clients rows with it.
 
 Verdict token: exactly one terminal `CLIENT_CLAIM_FRESHNESS_VERDICT=PASS|FAIL|INDETERMINATE`.
-Exit: 0 = evaluated (PASS, or FAIL with the alert dispatched) · 3 = INDETERMINATE (verified
-NOTHING it could stand behind). Callers gate on the TOKEN — FAIL exits 0 because the alert IS the
-action. EVERY PASS clears the alert, not only one that follows a FAIL: the last run's token is not
-the alert's state, and FAIL -> INDETERMINATE -> PASS once left it raised over a clean corpus.
+Exit: 0 = evaluated (PASS, or FAIL with the failed night counted) · 3 = INDETERMINATE (verified
+NOTHING it could stand behind). Callers gate on the TOKEN.
 
-The page states only what was measured: "contradicted" appears only when an anchor was
-contradicted; an age finding says "not confirmed … for more than 150 days", never "no longer
-match". Unverifiable rows and moved sources are listed as housekeeping, never as findings.
+The log states only what was measured: "contradicted" appears only when an anchor was contradicted.
+Unverifiable rows and moved sources are reported on their own line and never counted.
 
 ── Fetch behaviours kept from v1 (corrections, not conveniences) ────────────────────────────
 * Redirects are followed EXPLICITLY — urllib does not follow 308.
@@ -99,13 +106,7 @@ match". Unverifiable rows and moved sources are listed as housekeeping, never as
   CLIENT_CLAIM_AGE_DAYS       threshold override — a DOCUMENTED TEST SEAM ONLY. Changing the
                               shipped threshold means editing AGE_THRESHOLD_DAYS above and
                               rewriting the justification, not setting this in a crontab.
-  CLIENT_CLAIM_SELFTEST=1     short-circuits fire()/clear()
-  TG_WRAPPER                  wrapper path
-  ALGOVAULT_TG_TEST_INERT=1   suppresses BEFORE the wrapper's cooldown gate and writes no
-                              marker. Use this for repeated gate runs — DRY_RUN_TG=1 is NOT
-                              inert (send_telegram.sh writes the 24h marker on that path, so
-                              back-to-back dry runs FALSE-GREEN on cooldown suppression).
-  --self-test                 hermetic scenario suite; no network, no wrapper, no state file.
+  --self-test                 hermetic scenario suite; no network, no state file.
 
 Cron: 17 2 * * * (canonical off-:00 minute per ops/monitoring/schedule-boundary-rule.json). Daily,
 never hourly: vendor docs move on a scale of weeks, and an hourly probe of a dozen third-party doc
@@ -117,18 +118,15 @@ import html
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
-ALERT_ID = "CLIENT_CLAIM_DRIFT"
-WRAPPER = os.environ.get("TG_WRAPPER", "/opt/algovault-monitoring/send_telegram.sh")
 LOG = os.environ.get("CLIENT_CLAIM_LOG", "/var/log/algovault-client-claim-freshness.log")
 STATE = os.environ.get("CLIENT_CLAIM_STATE",
                        "/var/lib/algovault-monitoring/client-claim-freshness-state.json")
@@ -147,7 +145,7 @@ RAW_REPO = "AlgoVaultLabs/crypto-quant-signal-mcp"
 RAW_REF = "refs/heads/main"
 
 CORPUS_SCHEMA_VERSION = 1
-STATE_SCHEMA = 2
+STATE_SCHEMA = 3
 
 # The declared corpus: name|path|required row fields|row floor. The floor is PER CORPUS (see the
 # Contract paragraph). Extending the canary to another evidenced module is ONE line — and the module
@@ -156,9 +154,12 @@ CORPUS = [
     "mcp-clients|src/lib/integrations-data/claim-evidence.json|slug,kind,verifiedAt,evidence|8",
 ]
 
-# Ships VERBATIM: send_telegram.sh's resolve_template() substitutes OPS-<CLASS>-W{NEXT} only, so
-# the operator sees the placeholder — which is honest, and never a completed wave's number.
-RECOMMENDED_WAVE = "LANDING-{CORPUS}-CLAIMS-W{{NEXT}}"
+# Why a night failed. client-route-switch.py asks for a switch with these words and the pages' record
+# keeps them, so tests/unit/client-route-switch.test.ts holds them to that script's closed list.
+WHY_COMMAND = "its page no longer has the command we print"
+WHY_GONE = "its page is gone"
+WHY_RENAMED = "its page now uses another name"
+WHY_UNREAD = "its page could not be read for 150 days"
 
 # Row states. Strongest first: a definite finding beats an unknown; an unknown never silences one.
 ST_CONTRADICTED = "contradicted"
@@ -167,6 +168,9 @@ ST_INDETERMINATE = "predicate indeterminate"
 ST_UNREACHABLE = "source unreachable"
 ST_CONFIRMED = "confirmed"
 STATE_PRECEDENCE = (ST_CONTRADICTED, ST_STALE, ST_INDETERMINATE, ST_UNREACHABLE, ST_CONFIRMED)
+
+# A row's failed nights right after a confirmed one. A row nothing has judged yet has no entry at all.
+NO_NIGHTS = {"failed": 0, "counted": None, "why": None, "sourceGone": False}
 
 # Anchor verdicts.
 AN_CONFIRMED = "confirmed"
@@ -231,8 +235,9 @@ def log(msg):
 
 
 def today():
+    """The UTC date: a failed night is a UTC date, whatever the host's clock is set to show."""
     frozen = os.environ.get("CLIENT_CLAIM_TODAY")
-    return date.fromisoformat(frozen) if frozen else date.fromtimestamp(time.time())
+    return date.fromisoformat(frozen) if frozen else datetime.now(timezone.utc).date()
 
 
 # ── pure logic (fixture-drivable — this is what --self-test exercises) ────────────────────────
@@ -540,11 +545,37 @@ def evaluate_row(row, pages, ref_day, prior, scope_fn, threshold=None):
     return v, record
 
 
+def row_count_moved(n, prev_count):
+    return prev_count is not None and abs(n - prev_count) > ROW_COUNT_TOLERANCE
+
+
+def night_reason(v):
+    """Why this night failed. A page that is gone outranks the rest, because the pages must then drop
+    their link to it; a rename is the reason only when nothing else on the page contradicts us."""
+    if v["state"] == ST_STALE:
+        return WHY_UNREAD
+    found = [a for a in v["anchors"] if a["verdict"] == AN_CONTRADICTED]
+    if any(a.get("source_gone") for a in found):
+        return WHY_GONE
+    return WHY_RENAMED if all(a.get("renamed") for a in found) else WHY_COMMAND
+
+
+def count_night(v, before, ref_day):
+    """The row's failed nights after this run, or `before` when the run verified nothing about it."""
+    if v["state"] == ST_CONFIRMED:
+        return dict(NO_NIGHTS)
+    if v["state"] not in (ST_CONTRADICTED, ST_STALE):
+        return before
+    before, day, why = before or NO_NIGHTS, ref_day.isoformat(), night_reason(v)
+    return {"failed": before["failed"] + (0 if before["counted"] == day else 1), "counted": day,
+            "why": why, "sourceGone": why == WHY_GONE}
+
+
 def aggregate(verdicts, prev_count):
     """(token, reason). Never aggregates over a collection that moved under it."""
     if not verdicts:
         return "INDETERMINATE", "zero rows evaluated"
-    if prev_count is not None and abs(len(verdicts) - prev_count) > ROW_COUNT_TOLERANCE:
+    if row_count_moved(len(verdicts), prev_count):
         return ("INDETERMINATE",
                 "row count moved %d -> %d, more than the tolerance of %d — a corpus that changed "
                 "size by that much is a generator or refactor event, and an aggregate over it would "
@@ -561,93 +592,6 @@ def aggregate(verdicts, prev_count):
                 "%d of %d row(s) could not be verified — certifying a partially-unverified corpus "
                 "as PASS is the fail-open the token law forbids" % (unknown, len(states)))
     return "PASS", "all %d row(s) confirmed against their live sources" % len(states)
-
-
-def recommended_wave(corpus):
-    """Template form. A literal W<n> is forbidden — it would ship a COMPLETED wave as the action."""
-    return RECOMMENDED_WAVE.format(CORPUS=re.sub(r"[^A-Z0-9]+", "-", corpus.upper()).strip("-"))
-
-
-def _plural(n, one, many):
-    return one if n == 1 else many
-
-
-def _anchor_lines(a):
-    moved = " (moved → %s)" % a["moved"] if a.get("moved") else ""
-    if a.get("renamed"):
-        return ['    name: "%s" is in neither the title nor the main heading of %s%s. Renamed?'
-                % (a["claim"], a["source"], moved)]
-    lines = ['    %s: "%s"' % (a.get("label", "claim"), a["claim"])]
-    if a.get("missing") is not None:
-        lines.append('    missing on source: "%s"' % a["missing"])
-    if a.get("rejected") is not None:
-        lines.append('    present on source (contradicts the claim): "%s"' % a["rejected"])
-    if a.get("vendor"):
-        lines.append("    vendor ships a first-party MCP client: %s" % ", ".join(a["vendor"]))
-    if a.get("why"):
-        lines.append("    %s: %s" % ("source gone" if a.get("source_gone") else "unverifiable today", a["why"]))
-    lines.append("    source: %s%s" % (a["source"], moved))
-    return lines
-
-
-def build_body(verdicts):
-    """Alert body. States ONLY what the arms measured. Counts and ids live on SEPARATE lines, ids
-    carry their entity noun (the '(new: 6)' misread class), and the rendered body is asserted in
-    --self-test, not merely the verdict."""
-    contra = sorted((v for v in verdicts if v["state"] == ST_CONTRADICTED), key=lambda v: v["slug"])
-    stale = sorted((v for v in verdicts if v["state"] == ST_STALE), key=lambda v: v["slug"])
-    findings = sorted(contra + stale, key=lambda v: v["slug"])
-    n_contra = sum(1 for v in contra for a in v["anchors"] if a["verdict"] == AN_CONTRADICTED)
-    n_stale = sum(1 for v in stale for a in v["anchors"] if a["verdict"] != AN_CONFIRMED)
-    lines = ["\U0001F6D1 %s" % ALERT_ID, ""]
-    if contra:
-        lines.append("%d public integration %s contradicted by %s live source."
-                     % (n_contra, _plural(n_contra, "claim", "claims"), _plural(n_contra, "its", "their")))
-    if stale:
-        lines.append("%d public integration %s not confirmed against %s live source for more than "
-                     "%d days." % (n_stale, _plural(n_stale, "claim", "claims"),
-                                   _plural(n_stale, "its", "their"), AGE_THRESHOLD_DAYS))
-    lines.append("Affected row %s: %s" % (_plural(len(findings), "slug", "slugs"),
-                                          ", ".join(v["slug"] for v in findings)))
-    lines.append("")
-    for v in findings:
-        lines.append("  %s (%s) — kind=%s, human-verified %s, last machine confirmation %s"
-                     % (v["slug"], v["module"], v["kind"], v["verifiedAt"], v["confirmed"] or "never"))
-        lines.append("    state: %s" % v["state"])
-        for a in v["anchors"]:
-            if a["verdict"] == AN_CONFIRMED:
-                continue
-            if v["state"] == ST_CONTRADICTED and a["verdict"] != AN_CONTRADICTED:
-                continue
-            lines.extend(_anchor_lines(a))
-    unverifiable = sorted((v for v in verdicts if v["state"] in (ST_UNREACHABLE, ST_INDETERMINATE)),
-                          key=lambda v: v["slug"])
-    if unverifiable:
-        lines.append("")
-        for v in unverifiable:
-            why = next((a["why"] for a in v["anchors"] if a.get("why")), v["state"])
-            lines.append("Also unverifiable today (not a finding): %s — %s" % (v["slug"], why))
-    moved = sorted({(v["slug"], a["moved"]) for v in verdicts for a in v["anchors"]
-                    if a.get("moved") and a["verdict"] == AN_CONFIRMED})
-    if moved:
-        lines.append("")
-        for slug, final in moved:
-            lines.append("Evidence source moved (claim still evidenced — update the URL): %s → %s"
-                         % (slug, final))
-    lines += ["",
-              "These rows are public copy: they render on algovault.com/docs, /mcp, /integrations "
-              "and the landing quickstart grid.",
-              "",
-              "Action: dispatch %s via Cowork -> Claude Code" % recommended_wave(findings[0]["module"]
-                                                                            if findings else "unknown"),
-              "Source log: %s" % LOG]
-    return "\n".join(lines)
-
-
-def clear_reason(verdicts):
-    n = sum(len(v["anchors"]) for v in verdicts)
-    return ("all %d declared public integration claim(s) across %d row(s) are confirmed against "
-            "their live sources" % (n, len(verdicts)))
 
 
 def _anchor_id(i, a):
@@ -690,50 +634,6 @@ def render_evidence_lines(v):
 
 
 # ── effects ──────────────────────────────────────────────────────────────────────────────────
-
-LAST_FIRE = {}
-LAST_CLEAR = {}
-
-
-def _selftest_mode():
-    return os.environ.get("CLIENT_CLAIM_SELFTEST") == "1"
-
-
-def fire(body):
-    """Hand the body to the wrapper, which OWNS severity / cooldown / DRY_RUN / fail-open."""
-    LAST_FIRE[ALERT_ID] = body
-    if _selftest_mode():
-        log("WOULD_FIRE: %s (self-test — wrapper skipped)" % ALERT_ID)
-        return
-    proc = subprocess.run([WRAPPER, ALERT_ID, "CRITICAL_PERSISTENT", "-"],
-                          input=body, capture_output=True, text=True, timeout=30)
-    log("wrapper exit=%d out=%s" % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
-    if os.environ.get("ALGOVAULT_TG_TEST_INERT") == "1":
-        log("WOULD_FIRE: alert_id=%s severity=CRITICAL_PERSISTENT verdict=SUPPRESSED_TEST_INERT "
-            "(no POST, no cooldown marker)" % ALERT_ID)
-    elif os.environ.get("DRY_RUN_TG") == "1":
-        log("WOULD_FIRE: alert_id=%s severity=CRITICAL_PERSISTENT verdict=DRY_RUN (no POST; 24h "
-            "COOLDOWN MARKER WRITTEN — prefer ALGOVAULT_TG_TEST_INERT=1)" % ALERT_ID)
-
-
-def clear(reason):
-    """Called on EVERY PASS. The wrapper owns the alert's state: with nothing raised it logs
-    CLEAR_NOOP and posts nothing. It also decides whether a resolution is ANNOUNCED, from
-    alert-registry.json's `announce_resolution` (unset/false = SILENT, which is this alert's
-    setting: its resolution is a copy edit the operator already knows about).
-
-    stdin is /dev/null on purpose — a wrapper left reading stdin hung a real cron run.
-    """
-    LAST_CLEAR[ALERT_ID] = reason
-    if _selftest_mode():
-        log("WOULD_CLEAR: %s (self-test — wrapper skipped)" % ALERT_ID)
-        return
-    with open(os.devnull, "rb") as devnull:
-        proc = subprocess.run([WRAPPER, "--clear", ALERT_ID, reason],
-                              stdin=devnull, capture_output=True, text=True, timeout=30)
-    log("wrapper --clear exit=%d out=%s"
-        % (proc.returncode, (proc.stdout or proc.stderr).strip()[:160]))
-
 
 def follows_redirect(code, location):
     """The shipped redirect predicate, extracted so --self-test asserts the BEHAVIOUR (an assertion
@@ -808,10 +708,19 @@ def prior_confirmations(prev_state):
     return c if isinstance(c, dict) else {}
 
 
-def write_state(token, row_count, confirmations):
-    payload = {"schema": STATE_SCHEMA, "verdict": token, "row_count": row_count,
-               "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-               "confirmations": confirmations}
+def prior_nights(prev_state):
+    """The failed nights so far. A state of another schema, or a malformed entry, reads as none."""
+    if (prev_state or {}).get("schema") != STATE_SCHEMA:
+        return {}
+    nights = prev_state.get("nights")
+    return {k: n for k, n in (nights if isinstance(nights, dict) else {}).items()
+            if isinstance(n, dict) and set(n) == set(NO_NIGHTS) and type(n["failed"]) is int
+            and n["failed"] >= 0 and (n["counted"] is None or isinstance(n["counted"], str))}
+
+
+def write_state(token, row_count, kept):
+    payload = dict(kept, schema=STATE_SCHEMA, verdict=token, row_count=row_count,
+                   ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     try:
         Path(STATE).parent.mkdir(parents=True, exist_ok=True)
         Path(STATE).write_text(json.dumps(payload, sort_keys=True))
@@ -854,14 +763,24 @@ def run(rows, ref_day, fetch_fn, scope_fn, prev_state):
            ", ".join("%s=%d" % (s, an.count(s)) for s in ANCHOR_PRECEDENCE),
            sum(1 for v in verdicts for a in v["anchors"] if a.get("moved"))))
 
-    token, reason = aggregate(verdicts, (prev_state or {}).get("row_count"))
+    prev_count = (prev_state or {}).get("row_count")
+    token, reason = aggregate(verdicts, prev_count)
     log("AGGREGATE: %s — %s" % (token, reason))
 
-    if token == "FAIL":
-        fire(build_body(verdicts))
-    elif token == "PASS":
-        clear(clear_reason(verdicts))
-    return verdicts, token, confirmations
+    nights, judged = prior_nights(prev_state), 0
+    moved = row_count_moved(len(verdicts), prev_count)
+    if moved:
+        log("NIGHTS: none counted — the row count moved")
+    else:
+        judged = counts[ST_CONFIRMED] + counts[ST_CONTRADICTED] + counts[ST_STALE]
+        counted = [("%s/%s" % (v["module"], v["slug"]), v) for v in verdicts]
+        nights = {key: count_night(v, nights.get(key), ref_day) for key, v in counted}
+        nights = {key: n for key, n in nights.items() if n is not None}
+        log("NIGHTS: judged=%d/%d failed: %s" % (judged, len(verdicts), ", ".join(
+            "%s=%d (%s)" % (key, n["failed"], n["why"]) for key, n in sorted(nights.items())
+            if n["failed"]) or "none"))
+    return verdicts, token, {"confirmations": confirmations, "nights": nights, "judged": judged,
+                             "reason": reason}
 
 
 def main():
@@ -879,8 +798,8 @@ def main():
         log("START corpus=%d module(s) rows=%d anchors=%d names=%d threshold=%dd state=%s"
             % (len(CORPUS), len(rows), sum(len(r["evidence"]) for r in rows),
                sum(1 for r in rows if r["vendorName"]), AGE_THRESHOLD_DAYS, STATE))
-        verdicts, token, confirmations = run(rows, today(), fetch, scope_packages, prev)
-        write_state(token, len(verdicts), confirmations)
+        verdicts, token, kept = run(rows, today(), fetch, scope_packages, prev)
+        write_state(token, len(verdicts), kept)
         print("CLIENT_CLAIM_FRESHNESS_VERDICT=%s" % token)
         return _token_exit_map()[token]
     except Indeterminate as e:
@@ -901,7 +820,7 @@ def _token_exit_map():
 # ── Self-test ────────────────────────────────────────────────────────────────────────────────
 
 def self_test():
-    """Hermetic scenarios — no network, no wrapper, no state file, temp log.
+    """Hermetic scenarios — no network, no state file, temp log.
 
     A hermetic suite is structurally blind to exactly what its seam replaces, so the artifacts the
     seam bypasses are asserted DIRECTLY: the raw-SoT URL, the npmjs rewrite, the redirect predicate,
@@ -912,8 +831,6 @@ def self_test():
     tmp = tempfile.mkdtemp(prefix="client-claim-selftest-")
     LOG = os.path.join(tmp, "selftest.log")
     STATE = os.path.join(tmp, "state.json")
-    os.environ["CLIENT_CLAIM_SELFTEST"] = "1"
-    os.environ["ALGOVAULT_TG_TEST_INERT"] = "1"
 
     failures, ran = [], []
 
@@ -969,7 +886,6 @@ def self_test():
         return read_page(http, body, final=final)
 
     def tok(rows_, fetch_fn=None, scope_fn=None, prev=None, ref=DAY):
-        LAST_FIRE.clear(); LAST_CLEAR.clear()
         return run(rows_, ref, fetch_fn or fetcher(), scope_fn or scoper(), prev)
 
     def doc(rows_n=12, **over):
@@ -1091,9 +1007,8 @@ def self_test():
         check("http %d -> contradicted, the page is gone" % code,
               lambda g=gone, c=code: g["verdict"] == AN_CONTRADICTED
               and ("source http=%d" % c) in g["why"])
-        check("http %d reads as 'source gone', never 'unverifiable today'" % code,
-              lambda g=gone: "source gone: source http=" in "\n".join(_anchor_lines(g))
-              and "unverifiable today" not in "\n".join(_anchor_lines(g)))
+        check("http %d is marked as gone, so the pages can drop their link to it" % code,
+              lambda g=gone: g.get("source_gone") is True)
     for code in (403, 429, 500, 503, 0):
         still = evaluate_anchor(anchor(), page("", http=code), scoper())
         check("http %d -> unreachable, it ages as before" % code,
@@ -1115,12 +1030,12 @@ def self_test():
 
     renamed = named("<title>Devin Local Customizations</title><h1 id=\"page-title\">Devin Local Customizations</h1>"
                     "<p>They are unrelated to Windsurf Plugins.</p>", final="https://w.example/devin")
+    renamed_line = render_evidence_lines({"anchors": [renamed]})[0]
     check("a name left only in the body is contradicted (Windsurf's docs page, measured 2026-12-22)",
           lambda: renamed["verdict"] == AN_CONTRADICTED and renamed["renamed"] == ["Devin Local Customizations"] * 2)
-    check("the page line says where the name is missing, where the page moved, and asks",
-          lambda: _anchor_lines(renamed)
-          == ['    name: "Windsurf" is in neither the title nor the main heading of https://v.example/windsurf '
-              '(moved → https://w.example/devin). Renamed?'])
+    check("the log line says where the name is missing and where the page moved",
+          lambda: "in neither the title nor the main heading, which read: " in renamed_line
+          and renamed_line.endswith("(https://v.example/windsurf; moved → https://w.example/devin)"))
     check("a name in the title alone, or in an h1 alone, is confirmed",
           lambda: named("<title>MCP | Windsurf Docs</title><h1>MCP</h1>")["verdict"] == AN_CONFIRMED
           and named("<title>MCP</title><h1 class='x'><a href='#w'>Windsurf</a></h1>")["verdict"] == AN_CONFIRMED)
@@ -1140,10 +1055,9 @@ def self_test():
     check("other statuses grade a name as they grade a claim: 404 is gone, 403 and 503 are unreachable",
           lambda: [named("", http=c)["verdict"] for c in (404, 410, 403, 503, 0)]
           == [AN_CONTRADICTED] * 2 + [AN_UNREACHABLE] * 3)
-    gone_name = _anchor_lines(named("", http=404))
-    check("a name whose page is gone reads as `name:` + `source gone`, never as a rename",
-          lambda: gone_name[0] == '    name: "Windsurf"' and "source gone: source http=404" in gone_name[1]
-          and "Renamed" not in "\n".join(gone_name))
+    gone_name = named("", http=404)
+    check("a name whose page is gone reads as gone, never as a rename",
+          lambda: gone_name.get("source_gone") is True and "renamed" not in gone_name)
 
     # ── the re-keyed vendor arm ─────────────────────────────────────────────────────────────
     hit = evaluate_anchor(anchor(scope="@selftest"), page("<p>fixture add</p>"),
@@ -1216,9 +1130,11 @@ def self_test():
     check("a v1 state (no confirmations key) and a malformed one read as NO confirmations",
           lambda: prior_confirmations({"verdict": "FAIL", "row_count": 12}) == {}
           and prior_confirmations({"confirmations": ["x"]}) == {})
-    _, tok_c, conf_c = tok([row(slug="s%d" % i) for i in range(12)])
-    check("a confirmed run persists one confirmation per row, keyed module/slug",
-          lambda: tok_c == "PASS" and sorted(conf_c) == sorted("mcp-clients/s%d" % i for i in range(12)))
+    _, tok_c, kept_c = tok([row(slug="s%d" % i) for i in range(12)])
+    keys_c = sorted("mcp-clients/s%d" % i for i in range(12))
+    check("a confirmed run persists one confirmation and zero failed nights per row, keyed module/slug",
+          lambda: tok_c == "PASS" and sorted(kept_c["confirmations"]) == keys_c
+          and kept_c["nights"] == {k: NO_NIGHTS for k in keys_c} and kept_c["judged"] == 12)
 
     # ── aggregation ─────────────────────────────────────────────────────────────────────────
     check("precedence: a definite finding beats an unknown",
@@ -1247,63 +1163,57 @@ def self_test():
     check("a name nobody could judge does NOT silently PASS the aggregate",
           lambda: tok(corpus(11) + [row(slug="bare", name=NAME)])[1] == "INDETERMINATE")
 
-    # ── rendered artifacts ──────────────────────────────────────────────────────────────────
-    tok(corpus(11) + [row(slug="stale-row", verified="2020-01-01")], fetcher(per_url={"stale-row": (503, "")}))
-    body_stale = LAST_FIRE.get(ALERT_ID, "")
-    check("a stale-only body says 'not confirmed … for more than 150 days' and NEVER 'contradicted' "
-          "or 'no longer match'",
-          lambda: "1 public integration claim not confirmed against its live source for more than 150 days."
-          in body_stale and "contradict" not in body_stale and "no longer match" not in body_stale)
-    tok(corpus(10) + [row(slug="codex", evidence=[anchor(src="https://v.example/codex", claim="only stdio",
-                                                          expect=("codex mcp add",), reject=("--url",))]),
-                      row(slug="dead")],
-        fetcher(per_url={"codex": (200, "<p>codex mcp add example --url https://m.example</p>"),
-                         "dead": (503, "")}))
-    body_c = LAST_FIRE.get(ALERT_ID, "")
-    check("a contradicted body headlines it, and names claim / present string / source",
-          lambda: "1 public integration claim contradicted by its live source." in body_c
-          and '    claim: "only stdio"' in body_c
-          and '    present on source (contradicts the claim): "--url"' in body_c
-          and "    source: https://v.example/codex" in body_c
-          and "not confirmed against" not in body_c)
-    check("the COUNT and the SLUGS are on separate lines (the '(new: 6)' misread class)",
-          lambda: "Affected row slug: codex" in body_c and "(1)" not in body_c)
-    check("an unreachable row is housekeeping, never a finding",
-          lambda: "Also unverifiable today (not a finding): dead — source http=503" in body_c
-          and "Affected row slug: codex" in body_c)
-    check("the Action line is TEMPLATED W{NEXT} from the corpus, never a literal wave number",
-          lambda: "Action: dispatch LANDING-MCP-CLIENTS-CLAIMS-W{NEXT} via Cowork -> Claude Code" in body_c
-          and not re.search(r"-W\d+\b", body_c) and not re.search(r"-W\d+\b", body_stale))
-    check("the body names where the rows render",
-          lambda: "algovault.com/docs, /mcp, /integrations and the landing quickstart grid" in body_c)
-    tok(corpus(11) + [row(slug="gone")],
-        fetcher(per_url={"gone": (200, "<p>nothing</p>"),
-                         "s3": (200, "<p>fixture add</p>", "https://v.example/elsewhere")}))
-    body_m = LAST_FIRE.get(ALERT_ID, "")
-    check("a moved-but-confirmed source is listed as housekeeping with its final URL",
-          lambda: "Evidence source moved (claim still evidenced — update the URL): s3 → "
-                  "https://v.example/elsewhere" in body_m)
-    check("…and the housekeeping sections are ABSENT when empty",
-          lambda: "Evidence source moved" not in body_c and "Also unverifiable" not in body_stale)
+    # ── failed nights ───────────────────────────────────────────────────────────────────────
+    def night(pages_, prev, day, rows_=None):
+        kept = tok(rows_ or corpus(11) + [row(slug="x")], fetcher(per_url=pages_), prev=prev,
+                   ref=date.fromisoformat(day))[2]
+        return dict(kept, schema=STATE_SCHEMA, row_count=len(rows_ or range(12)))
+
+    def x(state):
+        return state["nights"].get("mcp-clients/x")
+
+    BAD, DARK = {"v.example/x": (200, "<p>nothing</p>")}, {"v.example/x": (503, "")}
+    n1 = night(BAD, {}, "2026-12-20")
+    n1b = night(BAD, n1, "2026-12-20")
+    n2 = night(BAD, night(DARK, n1b, "2026-12-21"), "2026-12-22")
+    n3 = night(BAD, n2, "2026-12-23")
+    check("one contradicted night counts one, with its date and its reason",
+          lambda: x(n1) == {"failed": 1, "counted": "2026-12-20", "why": WHY_COMMAND, "sourceGone": False})
+    check("two runs on one date count one night", lambda: x(n1b) == x(n1))
+    check("a night nobody could judge changes nothing, and the next failed night counts on",
+          lambda: x(n2)["failed"] == 2 and x(n2)["counted"] == "2026-12-22" and x(n3)["failed"] == 3)
+    check("a confirmed night sets the count back to zero", lambda: x(night({}, n3, "2026-12-24")) == NO_NIGHTS)
+    check("a row that nothing has judged has no entry, which is not a confirmed night",
+          lambda: x(night(DARK, {}, "2026-12-20")) is None)
+    check("a state of schema 2 reads as zero failed nights",
+          lambda: x(night(BAD, dict(n3, schema=2), "2026-12-24"))["failed"] == 1)
+    for bad in ({"failed": "3"}, {"failed": True}, {"failed": -1}, {"counted": 5}, {"extra": 1}):
+        entry = dict(x(n3), **bad)
+        check("a malformed entry (%s) reads as none" % json.dumps(bad),
+              lambda e=entry: prior_nights({"schema": STATE_SCHEMA, "nights": {"k": e}}) == {})
+    moved_state = night(BAD, n2, "2026-12-23", corpus(15) + [row(slug="x")])
+    check("a row count that moved counts no night and judged no row",
+          lambda: x(moved_state) == x(n2) and moved_state["judged"] == 0 and n2["judged"] == 12)
+    check("a run in which no source answered judged no row",
+          lambda: tok(corpus(), fetcher(default=(503, "")))[2]["judged"] == 0)
+    check("404 -> its page is gone, and the pages drop their link",
+          lambda: x(night({"v.example/x": (404, "")}, {}, "2026-12-20"))
+          == {"failed": 1, "counted": "2026-12-20", "why": WHY_GONE, "sourceGone": True})
+    X_NAMED = corpus(11) + [row(slug="x", name={"text": "Acme", "source": "https://v.example/x"})]
+    check("only the name is gone from the page -> another name; the command too -> the command",
+          lambda: [x(night({"v.example/x": (200, b)}, {}, "2026-12-20", X_NAMED))["why"]
+                   for b in ("<title>Devin</title>fixture add", "<title>Devin</title>")] == [WHY_RENAMED, WHY_COMMAND])
+    check("a stale row -> its page could not be read, for as many days as the threshold says",
+          lambda: x(night(DARK, {}, "2026-12-20", corpus(11) + [row(slug="x", verified="2020-01-01")]))["why"]
+          == WHY_UNREAD == "its page could not be read for %d days" % AGE_THRESHOLD_DAYS)
+
+    # ── the lines the log carries ───────────────────────────────────────────────────────────
     line = render_row_line(v10)
     check("the per-row line is POSITIVE: slug, kind, stamp, confirmation, age, state, per-anchor verdicts",
           lambda: "slug=s1" in line and "kind=native" in line and "verifiedAt=2020-01-01" in line
           and "confirmed=2026-09-19" in line and "age=10d" in line
           and "state=source unreachable" in line and "a1=unreachable" in line)
     check("a never-confirmed row says confirmed=never", lambda: "confirmed=never" in render_row_line(vmis))
-
-    # ── recovery ────────────────────────────────────────────────────────────────────────────
-    LAST_CLEAR.clear()
-    tok(corpus(), prev={"verdict": "FAIL", "row_count": 12})
-    check("FAIL -> PASS clears the alert exactly once",
-          lambda: list(LAST_CLEAR) == [ALERT_ID] and "confirmed" in LAST_CLEAR[ALERT_ID])
-    for before in ("INDETERMINATE", "PASS", None):
-        tok(corpus(), prev={"verdict": before, "row_count": 12} if before else {})
-        check("%s -> PASS clears too: the last token is not the alert's state (the wrapper makes it a "
-              "no-op when nothing is raised)" % before, lambda cleared=dict(LAST_CLEAR): list(cleared) == [ALERT_ID])
-    tok(corpus(11) + [row(slug="dead")], fetcher(per_url={"dead": (503, "")}),
-        prev={"verdict": "FAIL", "row_count": 12})
-    check("FAIL -> INDETERMINATE clears NOTHING: it verified nothing", lambda: not LAST_CLEAR)
 
     # ── the log is written once ─────────────────────────────────────────────────────────────
     probe_a, probe_b = os.path.join(tmp, "a.log"), os.path.join(tmp, "b.log")
@@ -1314,7 +1224,7 @@ def self_test():
           lambda: same is True and other is False and _fd_is_file(-1, probe_a) is False)
 
     # ── token -> exit-code mapping, and the token's shape ───────────────────────────────────
-    check("INDETERMINATE maps to exit 3; PASS and FAIL to 0 (FAIL: the alert IS the action)",
+    check("INDETERMINATE maps to exit 3; PASS and FAIL to 0 (FAIL: the counted night is the action)",
           lambda: _token_exit_map() == {"PASS": 0, "FAIL": 0, "INDETERMINATE": 3})
     src_text = Path(__file__).read_text()
     main_body = src_text.split("def main():")[1].split("\ndef ")[0]
@@ -1324,8 +1234,8 @@ def self_test():
     check("the token is line-anchored — never embedded mid-line",
           lambda: all(not before.rstrip("\n").split("\n")[-1].strip().startswith(("log(", "#"))
                       for before in src_text.split('"CLIENT_CLAIM_FRESHNESS_VERDICT=')[:-1]))
-    check("ALERT_ID is a module-level literal (what makes it visible to check-alert-registry)",
-          lambda: re.search(r'^ALERT_ID = "CLIENT_CLAIM_DRIFT"', src_text, re.M) is not None)
+    check("it can neither send nor clear a page: that is client-route-switch.py's",
+          lambda: not re.search(r"^(import|from) sub" + r"process|^ALERT" + r"_ID\b", src_text, re.M))
 
     n = len(ran)
     ok = not failures and n >= _SELF_TEST_MIN_CHECKS
@@ -1361,7 +1271,7 @@ def _raises(exc, fn):
 # Floor, not a target — set to the ACTUAL check count so removing any scenario trips it. Raise it
 # when scenarios are added; it exists so a suite that stops running its scenarios cannot report a
 # confident pass over nothing.
-_SELF_TEST_MIN_CHECKS = 114  # threshold-exempt: how many scenarios ran, not a clock or a rate
+_SELF_TEST_MIN_CHECKS = 117  # threshold-exempt: how many scenarios ran, not a clock or a rate
 
 
 if __name__ == "__main__":

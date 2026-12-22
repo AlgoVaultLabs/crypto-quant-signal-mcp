@@ -937,6 +937,7 @@
         "/opt/algovault-monitoring/binance-pr-disposition-canary.sh",
         "/opt/algovault-monitoring/boot-contract-canary.sh",
         "/opt/algovault-monitoring/client-claim-freshness.py",
+        "/opt/algovault-monitoring/client-route-switch.py",
         "/opt/algovault-monitoring/book-liveness-canary.py",
         "/opt/algovault-monitoring/track-record-price-deviation-canary.py",
         "/opt/algovault-monitoring/aoe-peer-watchdog.sh",
