@@ -212,8 +212,10 @@ export function _resetHyperliquidMetaCache(): void {
 //     without a trade in them. No record is an answer too (HL has an HTTP 500 for a market it doesn't know), once HL says
 //     it twice: a market that trades has its first record coming at the next full hour, so the one in service keeps the
 //     name from the other's first minute; a market HL flags `isDelisted` has not started, and is the youngest: dex xyz
-//     lists stocks ahead under that flag, xyz:IBIDEN for 168 days (all measured 2026-12-22). A first funding record never
-//     changes, so it is read once per process, and for shared names only.
+//     lists stocks ahead under that flag, xyz:IBIDEN for 168 days (all measured 2026-12-22). "Not started" counts only
+//     while HL flags the market: once it trades, its start is read again first, or of two that started in one hour the
+//     one read first would keep the name. A first funding record never changes, so it is read once per process, and for
+//     shared names only.
 const HL_MARKET_DEXES: readonly DexType[] = ['standard', 'xyz'];
 /** How long a listing may be relied on as HL's current one. */
 export const HL_MARKET_TTL_MS = 10 * 60_000;
@@ -331,6 +333,11 @@ export function buildHlMarketListing(
     claims.set(name, [...(claims.get(name) ?? []), row]);
   }
 
+  const startHour = (r: HlMarketRow): number | undefined => {
+    const hour = beforeStocks.has(r.market) ? 0 : startHourOf.get(r.market);
+    return hour === Infinity && !r.delisted ? undefined : hour; // it had not started, and now it trades
+  };
+
   const markets = new Map<string, HlMarketRow>();
   const names = new Map<string, string>();
   const ambiguous = new Map<string, readonly HlMarketRow[]>();
@@ -345,7 +352,7 @@ export function buildHlMarketListing(
       continue;
     }
     const stockName = `${name}STOCK`;
-    const hours = rivals.map((r) => (beforeStocks.has(r.market) ? 0 : startHourOf.get(r.market)));
+    const hours = rivals.map(startHour);
     const oldest = Math.min(...hours.map((h) => h ?? Infinity));
     const unread = oldest > 0 && hours.includes(undefined);
     const holders = rivals.filter((_, i) => hours[i] === oldest);

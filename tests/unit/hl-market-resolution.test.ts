@@ -624,7 +624,8 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     hl.delisted.add(notStarted);
     clock('2026-12-22T10:50');
     expect([await market('BB'), await market('BBSTOCK')]).toEqual(meaning);
-    hl.delisted.delete(notStarted); // it starts an hour later
+    hl.delisted.delete(notStarted); // it starts an hour later, when the other one has its first record
+    hl.firstFunding[notStarted === 'BB' ? 'xyz:BB' : 'BB'] = at('2026-12-22T11:00:00.031');
     clock('2026-12-22T11:50');
     expect([await market('BB'), await market('BBSTOCK')]).toEqual(meaning);
   });
@@ -656,6 +657,37 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     expect([await market('BB'), await market('BBSTOCK')]).toEqual(['xyz:BB', null]);
   });
 
+  it.each([['BB', 'xyz:BB'], ['xyz:BB', 'BB']])('"not started" ends when HL lists the market as trading: of two that started in the same hour neither has the name, although %s alone had a record at first', async (written, late) => {
+    listBb({ BB: noRecord, 'xyz:BB': noRecord });
+    for (const m of [written, late]) hl.delisted.add(m);
+    clock('2026-12-22T12:57:40');
+    await refused('BB', 'BBSTOCK'); // the list is read, and in it neither has started
+    hl.delisted.clear(); // both start a minute later
+    hl.firstFunding[written] = at('2026-12-22T13:00:00.031');
+    clock('2026-12-22T13:00:24');
+    expect(await market('BB')).toBe(written); // by that list the other one has not started
+    hl.firstFunding[late] = hl500;
+    clock('2026-12-22T13:05:57'); // the list is read again: both trade
+    await refused('BB', 'BBSTOCK');
+    expect(await unnamed()).toEqual(['BB age_unread', 'xyz:BB age_unread']);
+    hl.firstFunding[late] = at('2026-12-22T13:00:00.007');
+    clock('2026-12-22T13:06:37');
+    await refused('BB', 'BBSTOCK');
+    expect(await unnamed()).toEqual(['BB same_age', 'xyz:BB same_age']);
+  });
+
+  it.each([['BB', 'xyz:BB'], ['xyz:BB', 'BB']])('a market has the name while it is the only one that trades, and loses it when the other one starts in the same hour (%s first)', async (first, second) => {
+    listBb({ BB: noRecord, 'xyz:BB': noRecord });
+    hl.delisted.add(second);
+    clock('2026-12-22T12:50');
+    expect(await market('BB')).toBe(first);
+    hl.delisted.delete(second); // it starts at 12:55
+    for (const m of [first, second]) hl.firstFunding[m] = at('2026-12-22T13:00:00.031');
+    clock('2026-12-22T13:05');
+    await refused('BB', 'BBSTOCK');
+    expect(await unnamed()).toEqual(['BB same_age', 'xyz:BB same_age']);
+  });
+
   it('a stock HL lists but has not started is younger than a coin that trades: the coin keeps its name, then and later', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(START);
@@ -666,7 +698,10 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     hl.delisted.delete('xyz:LATE'); // it starts
     vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS);
     expect([await market('LATE'), await market('LATESTOCK')]).toEqual(['LATE', 'xyz:LATE']);
-    expect(hl.ageReads()).toEqual(['LATE', 'xyz:LATE', 'xyz:LATE']); // the flagged stock twice, and none of them later
+    expect(hl.ageReads()).toEqual(['LATE', 'xyz:LATE', 'xyz:LATE', 'xyz:LATE']); // the flagged stock twice, and again when it trades
+    vi.setSystemTime(START + 4 * HL_MARKET_TTL_MS);
+    expect([await market('LATE'), await market('LATESTOCK')]).toEqual(['LATE', 'xyz:LATE']);
+    expect(hl.ageReads()).toHaveLength(4); // none of them later
   });
 
   it('two markets that have not started are refused, and are read again until one has', async () => {
@@ -757,7 +792,8 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     expect(await market('BTC')).toBe('BTC');
     expect(hl.ageReads()).toEqual([]);
     await Promise.all(Array.from({ length: 20 }, () => market('BB')));
-    vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS); // a new listing, the same ages
+    vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS); // a new listing, the same ages, whether they trade or not
+    hl.delisted.add('xyz:BB');
     await listHlMarkets();
     expect(await market('BB')).toBe('xyz:BB');
     expect(hl.metaReads('xyz')).toBe(3);
