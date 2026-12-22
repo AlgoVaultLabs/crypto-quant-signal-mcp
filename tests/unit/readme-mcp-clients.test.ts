@@ -9,14 +9,16 @@
  * <!-- MCP_CLIENTS_README_TABLE:start/end --> region by scripts/build_readme_mcp_clients.mjs.
  *
  * WHAT THIS PINS: the region equals the renderer's output (lockstep) · the row order is the one the
- * table has always had · every README-only row carries a reason and is byte-identical to what the
- * README already said · the ratified R14 cells are present · README URLs stay bare · the renderer
+ * table has always had · every README-only row carries a reason · each client's name and step are the
+ * ratified ones (LANDING-CLIENT-SETUP-ROUTES-W1), read from the row in the state that prints them, so
+ * a client that is switched to the safe line needs no edit here · README URLs stay bare · the renderer
  * refuses a broken order instead of emitting a partial table · the writer's own verdicts.
  */
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { projectReadmeOnlyRow, withRouteState } from '../../src/lib/integrations-data/client-routes.js';
 import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
 import { README_CELLS, README_MCP_CLIENT_ORDER, README_ONLY_MCP_CLIENT_ROWS } from '../../src/lib/integrations-data/readme-mcp-clients.js';
 import { renderReadmeMcpClientsTable } from '../../src/lib/integrations-data/render.js';
@@ -26,6 +28,14 @@ const README = readFileSync(join(REPO, 'README.md'), 'utf8');
 const START = '<!-- MCP_CLIENTS_README_TABLE:start -->';
 const END = '<!-- MCP_CLIENTS_README_TABLE:end -->';
 const region = () => README.slice(README.indexOf(START) + START.length, README.indexOf(END));
+/** One client's two cells in a state, whatever the record says today. */
+const cells = (key: string, state: 'ok' | 'safe'): { client: string; cell: string } | undefined => {
+  const at = { state, since: '2026-12-22', why: 'test', by: 'hand' } as const;
+  const row = MCP_CLIENTS.entries.find((e) => e.slug === key);
+  if (row) return withRouteState(row, at).readme;
+  const only = README_ONLY_MCP_CLIENT_ROWS.find((r) => r.key === key);
+  return only && projectReadmeOnlyRow(only, at);
+};
 const table = () => renderReadmeMcpClientsTable(MCP_CLIENTS, README_MCP_CLIENT_ORDER, README_ONLY_MCP_CLIENT_ROWS);
 
 describe('the README region is the renderer output (lockstep)', () => {
@@ -48,44 +58,43 @@ describe('order and README-only rows', () => {
   it('keeps the order the table has always had', () => {
     expect([...README_MCP_CLIENT_ORDER]).toEqual(['claude-desktop', 'claude-code', 'cursor', 'cline', 'codex', 'windsurf', 'continue', 'any-other']);
     const clients = region().split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Client')).map((l) => l.split(' | ')[0].slice(2));
-    expect(clients).toEqual(['**Claude Desktop**', '**Claude Code** (CLI)', '**Cursor**', '**Cline**', '**Codex** (OpenAI CLI)', '**Windsurf**', '**Continue.dev**', 'Any other MCP-spec-compliant client']);
+    expect(clients).toEqual(['**Claude Desktop**', '**Claude Code** (CLI)', '**Grok Build** (formerly Cursor)', '**Cline**', '**Codex** (OpenAI CLI)', '**Devin Desktop** (formerly Windsurf)', '**Continue.dev**', 'Any other MCP-spec-compliant client']);
   });
 
   it('every README-only row carries a reason', () => {
     for (const r of README_ONLY_MCP_CLIENT_ROWS) expect(r.reason.trim().length, r.key).toBeGreaterThan(20);
   });
 
-  it('README-only rows are byte-identical to what the README already said (no copy change)', () => {
-    const lines = region().split('\n');
-    for (const want of [
-      '| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` → `mcpServers.algovault.serverUrl = "https://api.algovault.com/mcp"` |',
-      '| **Continue.dev** | `config.yaml` → `mcpServers: [{ name: algovault, type: streamable-http, url: "https://api.algovault.com/mcp" }]` |',
-      '| Any other MCP-spec-compliant client | Configure the Streamable HTTP transport with URL `https://api.algovault.com/mcp` |',
-    ]) expect(lines).toContain(want);
+  it('README-only rows print the ratified steps', () => {
+    expect(cells('windsurf', 'ok')?.cell).toBe('`~/.config/devin/mcp_config.json` → `mcpServers.algovault` → `"url": "https://api.algovault.com/mcp"`, `"transport": "http"`');
+    expect(cells('continue', 'ok')?.cell).toBe('`config.yaml` → `mcpServers: [{ name: algovault, type: streamable-http, url: "https://api.algovault.com/mcp" }]`');
+    expect(cells('any-other', 'ok')?.cell).toBe('Configure the Streamable HTTP transport with URL `https://api.algovault.com/mcp`');
   });
 });
 
-describe('every README cell is attached to its row by slug', () => {
-  it('each MCP_CLIENTS row with README cells carries exactly README_CELLS[slug]', () => {
+describe('every README step is attached to its row by slug', () => {
+  it('each MCP_CLIENTS row with a README step carries exactly README_CELLS[slug]', () => {
     for (const e of MCP_CLIENTS.entries) {
-      if (README_CELLS[e.slug]) expect(e.readme, e.slug).toBe(README_CELLS[e.slug]);
-      else expect(e.readme, e.slug).toBeUndefined();
+      expect(e.readmeCell, e.slug).toBe(README_CELLS[e.slug]);
+      expect(!!e.readme, e.slug).toBe(!!README_CELLS[e.slug]);
     }
     expect(Object.keys(README_CELLS).every((k) => MCP_CLIENTS.entries.some((e) => e.slug === k))).toBe(true);
   });
 });
 
 describe('R14 — the ratified cells', () => {
-  it('carries the three corrected cells', () => {
-    const r = region();
-    expect(r).toContain('| **Claude Desktop** | Customize → Connectors → + → Add custom connector → `https://api.algovault.com/mcp` |');
-    expect(r).toContain('| **Claude Code** (CLI) | `claude mcp add --transport http crypto-quant-signal https://api.algovault.com/mcp` |');
-    expect(r).toContain('| **Cursor** | `~/.cursor/mcp.json` → `mcpServers` block → `url: "https://api.algovault.com/mcp"` |');
-    expect(r).not.toMatch(/Settings → Connectors|claude mcp add crypto-quant-signal https|~\/\.cursor\/config\.json/);
+  it('prints the ratified steps', () => {
+    expect(cells('claude-desktop', 'safe')?.cell).toBe("Remote MCP server: `https://api.algovault.com/mcp` · [Anthropic's guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)");
+    expect(cells('claude-desktop', 'ok')?.cell).toMatch(/^\[Add to Claude\]\(https:\/\/claude\.ai\/customize\/connectors\?/);
+    expect(cells('claude-code', 'ok')?.cell).toBe('`claude mcp add --transport http crypto-quant-signal https://api.algovault.com/mcp`');
+    expect(cells('cursor', 'ok')?.cell).toBe('`~/.cursor/mcp.json` → `mcpServers` block → `url: "https://api.algovault.com/mcp"`');
+    expect(cells('cline', 'ok')?.cell).toBe('`cline mcp add algovault https://api.algovault.com/mcp --transport http --yes`, or `cline_mcp_settings.json` → `"type": "streamableHttp"` + the URL');
+    expect(region()).not.toMatch(/→ Connectors|claude mcp add crypto-quant-signal https|~\/\.cursor\/config\.json/);
   });
 
   it('README URLs stay bare — a ?src tag outranks Referer and would launder registry traffic', () => {
-    expect(region()).not.toContain('?src');
+    expect(region()).not.toContain('src=');
+    for (const key of README_MCP_CLIENT_ORDER) for (const state of ['ok', 'safe'] as const) expect(cells(key, state)?.cell, key).not.toMatch(/src(=|%3D)/);
   });
 });
 

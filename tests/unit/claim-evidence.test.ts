@@ -38,7 +38,9 @@ import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
+import { README_ONLY_MCP_CLIENT_ROWS } from '../../src/lib/integrations-data/readme-mcp-clients.js';
 import type { EvidencedEntry, SurfaceModule } from '../../src/lib/integrations-data/types.js';
+import { withRouteState } from '../../src/lib/integrations-data/client-routes.js';
 import {
   CLAIM_EVIDENCE_CORPUS,
   CLAIM_EVIDENCE_JSON,
@@ -59,6 +61,7 @@ import {
   isAbsoluteHttpsUrl,
   moduleCoverageProblems,
   readmeEvidenceProblems,
+  readmeOnlyEntries,
   serializeClaimEvidenceDoc,
   sourceEvidenceProblems,
   tutorialClaimProblems,
@@ -222,18 +225,19 @@ describe('R5 — the committed JSON is the emitter output of the SoT (lockstep)'
     expect(existsSync(jsonPath), `${CLAIM_EVIDENCE_JSON} missing — run npm run claims:evidence`).toBe(true);
   });
 
-  it('is byte-identical to serializeClaimEvidenceDoc(buildClaimEvidenceDoc(MCP_CLIENTS))', () => {
+  it('is byte-identical to the emitter output of MCP_CLIENTS plus the README-only clients', () => {
     const committed = readFileSync(jsonPath, 'utf8');
-    const expected = serializeClaimEvidenceDoc(buildClaimEvidenceDoc(MCP_CLIENTS as SurfaceModule<EvidencedEntry>));
+    const built = buildClaimEvidenceDoc(MCP_CLIENTS as SurfaceModule<EvidencedEntry>, README_ONLY_MCP_CLIENT_ROWS);
+    const expected = serializeClaimEvidenceDoc(built);
     expect(committed, 'claim-evidence.json is stale — run npm run claims:evidence and commit it').toBe(expected);
-    expect(JSON.parse(committed)).toEqual(buildClaimEvidenceDoc(MCP_CLIENTS as SurfaceModule<EvidencedEntry>));
+    expect(JSON.parse(committed)).toEqual(built);
   });
 
   it('R1 on the emitted artifact: same rows, same order, each with ≥ 1 anchor', () => {
     const doc = JSON.parse(readFileSync(jsonPath, 'utf8'));
     expect(doc.schema_version).toBe(CLAIM_EVIDENCE_SCHEMA_VERSION);
     expect(doc.corpus).toBe(CLAIM_EVIDENCE_CORPUS);
-    expect(doc.rows.map((r: { slug: string }) => r.slug)).toEqual(ENTRIES.map((e) => e.slug));
+    expect(doc.rows.map((r: { slug: string }) => r.slug)).toEqual([...ENTRIES.map((e) => e.slug), 'windsurf', 'continue']);
     for (const r of doc.rows) expect(r.evidence.length, `${r.slug} emitted with zero evidence`).toBeGreaterThan(0);
   });
 
@@ -315,7 +319,7 @@ describe('R15 — a row\'s tutorial carries the row\'s evidence claims', () => {
   });
 
   it('the real SoT is clean: every claim is in its tutorial or carries a reasoned exemption', () => {
-    const problems = tutorialClaimProblems(ENTRIES, TUTORIALS);
+    const problems = tutorialClaimProblems(ENTRIES, TUTORIALS, undefined, tutorialReaderText);
     expect(problems, problems.map((p) => `${p.rule} ${p.slug}: ${p.detail}`).join('\n')).toEqual([]);
     for (const [k, why] of Object.entries(TUTORIAL_CLAIM_EXEMPT)) expect(why.trim(), k).not.toBe('');
   });
@@ -477,6 +481,72 @@ describe('R14 — a link we send a reader to is an evidence anchor', () => {
   });
 });
 
+describe('R14 — an install link is ours to build, and starts as its vendor documents', () => {
+  const PREFIX = 'fixture://install.example/add?name=';
+  const linked = (href: string, expected: string[], source = 'https://vendor.example/links') => withRouteState({
+    ...fixtureRow({
+      whatYouGet: 'fixture add --flag',
+      evidence: [
+        { claim: 'fixture add --flag', source: 'https://vendor.example/docs', expect: ['fixture add'] },
+        { claim: 'Add to Fixture', source, expect: expected },
+      ],
+    }),
+    formerNames: [], safeNote: '',
+    routes: [{ kind: 'link', text: 'Add to Fixture', source: 'https://vendor.example/links', href: () => href }],
+  }, { state: 'ok', since: '2026-12-22', why: 'test', by: 'hand' });
+
+  it('passes a link that starts as the evidence on its own source expects', () => {
+    const row = linked(`${PREFIX}algovault`, [PREFIX]);
+    expect(offSiteHrefs(row)).toContain(`${PREFIX}algovault`);
+    expect(rules([row])).toEqual([]);
+  });
+
+  it('fires on another start, on evidence from another page, and on a prefix that names only a host', () => {
+    expect(rules([linked('other://install.example/add?name=algovault', [PREFIX])])).toEqual(['R14']);
+    expect(rules([linked(`${PREFIX}algovault`, [PREFIX], 'https://vendor.example/elsewhere')])).toEqual(['R14']);
+    expect(rules([linked(`${PREFIX}algovault`, ['fixture://install.example/'])])).toEqual(['R14']);
+  });
+
+  it('reads the state the row is not in as well', () => {
+    const safe = withRouteState(linked('other://install.example/add', [PREFIX]), { state: 'safe', since: '2026-12-22', why: 'test', by: 'hand' });
+    expect(safe.setupSummary).not.toContain('other://');
+    expect(rules([safe])).toEqual(['R14']);
+  });
+});
+
+describe('README-only clients are held to the same rules', () => {
+  const only = readmeOnlyEntries(README_ONLY_MCP_CLIENT_ROWS);
+
+  it('the real rows are clean, and only the catch-all goes without evidence', () => {
+    expect(only.problems).toEqual([]);
+    expect(only.entries.map((e) => e.slug)).toEqual(['windsurf', 'continue']);
+    expect(evidenceProblems(only.entries, render, {})).toEqual([]);
+    expect(sourceEvidenceProblems(only.entries, {})).toEqual([]);
+    expect(readmeEvidenceProblems(only.entries)).toEqual([]);
+  });
+
+  it('evidenceProblems() judges the whole client list, and the state record over it', () => {
+    const whole = (readmeOnly: typeof README_ONLY_MCP_CLIENT_ROWS) => evidenceProblems(ENTRIES, render, undefined, readmeOnly).map((p) => `${p.rule} ${p.slug}`);
+    expect(whole(README_ONLY_MCP_CLIENT_ROWS)).toEqual([]);
+    const [windsurf, ...rest] = README_ONLY_MCP_CLIENT_ROWS;
+    expect(whole(rest)).toEqual(['STATE client-route-state.json']);
+    expect(whole([{ ...windsurf, vendorName: undefined }, ...rest])).toEqual(['R16 windsurf']);
+  });
+
+  it('fires on a client with neither evidence nor a reason, and on a reason that is no longer needed', () => {
+    const [windsurf, , other] = README_ONLY_MCP_CLIENT_ROWS;
+    expect(readmeOnlyEntries([{ ...windsurf, evidence: undefined }]).problems.map((p) => p.rule)).toEqual(['R1']);
+    expect(readmeOnlyEntries([{ ...other, evidenceExempt: ' ' }]).problems.map((p) => p.rule)).toEqual(['R1']);
+    expect(readmeOnlyEntries([{ ...windsurf, evidenceExempt: 'left over' }]).problems.map((p) => p.rule)).toEqual(['R1']);
+  });
+
+  it('a step its evidence does not cover fires R9', () => {
+    const [windsurf] = README_ONLY_MCP_CLIENT_ROWS;
+    const moved = readmeOnlyEntries([{ ...windsurf, readmeCell: { cell: '`~/.elsewhere/mcp.json`' } }]).entries;
+    expect(readmeEvidenceProblems(moved).map((p) => p.rule)).toEqual(['R9']);
+  });
+});
+
 describe('R16 — a row names its product as its vendor does', () => {
   const NAME = { text: 'Fixture', source: 'https://vendor.example/product' };
   const r16 = (entries: EvidencedEntry[], exempt: Record<string, string> = {}) =>
@@ -493,7 +563,7 @@ describe('R16 — a row names its product as its vendor does', () => {
   it('the emitted document carries every name the SoT declares, and only those', () => {
     const doc = JSON.parse(readFileSync(join(REPO, CLAIM_EVIDENCE_JSON), 'utf8'));
     const emitted = doc.rows.filter((r: { vendorName?: unknown }) => r.vendorName !== undefined);
-    expect(emitted.map((r: { slug: string }) => r.slug)).toEqual(ENTRIES.filter((e) => e.vendorName).map((e) => e.slug));
+    expect(emitted.map((r: { slug: string }) => r.slug)).toEqual([...ENTRIES.filter((e) => e.vendorName).map((e) => e.slug), 'windsurf', 'continue']);
     expect(emitted.length).toBeGreaterThanOrEqual(10);
   });
 
@@ -561,10 +631,10 @@ describe('R13 — the footer is derived from the rows, never hand-typed', () => 
 
   it('is exactly the ratified R13 list, in order', () => {
     expect(MCP_CLIENTS.meta.footerLinks.map((l) => l.label)).toEqual([
-      'Claude custom connectors', 'Cursor MCP docs', 'Cline MCP docs', 'Claude Code MCP docs',
+      'Claude custom connectors', 'Grok Build MCP docs', 'Cline MCP docs', 'Claude Code MCP docs',
       'Codex MCP docs', 'Kimi Code MCP docs', 'ZCode MCP docs', 'DeepSeek Harness', 'Z.ai MCP-call docs', 'DeepSeek Anthropic API',
     ]);
-    expect(MCP_CLIENTS.meta.footerLinks.find((l) => l.label === 'Cursor MCP docs')?.href).toBe('https://cursor.com/docs/mcp');
+    expect(MCP_CLIENTS.meta.footerLinks.find((l) => l.label === 'Grok Build MCP docs')?.href).toBe('https://docs.grok.com/build/agents-window/mcp');
     expect(MCP_CLIENTS.meta.footerLinks.find((l) => l.label === 'Cline MCP docs')?.href).toBe('https://docs.cline.bot/mcp/mcp-overview');
   });
 

@@ -118,6 +118,89 @@ export interface IntegrationEntry {
    * from it, so `/welcome`, the emails and the docs cannot show three different setups.
    */
   configSnippet?: (o: { apiKey: string; trackToken: string }) => string;
+  /** What the product used to be called, newest first. A page prints "New (formerly Old)" first. */
+  formerNames?: readonly string[];
+  /** The ways in, best first: links, commands and config files. Required on every mcp-clients row. */
+  routes?: readonly ClientRoute[];
+  /** Shown under the safe line (markdown, `\n\n` between paragraphs). '' when there is nothing to add. */
+  safeNote?: string;
+  /** This row's line of client-route-state.json. */
+  routeState?: RouteState;
+}
+
+/**
+ * A setup step is one of three things. Nothing else compiles, so a walk through somebody else's
+ * menus has nowhere to live: vendors move those, and each move made a page of ours wrong.
+ */
+export type RouteKind = 'link' | 'command' | 'file';
+
+interface RouteText {
+  /** What the reader clicks, types or opens. Every page shows it in `ok`; none does in `safe`. */
+  readonly text: string;
+  /** The vendor page that documents this way in. */
+  readonly source: string;
+  /**
+   * HTML for the card and the table cell, one line. The first route opens the sentence and a later
+   * one carries its own joiner (", or edit ..."). A link route needs none: its anchor is the text.
+   */
+  readonly card?: string;
+  /** Markdown for the walkthrough on /docs and /mcp and the tutorial, where both say the same. */
+  readonly body?: string;
+  /** HTML for the walkthrough alone. A link route's anchor is put above it. */
+  readonly docs?: string;
+  /** Markdown for the tutorial alone. A link route's anchor is put above it. */
+  readonly tutorial?: string;
+  /** Offered beside the safe line too. Claude's config file only: it doesn't depend on Claude's pages. */
+  readonly inSafe?: true;
+}
+/** An install link. `href` is a function because each page's address carries its own tag. */
+export interface LinkRoute extends RouteText {
+  readonly kind: 'link';
+  readonly href: (o: { address: string; trackToken?: string }) => string;
+}
+export interface CommandRoute extends RouteText { readonly kind: 'command' }
+export interface FileRoute extends RouteText { readonly kind: 'file' }
+export type ClientRoute = LinkRoute | CommandRoute | FileRoute;
+
+/**
+ * `ok` shows the routes, `safe` the one line that stays true whatever the vendor does to its app.
+ * `by` says who may switch it: the nightly check touches only its own rows.
+ */
+export type RouteStateName = 'ok' | 'safe';
+export interface RouteState {
+  readonly state: RouteStateName;
+  readonly since: string;
+  readonly why: string;
+  readonly by: 'hand' | 'nightly';
+  /** The vendor's page is gone too, so the safe line goes out without its link. */
+  readonly sourceGone?: boolean;
+}
+
+/**
+ * What README.md types for a client. The name comes from the row; `note` follows it. `cell` is the
+ * step in `ok`, markdown with bare URLs. Without one the cell is the row's install link.
+ */
+export interface ReadmeCell {
+  /** Replaces the whole name cell, for a row that names no product. */
+  readonly client?: string;
+  readonly note?: string;
+  readonly cell?: string;
+}
+
+/** The words around a row's routes that depend on its state, and the few that don't. */
+export interface RouteCopy {
+  /** HTML that closes the walkthrough in both states ("Verify: ask ..."). */
+  readonly docsTail?: string;
+  /** HTML after the tail, in `ok` only: what the steps were tested against. */
+  readonly docsTested?: string;
+  /** The "What you get" cell in each state, when that sentence names a route. */
+  readonly whatYouGet?: { readonly ok: string; readonly safe: string };
+  /** Whose guide the safe line links. Default: `displayName`. */
+  readonly guideName?: string;
+  /** Goes straight in front of the tutorial's steps, without a paragraph break of its own. */
+  readonly tutorialLead?: { readonly ok: string; readonly safe: string };
+  /** Parts of the tutorial, beside the steps, that only hold in one state. Markdown, by region. */
+  readonly tutorial?: Readonly<Record<string, { readonly ok: string; readonly safe: string }>>;
 }
 
 /**
@@ -156,7 +239,7 @@ export interface EvidencedEntry extends IntegrationEntry {
   sourceLabel: string;
   /**
    * This row's cells in README.md's "MCP clients" table (markdown; README URLs stay bare —
-   * no `?src`). Generated into the MCP_CLIENTS_README_TABLE region by
+   * no `?src`), projected from `readmeCell` for the row's state. Generated into the MCP_CLIENTS_README_TABLE region by
    * scripts/build_readme_mcp_clients.mjs; rule R9 binds the cell to the row's evidence.
    */
   readme?: { client: string; cell: string };
@@ -166,7 +249,39 @@ export interface EvidencedEntry extends IntegrationEntry {
    * hold. Rule R16 requires it, or a reasoned exemption, and binds `displayName` to it.
    */
   vendorName?: { readonly text: string; readonly source: string };
+  formerNames: readonly string[];
+  routes: readonly ClientRoute[];
+  safeNote: string;
+  routeState: RouteState;
+  routeCopy?: RouteCopy;
+  readmeCell?: ReadmeCell;
   evidence: readonly [LiveClaimEvidence, ...LiveClaimEvidence[]];
+}
+
+/**
+ * An mcp-clients row as it is typed: the routes and the words around them. What a page prints
+ * (`setupSummary`, `walkthroughHtml`) and the README's cells are projected from it for the row's
+ * state by client-routes.ts, so no row can carry a step beside its routes.
+ */
+export type ClientRow = Omit<EvidencedEntry, 'setupSummary' | 'walkthroughHtml' | 'readme' | 'routeState'>;
+
+/** A client only README.md lists. `reason` says why it has no row of its own. */
+export interface ReadmeOnlyClientRow {
+  readonly key: string;
+  readonly displayName: string;
+  readonly formerNames: readonly string[];
+  readonly routes: readonly ClientRoute[];
+  readonly safeNote: string;
+  readonly readmeCell: ReadmeCell;
+  readonly kind: ClientKind;
+  readonly source: string;
+  readonly verifiedAt: string;
+  readonly reason: string;
+  /** Absent only with `evidenceExempt`. */
+  readonly vendorName?: { readonly text: string; readonly source: string };
+  readonly evidence?: readonly [LiveClaimEvidence, ...LiveClaimEvidence[]];
+  /** Why nothing here can be checked against a vendor's page. Such a row stays out of claim-evidence.json. */
+  readonly evidenceExempt?: string;
 }
 
 /**

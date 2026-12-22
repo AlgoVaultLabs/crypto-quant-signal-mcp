@@ -36,6 +36,7 @@
  */
 
 import type { EvidencedEntry, SurfaceModule } from './types.js';
+import { projectClientRows } from './client-routes.js';
 import { README_CELLS } from './readme-mcp-clients.js';
 import { freeCallsLabel, freeDailyCallsLabel, freeKeylessCallsLabel } from '../plans.js';
 
@@ -85,6 +86,83 @@ export const SETUP_CONFIG_SNIPPETS: Readonly<Record<SetupSlug, ConfigSnippet>> =
 }`,
 };
 
+/**
+ * Grok Build's documented install link: the server's config entry as JSON, base64, then URL-encoded.
+ * The entry is the one from the config block above, without `Authorization`: no link carries a key.
+ */
+function grokInstallLink({ address, trackToken }: { address: string; trackToken?: string }): string {
+  const block = JSON.parse(SETUP_CONFIG_SNIPPETS.cursor({ apiKey: '', trackToken: trackToken ?? '' }));
+  const { Authorization: _key, ...headers } = block.mcpServers.algovault.headers;
+  const entry = { ...block.mcpServers.algovault, url: address, ...(trackToken ? { headers } : { headers: undefined }) };
+  const config = encodeURIComponent(Buffer.from(JSON.stringify(entry)).toString('base64'));
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=algovault&config=${config}`;
+}
+
+// The other config blocks a walkthrough and its tutorial both print. Only the track token differs.
+const clineConfig = (trackToken: string): string => `{
+  "mcpServers": {
+    "algovault": {
+      "type": "streamableHttp",
+      "url": "https://api.algovault.com/mcp?src=docs",
+      "headers": {
+        "Authorization": "Bearer \${env:AV_API_KEY}",
+        "X-AlgoVault-Track-Token": "${trackToken}"
+      },
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}`;
+const claudeCodeFile = (trackToken: string): string => `{
+  "mcpServers": {
+    "algovault": {
+      "type": "http",
+      "url": "https://api.algovault.com/mcp?src=docs",
+      "headers": {
+        "Authorization": "Bearer \${AV_API_KEY}",
+        "X-AlgoVault-Track-Token": "${trackToken}"
+      }
+    }
+  }
+}`;
+const codexConfig = (trackToken: string): string => `[mcp_servers.algovault]
+url = "https://api.algovault.com/mcp?src=docs"
+bearer_token_env_var = "AV_API_KEY"
+
+[mcp_servers.algovault.http_headers]
+"X-AlgoVault-Track-Token" = "${trackToken}"`;
+const kimiConfig = (trackToken: string): string => `{
+  "mcpServers": {
+    "algovault": {
+      "url": "https://api.algovault.com/mcp?src=docs",
+      "bearerTokenEnvVar": "AV_API_KEY",
+      "headers": {
+        "X-AlgoVault-Track-Token": "${trackToken}"
+      }
+    }
+  }
+}`;
+const DSH_PATCH = `- insert:
+    - id: mcp-algovault
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: algovault
+        transport: streamable-http
+        url: https://api.algovault.com/mcp?src=deepseek_harness
+        headers:
+          X-AlgoVault-Track-Token: int-deepseek-harness`;
+
+const CLAUDE_CODE_GETS = {
+  ok: 'Per-project MCP. Useful for backtest / strategy-dev repos. Team-shared via <code class="text-xs">.mcp.json</code>.',
+  safe: 'Per-project MCP. Useful for backtest / strategy-dev repos.',
+};
+
+/** A code block as the walkthroughs print it, and as the tutorials do. */
+const codeBlock = (text: string): string => `      <div class="code-block bg-well border border-line rounded-lg p-4">
+        <pre><code class="text-xs text-gray-300">${text}</code></pre>
+      </div>`;
+const fence = (lang: string, text: string): string => `\`\`\`${lang}\n${text}\n\`\`\``;
+
 const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
   meta: {
     anchorId: 'connect-mcp',
@@ -110,36 +188,85 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       return footerLinksFrom(MCP_CLIENTS.entries);
     },
   },
-  entries: [
+  entries: projectClientRows([
     {
       slug: 'claude-desktop',
       displayName: 'Claude Desktop',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Customize &rarr; Connectors &rarr; + &rarr; <em>Add custom connector</em>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code>',
       whatYouGet:
         'Native Streamable-HTTP MCP. AlgoVault tools (<code class="text-xs">get_trade_call</code>, <code class="text-xs">scan_funding_arb</code>, <code class="text-xs">get_market_regime</code>) callable in any chat.',
-      walkthroughHtml: `      <p><strong>Easiest path (UI):</strong> Open Claude Desktop &rarr; <em>Customize</em> &rarr; <em>Connectors</em> &rarr; <em>+</em> &rarr; <em>Add custom connector</em>. Paste <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code>, then click <em>Add</em>. Enable it per chat from <em>+</em> &rarr; <em>Connectors</em>. If Claude asks how to sign in, choose Sign in when needed. When Claude asks, click Connect and sign in free. A paid plan applies when you sign in with your subscription email. Added it before? Remove it and add it again this way.</p>
-      <p><strong>JSON path:</strong> Edit <code class="text-xs bg-navy-800 px-1 rounded">~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code class="text-xs bg-navy-800 px-1 rounded">%APPDATA%\\Claude\\claude_desktop_config.json</code> (Windows):</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">${SETUP_CONFIG_SNIPPETS['claude-desktop']({ apiKey: 'av_live_&hellip;', trackToken: 'chan-docs' })}</code></pre>
-      </div>
-      <p>Set your key in the env block. Free tier: put a free key in the <code class="text-xs">Authorization</code> header for ${freeCallsLabel()} calls a month. Or drop it and the env block to try ${freeKeylessCallsLabel()} calls. Keep the <code class="text-xs">X-AlgoVault-Track-Token</code> header either way.</p>
-      <p><strong>Verify:</strong> ask Claude <em>"Get me a trade call for BTC on the 1h timeframe"</em>. Tool indicator appears bottom-right of the input box.</p>`,
+      routes: [
+        {
+          kind: 'link',
+          text: 'Add to Claude',
+          source: 'https://claude.com/docs/connectors/building/directory-vs-custom',
+          href: ({ address }) =>
+            `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AlgoVault&connectorUrl=${encodeURIComponent(address)}`,
+          body: `Opens Claude with the AlgoVault name and URL filled in. Nothing is added until you confirm. One add covers Claude on the web, desktop and mobile.
+
+If Claude asks you to sign in, it's free. Use your subscription email and your paid plan applies.
+
+Added AlgoVault before and can't sign in? Remove it and add it again.`,
+        },
+        {
+          kind: 'file',
+          text: 'claude_desktop_config.json',
+          source: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
+          inSafe: true,
+          card: ', or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code>',
+          docs: `      <p><strong>Prefer a config file?</strong> Edit <code class="text-xs bg-navy-800 px-1 rounded">~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code class="text-xs bg-navy-800 px-1 rounded">%APPDATA%\\Claude\\claude_desktop_config.json</code> (Windows):</p>
+${codeBlock(SETUP_CONFIG_SNIPPETS['claude-desktop']({ apiKey: 'av_live_&hellip;', trackToken: 'chan-docs' }))}
+      <p>Set your key in the env block. Free tier: put a free key in the <code class="text-xs">Authorization</code> header for ${freeCallsLabel()} calls a month. Or drop it and the env block to try ${freeKeylessCallsLabel()} calls. Keep the <code class="text-xs">X-AlgoVault-Track-Token</code> header either way.</p>`,
+          tutorial: `**2. Config file.** Edit \`~/Library/Application Support/Claude/claude_desktop_config.json\` (macOS) or \`%APPDATA%\\Claude\\claude_desktop_config.json\` (Windows):
+
+${fence('json', SETUP_CONFIG_SNIPPETS['claude-desktop']({ apiKey: 'av_live_…', trackToken: 'int-claude-desktop' }))}
+
+Set your key in the env block. Free tier: put a free key in the \`Authorization\` header for 200 calls a month. Or drop it and the env block to try 20 calls. Keep the \`X-AlgoVault-Track-Token\` header either way.`,
+        },
+      ],
       fullTutorialUrl: '/integrations/claude-desktop',
       hasDedicatedPage: true,
       kind: 'native',
       source: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
-      verifiedAt: '2026-10-01',
+      verifiedAt: '2026-12-22',
       sourceLabel: 'Claude custom connectors',
       configSnippet: SETUP_CONFIG_SNIPPETS['claude-desktop'],
-      readme: README_CELLS['claude-desktop'],
+      readmeCell: README_CELLS['claude-desktop'],
       vendorName: { text: 'Claude Desktop', source: 'https://support.claude.com/en/articles/10065433-install-claude-desktop' },
+      formerNames: [],
+      safeNote:
+        `If Claude asks how to sign in, choose Sign in when needed. Signing in is free. Use your subscription email and your paid plan applies.
+
+Added AlgoVault before and can't sign in? Remove it and add it again.`,
+      routeCopy: {
+        guideName: 'Anthropic',
+        docsTail: `      <p><strong>Verify:</strong> ask Claude <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+        tutorialLead: {
+          ok: 'Two ways. Add to Claude is the quickest.\n\n**1. Add to Claude (recommended).**\n\n',
+          safe: 'Two ways: add the server by its URL, or edit a config file.\n\n**1. By URL (recommended).** ',
+        },
+      },
       evidence: [
         {
-          claim: 'Customize → Connectors → + → Add custom connector',
+          // The vendor's own pattern for a prefilled link. Rule R14 takes our link by this prefix.
+          claim: 'Add to Claude',
+          source: 'https://claude.com/docs/connectors/building/directory-vs-custom',
+          expect: ['https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName='],
+        },
+        {
+          claim: 'Opens Claude with the AlgoVault name and URL filled in',
+          source: 'https://claude.com/docs/connectors/building/directory-vs-custom',
+          expect: ['connectorUrl='],
+        },
+        {
+          claim: 'Nothing is added until you confirm',
+          source: 'https://claude.com/docs/connectors/building/directory-vs-custom',
+          expect: ['confirms before anything is added'],
+        },
+        {
+          claim: 'One add covers Claude on the web, desktop and mobile',
           source: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
-          expect: ['Customize > Connectors', 'Add custom connector'],
+          expect: ['brokered through your Claude account'],
         },
         {
           claim: 'claude_desktop_config.json',
@@ -159,86 +286,164 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
           expect: ['Authorization:${AUTH_HEADER}'],
         },
         {
-          // GROWTH-AGENT-SIGNIN-OAUTH-W1 CH4 (Copy G): the connector form's Authentication choice.
+          // The connector form's Authentication choice, and the one that worked for our server on
+          // 2026-10-28. It goes when the install link's test passes and the row turns `ok`.
           claim: 'choose Sign in when needed',
           source: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
-          expect: ['Sign in when needed', 'Sign in now'],
+          expect: ['Sign in when needed'],
         },
       ],
     },
     {
       slug: 'cursor',
-      displayName: 'Cursor',
+      displayName: 'Grok Build',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code> (global) or <code class="text-xs bg-navy-800 px-1 rounded">.cursor/mcp.json</code> (project)',
       whatYouGet:
-        "IDE-native MCP. Cursor's coding agent pulls live signals while editing strategy code.",
-      walkthroughHtml: `      <p>Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code> (global, all projects) or <code class="text-xs bg-navy-800 px-1 rounded">.cursor/mcp.json</code> in the project root (per-project, commit-friendly):</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">${SETUP_CONFIG_SNIPPETS.cursor({ apiKey: '${env:AV_API_KEY}', trackToken: 'chan-docs' })}</code></pre>
-      </div>
-      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell. Restart Cursor. The Cursor agent now has AlgoVault tools available while editing strategy code.</p>`,
+        "IDE-native MCP. Grok Build's coding agent pulls live trade calls while you edit strategy code.",
+      routes: [
+        {
+          kind: 'link',
+          text: 'Add to Grok Build',
+          source: 'https://docs.grok.com/build/agents-window/mcp/install-links',
+          href: grokInstallLink,
+          body: 'Opens Grok Build, which asks before it installs. You need the app on this computer.',
+        },
+        {
+          kind: 'file',
+          text: '~/.cursor/mcp.json',
+          source: 'https://docs.grok.com/build/agents-window/mcp',
+          card: ', or edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code>',
+          docs: `      <p>Or edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code> (global, all projects) or <code class="text-xs bg-navy-800 px-1 rounded">.cursor/mcp.json</code> in the project root (per-project, commit-friendly). Grok Build still uses the Cursor file names.</p>
+${codeBlock(SETUP_CONFIG_SNIPPETS.cursor({ apiKey: '${env:AV_API_KEY}', trackToken: 'chan-docs' }))}
+      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell. Restart Grok Build. Its agent now has AlgoVault's tools in any prompt.</p>`,
+          tutorial: `Or edit \`~/.cursor/mcp.json\` (global, all projects) or \`.cursor/mcp.json\` in the project root (per-project, commit-friendly). Grok Build still uses the Cursor file names.
+
+${fence('json', SETUP_CONFIG_SNIPPETS.cursor({ apiKey: '${env:AV_API_KEY}', trackToken: 'int-cursor' }))}
+
+Set \`AV_API_KEY\` in your shell. Restart Grok Build. Its agent now has AlgoVault's tools in any prompt.`,
+        },
+      ],
       fullTutorialUrl: '/integrations/cursor',
       hasDedicatedPage: true,
       kind: 'native',
-      source: 'https://cursor.com/docs/mcp',
-      verifiedAt: '2026-10-01',
-      sourceLabel: 'Cursor MCP docs',
+      source: 'https://docs.grok.com/build/agents-window/mcp',
+      verifiedAt: '2026-12-22',
+      sourceLabel: 'Grok Build MCP docs',
       configSnippet: SETUP_CONFIG_SNIPPETS.cursor,
-      readme: README_CELLS['cursor'],
-      vendorName: { text: 'Cursor', source: 'https://cursor.com/docs/mcp' },
+      readmeCell: README_CELLS['cursor'],
+      // Its MCP page is titled "Model context protocol", so the name is read from another page of the
+      // same guide.
+      vendorName: { text: 'Grok Build', source: 'https://docs.grok.com/build/agents-window/customize-cursor' },
+      formerNames: ['Cursor'],
+      safeNote: '',
+      routeCopy: {
+        tutorial: {
+          trouble: {
+            ok: `- **AlgoVault's tools don't show up** — restart Grok Build. The \`mcp.json\` is read at app launch.
+- **\`\${env:AV_API_KEY}\` not interpolated** — Grok Build reads env vars from the shell that launched it (macOS Launchpad vs terminal differ). Set the key in \`/etc/launchd.conf\` or use \`launchctl setenv\` on macOS.
+- **Network timeout** — AlgoVault MCP is hosted at \`api.algovault.com\`. Check VPN/firewall.
+- **\`401 unauthorized\`** — confirm the Bearer key shape: \`av_live_…\` for paid; free tier needs NO header (delete the \`headers\` block entirely).
+- **Tools appear once then disappear** — your \`mcp.json\` may have invalid JSON (trailing comma, unquoted key). Grok Build silently drops servers it can't parse. Validate via \`jq . ~/.cursor/mcp.json\`. Fix the parse error and restart.`,
+            safe: `- **AlgoVault's tools don't show up** — restart Grok Build.
+- **Network timeout** — AlgoVault MCP is hosted at \`api.algovault.com\`. Check VPN/firewall.`,
+          },
+          faq: {
+            ok: `**Free tier OK?** Yes. Remove the \`headers\` block from \`mcp.json\`: 20 calls a month without a key; a free key gives 200 (100/day), every coin + timeframe.
+
+**Per-project vs global?** Per-project (\`.cursor/mcp.json\`) is commit-friendly — teammates inherit. Global is private.`,
+            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), every coin + timeframe.`,
+          },
+        },
+      },
       evidence: [
         {
+          claim: 'Opens Grok Build, which asks before it installs',
+          source: 'https://docs.grok.com/build/agents-window/mcp/install-links',
+          expect: ['cursor://anysphere.cursor-deeplink/mcp/install?name=', 'prompts to install the server'],
+        },
+        {
           claim: '~/.cursor/mcp.json',
-          source: 'https://cursor.com/docs/mcp',
+          source: 'https://docs.grok.com/build/agents-window/mcp',
           expect: ['~/.cursor/mcp.json', '.cursor/mcp.json'],
         },
         {
           claim: '"Bearer ${env:AV_API_KEY}"',
-          source: 'https://cursor.com/docs/mcp',
+          source: 'https://docs.grok.com/build/agents-window/mcp',
           expect: ['${env:NAME}', '"Bearer ${env:'],
         },
       ],
     },
     {
       slug: 'cline',
-      displayName: 'Cline (VSCode)',
+      displayName: 'Cline',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Cline panel &rarr; MCP Servers &rarr; Remote Servers tab, or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code>',
       whatYouGet: 'VSCode-side coding agent with AlgoVault tools available.',
-      walkthroughHtml: `      <p>Open the Cline panel in VSCode &rarr; <em>MCP Servers</em> &rarr; <em>Remote Servers</em> tab &rarr; <em>Add server</em>. Or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code> (path varies by OS; access via <em>Configure MCP Servers</em>):</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">{
-  "mcpServers": {
-    "algovault": {
-      "type": "streamableHttp",
-      "url": "https://api.algovault.com/mcp?src=docs",
-      "headers": {
-        "Authorization": "Bearer \${env:AV_API_KEY}",
-        "X-AlgoVault-Track-Token": "chan-docs"
-      },
-      "disabled": false,
-      "autoApprove": []
-    }
-  }
-}</code></pre>
-      </div>
+      routes: [
+        {
+          kind: 'command',
+          text: 'cline mcp add',
+          source: 'https://docs.cline.bot/mcp/mcp-overview',
+          card: 'Run <code class="text-xs bg-navy-800 px-1 rounded">cline mcp add</code>',
+          body: '**Cline CLI:** `cline mcp add algovault "https://api.algovault.com/mcp?src=docs" --transport http --yes`',
+        },
+        {
+          kind: 'file',
+          text: 'cline_mcp_settings.json',
+          source: 'https://docs.cline.bot/mcp/mcp-overview',
+          card: ', or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code>',
+          docs: `      <p><strong>VS Code extension:</strong> add this block to <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code>. <a class="text-mint-400 hover:underline" href="https://docs.cline.bot/mcp/mcp-overview">Cline's guide</a> shows how to open the file.</p>
+${codeBlock(clineConfig('chan-docs'))}
       <p><code class="text-xs bg-navy-800 px-1 rounded">type: "streamableHttp"</code> is the modern transport (recommended). The legacy <code class="text-xs">"sse"</code> type still works but is being deprecated upstream.</p>`,
+          tutorial: `**VS Code extension:** add this block to \`cline_mcp_settings.json\`. [Cline's guide](https://docs.cline.bot/mcp/mcp-overview) shows how to open the file.
+
+${fence('json', clineConfig('int-cline'))}
+
+\`type: "streamableHttp"\` is the modern transport (recommended). The legacy \`"sse"\` type still works but is being deprecated upstream.`,
+        },
+      ],
       fullTutorialUrl: '/integrations/cline',
       hasDedicatedPage: true,
       kind: 'native',
       source: 'https://docs.cline.bot/mcp/mcp-overview',
-      verifiedAt: '2026-10-01',
+      verifiedAt: '2026-12-22',
       sourceLabel: 'Cline MCP docs',
-      readme: README_CELLS['cline'],
+      readmeCell: README_CELLS['cline'],
       vendorName: { text: 'Cline', source: 'https://docs.cline.bot/mcp/mcp-overview' },
+      formerNames: [],
+      safeNote: '',
+      routeCopy: {
+        tutorial: {
+          trouble: {
+            ok: `- **\`streamableHttp\` transport not supported** — update Cline to v3.x or later. v2.x only supports SSE.
+- **"Server not initialized"** — first call needs the MCP handshake; Cline handles this automatically on \`streamableHttp\`. If you see this, switch \`type\` to \`streamableHttp\` (NOT \`sse\`).
+- **\`autoApprove\` not respected** — Cline asks before each tool call by default. Add tool names to \`autoApprove\` (e.g. \`["get_trade_call"]\`) to pre-approve.
+- **Cline can't find \`cline_mcp_settings.json\`** — the path varies by OS. [Cline's guide](https://docs.cline.bot/mcp/mcp-overview) shows how to open it.
+- **Tool calls silently rejected on free tier** — your free-tier counter is full (20 calls a month without a key; a free key gives 200 and 100/day; the monthly counter resets at the UTC month boundary and the daily one at 00:00 UTC). Remove the \`headers\` block if you accidentally left an empty Bearer; or upgrade at \`algovault.com/account\` for Starter (10,000/mo, 1,000/day).`,
+            safe: `- **\`streamableHttp\` transport not supported** — update Cline to v3.x or later. v2.x only supports SSE.
+- **Tool calls silently rejected on free tier** — your free-tier counter is full (20 calls a month without a key; a free key gives 200 and 100/day; the monthly counter resets at the UTC month boundary and the daily one at 00:00 UTC). Upgrade at \`algovault.com/account\` for Starter (10,000/mo, 1,000/day).`,
+          },
+          free: {
+            ok: `**Free tier?** Yes. Remove the \`headers\` field: 20 calls a month without a key; a free key gives 200 (100/day).`,
+            safe: `**Free tier?** Yes. 20 calls a month without a key; a free key gives 200 (100/day).`,
+          },
+        },
+      },
       evidence: [
         {
-          claim: 'Remote Servers tab',
+          claim: 'cline mcp add',
           source: 'https://docs.cline.bot/mcp/mcp-overview',
-          expect: ['Remote Servers tab', 'Configure MCP Servers'],
+          expect: ['cline mcp add', '--transport http'],
+        },
+        {
+          // Without it the command stops at a question.
+          claim: '--transport http --yes',
+          source: 'https://docs.cline.bot/mcp/mcp-overview',
+          expect: ['--yes'],
+        },
+        {
+          claim: 'cline_mcp_settings.json',
+          source: 'https://docs.cline.bot/mcp/mcp-overview',
+          expect: ['cline_mcp_settings.json'],
         },
         {
           claim: '"type": "streamableHttp"',
@@ -251,42 +456,46 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
           source: 'https://raw.githubusercontent.com/cline/cline/main/apps/vscode/src/services/mcp/McpHub.ts',
           expect: ['${env:VAR_NAME}', 'expandEnvironmentVariables'],
         },
-        {
-          // R9: binds the README cell ("add Streamable HTTP server") to the vendor's page.
-          claim: 'Streamable HTTP',
-          source: 'https://docs.cline.bot/mcp/mcp-overview',
-          expect: ['Streamable HTTP'],
-        },
       ],
     },
     {
       slug: 'claude-code',
       displayName: 'Claude Code',
       surfaceType: 'mcp-client',
-      setupSummary:
-        '<code class="text-xs bg-navy-800 px-1 rounded">claude mcp add --transport http &hellip; --header &hellip;</code> &mdash; or commit <code class="text-xs bg-navy-800 px-1 rounded">.mcp.json</code> to repo root',
-      whatYouGet:
-        'Per-project MCP. Useful for backtest / strategy-dev repos. Team-shared via <code class="text-xs">.mcp.json</code>.',
-      walkthroughHtml: `      <p><strong>One-liner (recommended):</strong></p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">${SETUP_CONFIG_SNIPPETS['claude-code']({ apiKey: '$AV_API_KEY', trackToken: 'chan-docs' })}</code></pre>
-      </div>
-      <p>This writes a <code class="text-xs bg-navy-800 px-1 rounded">.mcp.json</code> in your repo root which you can commit so every teammate gets the same MCP config:</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">{
-  "mcpServers": {
-    "algovault": {
-      "type": "http",
-      "url": "https://api.algovault.com/mcp?src=docs",
-      "headers": {
-        "Authorization": "Bearer \${AV_API_KEY}",
-        "X-AlgoVault-Track-Token": "chan-docs"
-      }
-    }
-  }
-}</code></pre>
-      </div>
-      <p><strong>Verify:</strong> in Claude Code, run <code class="text-xs bg-navy-800 px-1 rounded">/mcp</code> to list connected servers; AlgoVault should appear with its tools.</p>`,
+      whatYouGet: CLAUDE_CODE_GETS.ok,
+      routes: [
+        {
+          kind: 'command',
+          text: 'claude mcp add --transport http',
+          source: 'https://code.claude.com/docs/en/mcp',
+          card: '<code class="text-xs bg-navy-800 px-1 rounded">claude mcp add --transport http &hellip; --header &hellip;</code>',
+          docs: `      <p><strong>One-liner (recommended):</strong></p>
+${codeBlock(SETUP_CONFIG_SNIPPETS['claude-code']({ apiKey: '$AV_API_KEY', trackToken: 'chan-docs' }))}`,
+          tutorial: `**One-liner (recommended):**
+
+\`\`\`bash
+claude mcp add --transport http --scope project algovault \\
+  "https://api.algovault.com/mcp?src=docs" \\
+  --header "Authorization: Bearer $AV_API_KEY" \\
+  --header "X-AlgoVault-Track-Token:int-claude-code"
+\`\`\``,
+        },
+        {
+          kind: 'file',
+          text: '.mcp.json',
+          source: 'https://code.claude.com/docs/en/mcp',
+          card: ' &mdash; or commit <code class="text-xs bg-navy-800 px-1 rounded">.mcp.json</code> to repo root',
+          docs: `      <p>This writes a <code class="text-xs bg-navy-800 px-1 rounded">.mcp.json</code> in your repo root which you can commit so every teammate gets the same MCP config:</p>
+${codeBlock(claudeCodeFile('chan-docs'))}`,
+          tutorial: `This writes \`.mcp.json\` in your repo root. Commit it; teammates clone, run \`claude\`, and the connector is already wired.
+
+**\`.mcp.json\` shape (auto-generated):**
+
+${fence('json', claudeCodeFile('int-claude-code'))}
+
+Set \`AV_API_KEY\` in your shell or \`.envrc\`.`,
+        },
+      ],
       fullTutorialUrl: '/integrations/claude-code',
       hasDedicatedPage: true,
       kind: 'native',
@@ -294,8 +503,35 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       verifiedAt: '2026-10-01',
       sourceLabel: 'Claude Code MCP docs',
       configSnippet: SETUP_CONFIG_SNIPPETS['claude-code'],
-      readme: README_CELLS['claude-code'],
+      readmeCell: README_CELLS['claude-code'],
       vendorName: { text: 'Claude Code', source: 'https://code.claude.com/docs/en/mcp' },
+      formerNames: [],
+      safeNote: '',
+      routeCopy: {
+        whatYouGet: CLAUDE_CODE_GETS,
+        docsTail: `      <p><strong>Verify:</strong> in Claude Code, run <code class="text-xs bg-navy-800 px-1 rounded">/mcp</code> to list connected servers; AlgoVault should appear with its tools.</p>`,
+        tutorial: {
+          intro: {
+            ok: `Wire AlgoVault into your Claude Code CLI as a project-scoped MCP server. Commit \`.mcp.json\` so every teammate gets the same setup.`,
+            safe: 'Wire AlgoVault into your Claude Code CLI as a project-scoped MCP server.',
+          },
+          trouble: {
+            ok: `- **"Server not initialized" on first call** — Claude Code expects the 3-step MCP handshake; the \`http\` transport handles this automatically. If you see this error, your \`.mcp.json\` \`type\` might be set to \`sse\` instead of \`http\`.
+- **\`AV_API_KEY\` not set in env** — Claude Code reads from the shell that launched it. Use direnv or set the key in \`~/.zshrc\`.
+- **\`.mcp.json\` not picked up** — Claude Code reads \`.mcp.json\` from the CWD at session start. Restart Claude Code from the repo root.
+- **\`403 Forbidden\`** — your key is expired or wrong tier. Visit \`algovault.com/account\` to verify.`,
+            safe: `- **\`403 Forbidden\`** — your key is expired or wrong tier. Visit \`algovault.com/account\` to verify.`,
+          },
+          faq: {
+            ok: `**Project scope vs user scope?** Project (\`.mcp.json\` in repo root) shares with the team. User (\`~/.claude/mcp.json\`) is private.
+
+**Free tier works?** Yes. Drop the \`--header\` arg from \`claude mcp add\`: 20 calls a month without a key; a free key gives 200 (100/day), all coins + timeframes.
+
+**Multiple MCP servers?** Yes — repeat \`claude mcp add\` per server.`,
+            safe: `**Free tier works?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), all coins + timeframes.`,
+          },
+        },
+      },
       evidence: [
         {
           claim: 'claude mcp add --transport http --scope project',
@@ -319,23 +555,31 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       slug: 'plain-http',
       displayName: 'Plain HTTP / curl',
       surfaceType: 'mcp-client',
-      setupSummary:
-        '<code class="text-xs bg-navy-800 px-1 rounded">curl -X POST https://api.algovault.com/mcp &hellip;</code>',
       whatYouGet:
         'Raw JSON-RPC. For developers integrating into bots, scripts, or non-MCP services.',
       walkthroughSummary: 'Plain HTTP / curl &mdash; advanced testing',
-      walkthroughHtml: `      <p>For non-MCP integrations (bots, scripts, services), call the JSON-RPC endpoint directly. The transport is stateless, so a single POST of <em>tools/call</em> works: no <em>initialize</em>, no session id. See <a href="#testing-with-curl" class="text-mint-400 hover:underline">Testing with raw HTTP / curl</a> for the one-shot call, the two <code class="text-xs bg-navy-800 px-1 rounded">Accept</code> types you must send, and the optional session handshake.</p>
+      routes: [
+        {
+          kind: 'command',
+          text: 'curl -X POST',
+          source: 'https://api.algovault.com/health',
+          card: '<code class="text-xs bg-navy-800 px-1 rounded">curl -X POST https://api.algovault.com/mcp &hellip;</code>',
+          docs: `      <p>For non-MCP integrations (bots, scripts, services), call the JSON-RPC endpoint directly. The transport is stateless, so a single POST of <em>tools/call</em> works: no <em>initialize</em>, no session id. See <a href="#testing-with-curl" class="text-mint-400 hover:underline">Testing with raw HTTP / curl</a> for the one-shot call, the two <code class="text-xs bg-navy-800 px-1 rounded">Accept</code> types you must send, and the optional session handshake.</p>
       <p><strong>One-shot smoke (free tier, no auth):</strong></p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">curl -sS https://api.algovault.com/health</code></pre>
       </div>
       <p>Returns <code class="text-xs bg-navy-800 px-1 rounded">{"status":"ok","server":"crypto-quant-signal-mcp","version":"&lt;current release&gt;","stripe":true}</code>.</p>`,
+        },
+      ],
       fullTutorialUrl: '',
       hasDedicatedPage: false,
       kind: 'native',
       source: 'https://api.algovault.com/health',
       verifiedAt: '2026-10-01',
       sourceLabel: 'AlgoVault /health',
+      formerNames: [],
+      safeNote: '',
       evidence: [
         {
           claim: '"status":"ok"',
@@ -361,31 +605,71 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       slug: 'codex',
       displayName: 'Codex',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Add <code class="text-xs bg-navy-800 px-1 rounded">[mcp_servers.algovault]</code> to <code class="text-xs bg-navy-800 px-1 rounded">~/.codex/config.toml</code>',
       whatYouGet:
         'Coding agent for terminal and IDE. AlgoVault tools available in every Codex session.',
-      walkthroughHtml: `      <p>Codex reads MCP servers from <code class="text-xs bg-navy-800 px-1 rounded">~/.codex/config.toml</code>. Add a table for AlgoVault:</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">[mcp_servers.algovault]
-url = "https://api.algovault.com/mcp?src=docs"
-bearer_token_env_var = "AV_API_KEY"
+      routes: [
+        {
+          kind: 'file',
+          text: '~/.codex/config.toml',
+          source: 'https://learn.chatgpt.com/docs/extend/mcp',
+          card: 'Add <code class="text-xs bg-navy-800 px-1 rounded">[mcp_servers.algovault]</code> to <code class="text-xs bg-navy-800 px-1 rounded">~/.codex/config.toml</code>',
+          docs: `      <p>Codex reads MCP servers from <code class="text-xs bg-navy-800 px-1 rounded">~/.codex/config.toml</code>. Add a table for AlgoVault:</p>
+${codeBlock(codexConfig('chan-docs'))}
+      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell for paid tier; drop <code class="text-xs">bearer_token_env_var</code> for free tier.</p>`,
+          tutorial: `Codex reads MCP servers from \`~/.codex/config.toml\`. Add a table for AlgoVault:
 
-[mcp_servers.algovault.http_headers]
-"X-AlgoVault-Track-Token" = "chan-docs"</code></pre>
-      </div>
-      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell for paid tier; drop <code class="text-xs">bearer_token_env_var</code> for free tier. <code class="text-xs bg-navy-800 px-1 rounded">codex mcp add algovault --url "https://api.algovault.com/mcp?src=docs"</code> adds the free tier from the CLI; the paid tier's <code class="text-xs">bearer_token_env_var</code> is set in <code class="text-xs">config.toml</code>, as above.</p>
-      <p><strong>IDE extension:</strong> open settings, choose <em>MCP servers</em>, add a server, pick <em>Streamable HTTP</em> and paste the same URL.</p>
-      <p><strong>Verify:</strong> ask Codex <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+${fence('toml', codexConfig('int-codex'))}
+
+Set \`AV_API_KEY\` in your shell for paid tier. On free tier, delete the \`bearer_token_env_var\` line and keep the rest.`,
+        },
+        {
+          kind: 'command',
+          text: 'codex mcp add algovault --url',
+          source: 'https://learn.chatgpt.com/docs/extend/mcp',
+          docs: `      <p><code class="text-xs bg-navy-800 px-1 rounded">codex mcp add algovault --url "https://api.algovault.com/mcp?src=docs"</code> adds the free tier from the CLI; the paid tier's <code class="text-xs">bearer_token_env_var</code> is set in <code class="text-xs">config.toml</code>, as above.</p>
+      <p>The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so you add AlgoVault once.</p>`,
+          tutorial: `\`codex mcp add algovault --url "https://api.algovault.com/mcp?src=docs"\` adds the free tier from the CLI; the paid tier's \`bearer_token_env_var\` is set in \`config.toml\`, as above.
+
+The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so you add AlgoVault once.`,
+        },
+      ],
       fullTutorialUrl: '/integrations/codex',
       hasDedicatedPage: true,
       kind: 'native',
       source: 'https://learn.chatgpt.com/docs/extend/mcp',
       verifiedAt: '2026-10-01',
       sourceLabel: 'Codex MCP docs',
-      readme: README_CELLS['codex'],
+      readmeCell: README_CELLS['codex'],
       vendorName: { text: 'Codex', source: 'https://openai.com/codex/' },
+      formerNames: [],
+      safeNote: '',
+      routeCopy: {
+        docsTail: `      <p><strong>Verify:</strong> ask Codex <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+        tutorial: {
+          verified: { ok: `> *Config verified 2026-10-01 against <https://learn.chatgpt.com/docs/extend/mcp>.*`, safe: '' },
+          trouble: {
+            ok: `- **AlgoVault tools not listed** — restart Codex. \`config.toml\` is read at startup.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`). To try 20 calls without a key, remove \`bearer_token_env_var\`.
+- **TOML parse error** — header names contain a hyphen, so they must stay quoted inside \`[mcp_servers.algovault.http_headers]\`.
+- **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
+            safe: `- **AlgoVault tools not listed** — restart Codex.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`).
+- **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
+          },
+          faq: {
+            ok: `**Free tier OK?** Yes. Drop \`bearer_token_env_var\`: 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.
+
+**CLI and IDE together?** Yes. They share one config file, so add the block once.`,
+            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.`,
+          },
+        },
+      },
       evidence: [
+        {
+          claim: 'the Codex CLI and the IDE extension share this file',
+          source: 'https://learn.chatgpt.com/docs/extend/mcp',
+          expect: ['IDE extension share'],
+        },
         {
           claim: 'bearer_token_env_var',
           source: 'https://learn.chatgpt.com/docs/extend/mcp',
@@ -410,26 +694,35 @@ bearer_token_env_var = "AV_API_KEY"
       slug: 'kimi',
       displayName: 'Kimi Code',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Add a <code class="text-xs bg-navy-800 px-1 rounded">url</code> entry to <code class="text-xs bg-navy-800 px-1 rounded">~/.kimi-code/mcp.json</code>, or run <code class="text-xs">/mcp-config</code>',
       whatYouGet:
         'Moonshot’s coding agent. Pulls AlgoVault verdicts while you edit strategy code.',
-      walkthroughHtml: `      <p>Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.kimi-code/mcp.json</code> (user level) or <code class="text-xs bg-navy-800 px-1 rounded">.kimi-code/mcp.json</code> (project level). An entry carrying a <code class="text-xs">url</code> and no <code class="text-xs">transport</code> is an HTTP server:</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">{
-  "mcpServers": {
-    "algovault": {
-      "url": "https://api.algovault.com/mcp?src=docs",
-      "bearerTokenEnvVar": "AV_API_KEY",
-      "headers": {
-        "X-AlgoVault-Track-Token": "chan-docs"
-      }
-    }
-  }
-}</code></pre>
-      </div>
-      <p>Prefer the guided path? Run <code class="text-xs bg-navy-800 px-1 rounded">/mcp-config</code> in the TUI to add, edit or delete servers without touching the JSON.</p>
-      <p><strong>Verify:</strong> ask Kimi <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+      routes: [
+        {
+          kind: 'file',
+          text: '~/.kimi-code/mcp.json',
+          source: 'https://moonshotai.github.io/kimi-code/en/customization/mcp.html',
+          card: 'Add a <code class="text-xs bg-navy-800 px-1 rounded">url</code> entry to <code class="text-xs bg-navy-800 px-1 rounded">~/.kimi-code/mcp.json</code>',
+          docs: `      <p>Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.kimi-code/mcp.json</code> (user level) or <code class="text-xs bg-navy-800 px-1 rounded">.kimi-code/mcp.json</code> (project level). An entry carrying a <code class="text-xs">url</code> and no <code class="text-xs">transport</code> is an HTTP server:</p>
+${codeBlock(kimiConfig('chan-docs'))}`,
+          tutorial: `Edit \`~/.kimi-code/mcp.json\` (user level, all projects) OR \`.kimi-code/mcp.json\` in the project root (per-project, commit-friendly):
+
+${fence('json', kimiConfig('int-kimi'))}
+
+An entry carrying a \`url\` and no \`transport\` **is** an HTTP server — that is how Kimi Code tells the two apart, so there is no transport field to set.
+
+Set \`AV_API_KEY\` in your shell for paid tier. On free tier, delete \`bearerTokenEnvVar\` and keep the rest.`,
+        },
+        {
+          kind: 'command',
+          text: '/mcp-config',
+          source: 'https://moonshotai.github.io/kimi-code/en/customization/mcp.html',
+          card: ', or run <code class="text-xs">/mcp-config</code>',
+          docs: `      <p>Prefer the guided path? Run <code class="text-xs bg-navy-800 px-1 rounded">/mcp-config</code> in the TUI to add, edit or delete servers without touching the JSON.</p>`,
+          tutorial: `### Guided alternative
+
+Run \`/mcp-config\` in the TUI to add, edit or delete servers without touching the JSON.`,
+        },
+      ],
       fullTutorialUrl: '/integrations/kimi',
       hasDedicatedPage: true,
       kind: 'native',
@@ -437,6 +730,36 @@ bearer_token_env_var = "AV_API_KEY"
       verifiedAt: '2026-08-05',
       sourceLabel: 'Kimi Code MCP docs',
       vendorName: { text: 'Kimi Code', source: 'https://moonshotai.github.io/kimi-code/en/customization/mcp.html' },
+      formerNames: [],
+      safeNote: '',
+      routeCopy: {
+        docsTail: `      <p><strong>Verify:</strong> ask Kimi <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+        tutorial: {
+          intro: {
+            ok: `Pull live trade verdicts into Moonshot's coding agent. One JSON entry, no SDK.`,
+            safe: `Pull live trade verdicts into Moonshot's coding agent.`,
+          },
+          verified: { ok: `> *Config verified 2026-08-05 against <https://moonshotai.github.io/kimi-code/en/customization/mcp.html>.*`, safe: '' },
+          trouble: {
+            ok: `- **AlgoVault not listed** — restart Kimi Code, or run \`/mcp-config\` and confirm the entry is enabled.
+- **Treated as a stdio server** — remove any \`command\` or \`transport\` key. A bare \`url\` is what marks it HTTP.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`). To try 20 calls without a key, remove \`bearerTokenEnvVar\`.
+- **Project config ignored** — the project file must sit at the repo root as \`.kimi-code/mcp.json\`.
+- **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
+            safe: `- **AlgoVault not listed** — restart Kimi Code.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_…\`).
+- **Network timeout** — AlgoVault is hosted at \`api.algovault.com\`. Check VPN or firewall rules.`,
+          },
+          faq: {
+            ok: `**Free tier OK?** Yes. Drop \`bearerTokenEnvVar\`: 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.
+
+**User vs project config?** Project config is commit-friendly, so teammates inherit it. User config stays private.
+
+**Do I need a transport field?** No. Adding one switches Kimi Code to the legacy SSE path.`,
+            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.`,
+          },
+        },
+      },
       evidence: [
         {
           claim: 'bearerTokenEnvVar',
@@ -449,17 +772,10 @@ bearer_token_env_var = "AV_API_KEY"
       slug: 'glm-zcode',
       displayName: 'ZCode (GLM)',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Settings &rarr; MCP Servers &rarr; <em>New</em> &rarr; <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code>, then paste the URL',
       whatYouGet:
         'Z.ai’s GLM harness. AlgoVault verdicts alongside the GLM model family.',
-      walkthroughHtml: `      <p>Open <em>Settings</em> &rarr; <em>MCP Servers</em>, then click <em>New</em> and choose <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code> as the type. Enter:</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">https://api.algovault.com/mcp?src=docs</code></pre>
-      </div>
-      <p>For paid tier, expand <em>Headers (optional)</em> and enter <code class="text-xs bg-navy-800 px-1 rounded">{"Authorization": "Bearer av_live_&hellip;"}</code>. Free tier needs no header.</p>
-      <p>ZCode also accepts a pasted config block: switch to the <em>JSON</em> tab and paste it into <em>Full configuration</em>, in either the <code class="text-xs">{"mcpServers": {&hellip;}}</code> or the bare <code class="text-xs">{"server-name": {&hellip;}}</code> shape.</p>
-      <p><strong>Verify:</strong> ask ZCode <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+      // Its config block has not been proven in a real ZCode, so there is no way in to print yet.
+      routes: [],
       fullTutorialUrl: '/integrations/glm-zcode',
       hasDedicatedPage: true,
       kind: 'native',
@@ -467,24 +783,22 @@ bearer_token_env_var = "AV_API_KEY"
       verifiedAt: '2026-11-30',
       sourceLabel: 'ZCode MCP docs',
       vendorName: { text: 'ZCode', source: 'https://zcode.z.ai/en/docs/mcp-services' },
+      formerNames: [],
+      safeNote: 'On a paid plan, add the header `Authorization: Bearer av_live_…`.',
+      routeCopy: {
+        guideName: 'ZCode',
+        docsTail: `      <p><strong>Verify:</strong> ask ZCode <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+      },
       evidence: [
-        // LANDING-MCP-CLIENTS-CLAIMS-W2: ZCode renamed the list button "New MCP Server" to "New"
-        // (contradicted 2026-11-30). The claim is NOT a prefix of the retired text, so a tutorial
-        // still carrying "click New MCP Server" cannot satisfy R15 by accident.
         {
-          claim: 'click New and choose HTTP',
+          claim: 'Add AlgoVault as a remote MCP server',
           source: 'https://zcode.z.ai/en/docs/mcp-services',
-          expect: ['Click New'],
+          expect: ['Connects to a service URL'],
         },
         {
-          claim: 'Headers (optional)',
+          claim: 'add the header Authorization: Bearer av_live_…',
           source: 'https://zcode.z.ai/en/docs/mcp-services',
           expect: ['Headers (optional)', 'Entered as JSON'],
-        },
-        {
-          claim: 'the JSON tab and paste it into Full configuration',
-          source: 'https://zcode.z.ai/en/docs/mcp-services',
-          expect: ['JSON tab', 'Full configuration'],
         },
       ],
     },
@@ -492,30 +806,45 @@ bearer_token_env_var = "AV_API_KEY"
       slug: 'deepseek-harness',
       displayName: 'DeepSeek Harness',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Insert one entry in <code class="text-xs">cordis.patch.yml</code> \u2014 the <code class="text-xs bg-navy-800 px-1 rounded">dsh</code> CLI already ships the MCP bridge',
       whatYouGet:
         `DeepSeek’s own agent runtime. AlgoVault tools arrive as <code class="text-xs">mcp__algovault__*</code>; your first ${freeKeylessCallsLabel()} calls each month need no key.`,
-      walkthroughHtml: `      <p>One step: patch the profile. There is no plugin to install &mdash; the <code class="text-xs bg-navy-800 px-1 rounded">dsh</code> CLI ships <code class="text-xs">@deepseek-ai/dsh-mcp-client</code> in its own dependency closure, and the bridge’s README says one entry per server is the entire setup.</p>
+      routes: [
+        {
+          kind: 'file',
+          text: 'cordis.patch.yml',
+          source: 'https://github.com/deepseek-ai/deepseek-harness',
+          card: 'Insert one entry in <code class="text-xs">cordis.patch.yml</code> \u2014 the <code class="text-xs bg-navy-800 px-1 rounded">dsh</code> CLI already ships the MCP bridge',
+          docs: `      <p>One step: patch the profile. There is no plugin to install &mdash; the <code class="text-xs bg-navy-800 px-1 rounded">dsh</code> CLI ships <code class="text-xs">@deepseek-ai/dsh-mcp-client</code> in its own dependency closure, and the bridge’s README says one entry per server is the entire setup.</p>
       <p>The bundles are a red herring: <code class="text-xs">base</code>, <code class="text-xs">headless</code> and <code class="text-xs">web-app</code> declare zero MCP dependencies, but a bare plugin <code class="text-xs">name</code> resolves through the profile’s Node parent walk to <code class="text-xs">$DSH_HOME/profiles/node_modules</code>, which the CLI closure feeds. Nothing is enabled by default because DSH treats each server as trusted code outside the sandbox &mdash; the entry below is the opt-in.</p>
       <p>Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.dsh/profiles/&lt;name&gt;/cordis.patch.yml</code>, or <code class="text-xs">~/.dsh/cordis.patch.yml</code> for every profile:</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">- insert:
-    - id: mcp-algovault
-      name: '@deepseek-ai/dsh-mcp-client'
-      config:
-        serverName: algovault
-        transport: streamable-http
-        url: https://api.algovault.com/mcp?src=deepseek_harness
-        headers:
-          X-AlgoVault-Track-Token: int-deepseek-harness</code></pre>
-      </div>
+${codeBlock(DSH_PATCH)}
       <p>The <code class="text-xs">- insert:</code> wrapper is required. Without it the entry is an id-targeted override, and it is skipped with a warning. The bridge’s own README shows the unwrapped form because it documents the plugin config shape, not a <code class="text-xs">cordis.patch.yml</code> edit.</p>
-      <p>Paid tier adds one more line to that <code class="text-xs">headers</code> block: <code class="text-xs bg-navy-800 px-1 rounded">Authorization: Bearer av_live_&hellip;</code>. Without a key you get ${freeKeylessCallsLabel()} calls a month; a free key gives ${freeCallsLabel()}.</p>
-      <p>The tools arrive server-qualified &mdash; <code class="text-xs">mcp__algovault__get_trade_call</code>, <code class="text-xs">mcp__algovault__scan_trade_calls</code>, and the rest.</p>
-      <p>DSH bridges tools only. MCP resources and prompts are deferred upstream, so read the track record at <a class="text-mint-400 hover:underline" href="https://algovault.com/track-record">algovault.com/track-record</a> instead.</p>
-      <p><strong>Verify:</strong> ask <code class="text-xs">dsh</code> <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>
-      <p class="text-xs text-gray-500">Verified against <code class="text-xs">dsh</code> 0.1.1-rc.2 on 2026-08-29. DSH ships prereleases only; expect compatibility-breaking changes.</p>`,
+      <p>Paid tier adds one more line to that <code class="text-xs">headers</code> block: <code class="text-xs bg-navy-800 px-1 rounded">Authorization: Bearer av_live_&hellip;</code>. Without a key you get ${freeKeylessCallsLabel()} calls a month; a free key gives ${freeCallsLabel()}.</p>`,
+          tutorial: `## Prerequisites
+
+\`dsh\` installed. Nothing else — you already have the MCP bridge.
+
+## There is no install step
+
+The \`dsh\` CLI ships \`@deepseek-ai/dsh-mcp-client\` in its own dependency closure, so a plain \`dsh\` install already put the bridge on disk. The bridge's README says it outright: *"Add one entry per server; nothing else is required."*
+
+This is worth stating because the obvious check points the wrong way. The \`base\`, \`headless\` and \`web-app\` bundles declare zero MCP dependencies, which is true and reads like proof that you must install something. It is not. A bare plugin \`name\` in a patch row resolves through the profile directory's Node parent walk, which reaches \`$DSH_HOME/profiles/node_modules\` — and that directory is fed by the CLI's dependency closure, not by any bundle's \`package.json\`. Bundle membership is the wrong question.
+
+Running \`dsh plugin add\` on it does not help either. The reconciler that builds the layer stack only promotes a dependency whose manifest declares a \`dsh.bundle\` key; \`@deepseek-ai/dsh-mcp-client\` declares none, so it stays plain with a one-time warning and never joins the stack. Nothing about the config entry below changes.
+
+Nothing is enabled by default, which is deliberate: DSH treats each server command as trusted executable code outside the agent sandbox, so you opt in per server. The entry below is that opt-in.
+
+## Step 1 — patch the profile
+
+Edit \`~/.dsh/profiles/<name>/cordis.patch.yml\` for one profile, or \`~/.dsh/cordis.patch.yml\` for every profile. \`$DSH_HOME\` overrides \`~/.dsh\`.
+
+${fence('yaml', DSH_PATCH)}
+
+**Do not edit \`cordis.yml\`.** It exists, but DSH rewrites it on every boot; its own header says to edit \`cordis.patch.yml\` instead.
+
+**The \`- insert:\` wrapper is required.** An entry without it is treated as an id-targeted override of an existing row. A missing id is skipped with a warning, so a pasted bare \`- id: / name: / config:\` block mounts nothing and looks like it worked. The bridge's own README shows the unwrapped form because it documents the plugin config shape, not a \`cordis.patch.yml\` edit — copy the wrapped form above.`,
+        },
+      ],
       fullTutorialUrl: '/integrations/deepseek-harness',
       hasDedicatedPage: true,
       kind: 'native',
@@ -523,6 +852,57 @@ bearer_token_env_var = "AV_API_KEY"
       verifiedAt: '2026-08-29',
       sourceLabel: 'DeepSeek Harness',
       vendorName: { text: 'DeepSeek Harness', source: 'https://github.com/deepseek-ai/deepseek-harness' },
+      formerNames: [],
+      safeNote: '',
+      routeCopy: {
+        docsTail: `      <p>The tools arrive server-qualified &mdash; <code class="text-xs">mcp__algovault__get_trade_call</code>, <code class="text-xs">mcp__algovault__scan_trade_calls</code>, and the rest.</p>
+      <p>DSH bridges tools only. MCP resources and prompts are deferred upstream, so read the track record at <a class="text-mint-400 hover:underline" href="https://algovault.com/track-record">algovault.com/track-record</a> instead.</p>
+      <p><strong>Verify:</strong> ask <code class="text-xs">dsh</code> <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
+        docsTested: `      <p class="text-xs text-gray-500">Verified against <code class="text-xs">dsh</code> 0.1.1-rc.2 on 2026-08-29. DSH ships prereleases only; expect compatibility-breaking changes.</p>`,
+        tutorialLead: { ok: '', safe: '## Setup\n\n' },
+        tutorial: {
+          intro: {
+            ok: `Give your \`dsh\` agent live trade verdicts. One step: patch one config file.
+
+> *Verified 2026-08-29 against \`dsh\` 0.1.1-rc.2 and <https://github.com/deepseek-ai/deepseek-harness>. DSH ships prereleases only, and its README says to expect compatibility-breaking changes.*`,
+            safe: 'Give your `dsh` agent live trade verdicts.',
+          },
+          paid: {
+            ok: `## Paid tier
+
+Add one line to the same \`headers\` block:
+
+\`\`\`yaml
+        headers:
+          X-AlgoVault-Track-Token: int-deepseek-harness
+          Authorization: Bearer av_live_...
+\`\`\`
+
+\`headers\` is a plain string-to-string dict. Without a key you get 20 calls a month. A free key gives 200 a month and 100 a day, on every coin and timeframe.`,
+            safe: `## Paid tier
+
+Without a key you get 20 calls a month. A free key gives 200 a month and 100 a day, on every coin and timeframe.`,
+          },
+          trouble: {
+            ok: `- **Nothing mounted, no error** — the patch entry is missing its \`- insert:\` wrapper. DSH read it as an override of a row that does not exist and skipped it.
+- **Your edit vanished** — you edited \`cordis.yml\`. DSH rewrites that file on boot. Move the entry to \`cordis.patch.yml\`.
+- **"My bundle lists no MCP dependency"** — expected, and not a problem. The bridge comes from the \`dsh\` CLI's dependency closure, not from a bundle. Skip straight to the patch entry.
+- **Tools appear a moment late** — discovery is asynchronous. Wait for the \`mcp__algovault__*\` names before prompting.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_...\`). On free tier, remove the \`Authorization\` header entirely.
+- **Tools missing after a restart** — confirm the profile you patched is the profile you launched.`,
+            safe: `- **Tools appear a moment late** — discovery is asynchronous. Wait for the \`mcp__algovault__*\` names before prompting.
+- **\`401 unauthorized\`** — check the key shape (\`av_live_...\`).`,
+          },
+          faq: {
+            ok: `**Do I need to install a plugin first?** No. \`dsh\` ships \`@deepseek-ai/dsh-mcp-client\` as its own dependency, and the patch entry above resolves it from the profile's Node parent walk. The config entry is the whole job.
+
+**Free tier OK?** Yes. Drop the \`Authorization\` header: 20 calls a month without a key; a free key gives 200 a month and 100 a day.
+
+**One profile or all?** \`~/.dsh/profiles/<name>/cordis.patch.yml\` patches one. \`~/.dsh/cordis.patch.yml\` patches every profile.`,
+            safe: `**Free tier OK?** Yes. 20 calls a month without a key; a free key gives 200 a month and 100 a day.`,
+          },
+        },
+      },
       evidence: [
         {
           // github.com HTML is not reliably fetchable headless; the raw README on the default
@@ -537,12 +917,16 @@ bearer_token_env_var = "AV_API_KEY"
       slug: 'zai-api',
       displayName: 'Z.ai API',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Pass <code class="text-xs bg-navy-800 px-1 rounded">type: "mcp"</code> in the <code class="text-xs">tools</code> array on <code class="text-xs">chat/completions</code>',
       whatYouGet:
         'No app to install. Z.ai reaches AlgoVault server-side while it answers.',
       walkthroughSummary: 'Z.ai API &mdash; server-side, no client needed',
-      walkthroughHtml: `      <p>Z.ai dials the MCP server itself, so there is nothing to install locally. Declare AlgoVault as a tool on the request:</p>
+      routes: [
+        {
+          kind: 'command',
+          text: 'server_label',
+          source: 'https://docs.z.ai/guides/capabilities/mcp-call',
+          card: 'Pass <code class="text-xs bg-navy-800 px-1 rounded">type: "mcp"</code> in the <code class="text-xs">tools</code> array on <code class="text-xs">chat/completions</code>',
+          docs: `      <p>Z.ai dials the MCP server itself, so there is nothing to install locally. Declare AlgoVault as a tool on the request:</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">{
   "model": "glm-4.6",
@@ -558,6 +942,8 @@ bearer_token_env_var = "AV_API_KEY"
 }</code></pre>
       </div>
       <p><code class="text-xs bg-navy-800 px-1 rounded">server_label</code> is required. <code class="text-xs">transport_type</code> is optional and already defaults to <code class="text-xs">streamable-http</code>, so it is omitted above. Add <code class="text-xs">allowed_tools</code> to narrow the tool set.</p>`,
+        },
+      ],
       fullTutorialUrl: '',
       hasDedicatedPage: false,
       kind: 'api-level',
@@ -565,6 +951,9 @@ bearer_token_env_var = "AV_API_KEY"
       verifiedAt: '2026-08-05',
       sourceLabel: 'Z.ai MCP-call docs',
       vendorName: { text: 'Z.AI', source: 'https://docs.z.ai/guides/capabilities/mcp-call' },
+      formerNames: [],
+      safeNote: '',
+      routeCopy: { guideName: 'Z.ai' },
       evidence: [
         {
           claim: 'server_label',
@@ -577,12 +966,16 @@ bearer_token_env_var = "AV_API_KEY"
       slug: 'deepseek',
       displayName: 'DeepSeek',
       surfaceType: 'mcp-client',
-      setupSummary:
-        'Point Claude Code at <code class="text-xs bg-navy-800 px-1 rounded">https://api.deepseek.com/anthropic</code>, then add AlgoVault as usual',
       whatYouGet:
         'Bring your own model. DeepSeek does the thinking; your existing harness carries the AlgoVault tools.',
       walkthroughSummary: 'DeepSeek &mdash; bring your own model',
-      walkthroughHtml: `      <p>DeepSeek’s own harness connects to AlgoVault directly &mdash; see the <a class="text-mint-400 hover:underline" href="/integrations/deepseek-harness">DeepSeek Harness tutorial</a>. This row is the other path: keep the harness you already run and swap the model behind it. The DeepSeek API itself still exposes no MCP parameter, so the harness carries the tools.</p>
+      routes: [
+        {
+          kind: 'command',
+          text: 'ANTHROPIC_AUTH_TOKEN',
+          source: 'https://api-docs.deepseek.com/guides/anthropic_api',
+          card: 'Point Claude Code at <code class="text-xs bg-navy-800 px-1 rounded">https://api.deepseek.com/anthropic</code>, then add AlgoVault as usual',
+          docs: `      <p>DeepSeek’s own harness connects to AlgoVault directly &mdash; see the <a class="text-mint-400 hover:underline" href="/integrations/deepseek-harness">DeepSeek Harness tutorial</a>. This row is the other path: keep the harness you already run and swap the model behind it. The DeepSeek API itself still exposes no MCP parameter, so the harness carries the tools.</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">export ANTHROPIC_BASE_URL="https://api.deepseek.com/anthropic"
 export ANTHROPIC_AUTH_TOKEN="$DEEPSEEK_API_KEY"
@@ -593,6 +986,8 @@ claude mcp add --transport http --scope project algovault \\
       </div>
       <p>Claude Code then runs against DeepSeek while AlgoVault stays connected exactly as it would otherwise. Verdicts are unchanged: they are computed on our side and handed back as JSON.</p>
       <p>Harnesses that speak the OpenAI protocol instead use the plain <code class="text-xs bg-navy-800 px-1 rounded">https://api.deepseek.com</code> base, not the <code class="text-xs">/anthropic</code> one shown here.</p>`,
+        },
+      ],
       fullTutorialUrl: '',
       hasDedicatedPage: false,
       kind: 'byo-model',
@@ -600,6 +995,8 @@ claude mcp add --transport http --scope project algovault \\
       verifiedAt: '2026-10-01',
       sourceLabel: 'DeepSeek Anthropic API',
       vendorName: { text: 'DeepSeek', source: 'https://api-docs.deepseek.com/guides/anthropic_api' },
+      formerNames: [],
+      safeNote: '',
       evidence: [
         {
           // Evidence is per CLAIM: this one lives on a different DeepSeek page than the row's source.
@@ -616,7 +1013,7 @@ claude mcp add --transport http --scope project algovault \\
         },
       ],
     },
-  ],
+  ]),
 };
 
 export default MCP_CLIENTS;

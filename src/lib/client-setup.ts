@@ -13,7 +13,8 @@
  * track-token header (`chan-welcome` / `chan-email`), because `?src=docs` would count them as
  * docs traffic. The query is SUBSTITUTED from the registry's literal, never rebuilt.
  */
-import { SETUP_CONFIG_SNIPPETS, type SetupSlug } from './integrations-data/mcp-clients.js';
+import { clientLabel, retag } from './integrations-data/client-routes.js';
+import MCP_CLIENTS, { SETUP_CONFIG_SNIPPETS, type SetupSlug } from './integrations-data/mcp-clients.js';
 
 export type { SetupSlug };
 
@@ -22,17 +23,16 @@ export const SETUP_SLUGS: readonly SetupSlug[] = ['claude-desktop', 'claude-code
 
 // §Copy W — verbatim.
 export const SETUP_HEADING = 'Use your key in your client';
+// The client's name comes from its row. Claude Desktop has an easier way in than this file.
+const clientName = (slug: SetupSlug): string => clientLabel(MCP_CLIENTS.entries.find((e) => e.slug === slug) ?? { displayName: slug });
 export const SETUP_LABELS: Readonly<Record<SetupSlug, string>> = {
-  'claude-desktop': 'Claude Desktop (config file)',
-  'claude-code': 'Claude Code',
-  cursor: 'Cursor',
+  'claude-desktop': `${clientName('claude-desktop')} (config file)`,
+  'claude-code': clientName('claude-code'),
+  cursor: clientName('cursor'),
 };
 export const SETUP_DESKTOP_NOTE = 'Save the file, then quit and reopen Claude Desktop. It needs Node.js installed.';
 export const SETUP_OTHER_CLIENTS_URL = 'https://algovault.com/integrations';
 export const SETUP_OTHER_CLIENTS_LINE = `Other clients: ${SETUP_OTHER_CLIENTS_URL}`;
-
-const DOCS_MCP_URL = 'https://api.algovault.com/mcp?src=docs';
-const BARE_MCP_URL = 'https://api.algovault.com/mcp';
 
 function escapeHtml(value: string): string {
   return value
@@ -60,7 +60,7 @@ export function setupSnippet(
   opts: { apiKey: string; trackToken: string; format: 'html' | 'text' },
 ): string {
   // String(): a renderer refuses, never throws — a caller handing a non-string still gets a page.
-  const html = SETUP_CONFIG_SNIPPETS[slug]({ apiKey: escapeHtml(String(opts.apiKey)), trackToken: escapeHtml(String(opts.trackToken)) })
-    .split(DOCS_MCP_URL).join(BARE_MCP_URL);
+  const html = retag(
+    SETUP_CONFIG_SNIPPETS[slug]({ apiKey: escapeHtml(String(opts.apiKey)), trackToken: escapeHtml(String(opts.trackToken)) }), 'bare');
   return opts.format === 'html' ? html : decodeEntities(html);
 }

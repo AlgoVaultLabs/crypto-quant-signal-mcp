@@ -17,7 +17,8 @@
  * would demand a declaration-sync path it does not need. This directory is already the canary's
  * raw-HTTPS edge.
  */
-import type { EvidencedEntry, LiveClaimEvidence, SurfaceModule } from './types.js';
+import { routeStateProblems, tutorialRegions, withRouteState, type ReadmeOnlyClient } from './client-routes.js';
+import type { ClientRow, EvidencedEntry, LiveClaimEvidence, RouteState, SurfaceModule } from './types.js';
 
 export const CLAIM_EVIDENCE_SCHEMA_VERSION = 1 as const;
 /** The one corpus covered today. The canary's CORPUS line names the same corpus and path. */
@@ -94,32 +95,43 @@ export function anchorTokenProblem(token: string): string | null {
 
 export interface EvidenceProblem {
   slug: string;
-  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R8' | 'R9' | 'R14' | 'R15' | 'R16';
+  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R8' | 'R9' | 'R14' | 'R15' | 'R16' | 'STATE';
   detail: string;
 }
 
+const bothStates = (now: RouteState): RouteState[] => [now, { ...now, state: now.state === 'ok' ? 'safe' : 'ok' }];
+
 /**
- * R2's haystack: what a reader can see for one row — its rendered text AND, since the README
- * "MCP clients" table is generated from `readme` (LANDING-MCP-CLIENTS-CLAIMS-W1), that row's
- * README cells. A claim may live in either; both are copy the row publishes.
+ * The row as given, then the row in its other state. Evidence covers both: a row in `safe` keeps
+ * having its routes read on the vendor's page, which is how anyone learns they are true again.
+ */
+function renders(e: EvidencedEntry): EvidencedEntry[] {
+  if (!e.routes || !e.routeState) return [e];
+  return [e, withRouteState(e, bothStates(e.routeState)[1])];
+}
+
+/**
+ * R2's haystack: what a reader can see for one row in either state — its rendered text AND, since
+ * the README "MCP clients" table is generated from `readme` (LANDING-MCP-CLIENTS-CLAIMS-W1), that
+ * row's README cells. A claim may live in either; both are copy the row publishes.
  */
 export function claimHaystack(e: EvidencedEntry, renderText: (e: EvidencedEntry) => string): string {
-  const readme = e.readme ? `\n${e.readme.client}\n${e.readme.cell}` : '';
-  return collapseWhitespace(renderText(e) + readme);
+  return collapseWhitespace(
+    renders(e).map((r) => renderText(r) + (r.readme ? `\n${r.readme.client}\n${r.readme.cell}` : '')).join('\n'));
 }
 
 const ROW_HTML_FIELDS = ['setupSummary', 'whatYouGet', 'walkthroughSummary', 'walkthroughHtml'] as const;
 const OWN_HOST_RE = /(^|\.)algovault\.com$/i;
 
 /**
- * R14. Every absolute off-site href in a row's rendered HTML. A link we send a reader to is a claim
- * that the page exists, so it has to be an evidence anchor the canary re-reads. Relative links are
- * on-site by construction; a protocol-relative one is not, so it is read as https.
+ * R14. Every absolute off-site href in a row's rendered HTML, in either state. A link we send a
+ * reader to is a claim that the page exists, so it has to be an evidence anchor the canary re-reads.
+ * Relative links are on-site by construction; a protocol-relative one is not, so it is read as
+ * https. A link that opens an app (`cursor://…`) leaves the site too.
  */
 export function offSiteHrefs(e: EvidencedEntry): string[] {
-  const out: string[] = [];
-  for (const field of ROW_HTML_FIELDS) {
-    const html = e[field];
+  const out = new Set<string>();
+  for (const html of renders(e).flatMap((r) => ROW_HTML_FIELDS.map((field) => r[field]))) {
     if (typeof html !== 'string') continue;
     for (const m of html.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
       const href = (m[1] ?? m[2] ?? '').replace(/&amp;/g, '&').trim();
@@ -129,10 +141,23 @@ export function offSiteHrefs(e: EvidencedEntry): string[] {
       } catch {
         continue;
       }
-      if ((url.protocol === 'http:' || url.protocol === 'https:') && !OWN_HOST_RE.test(url.hostname)) out.push(href);
+      if (url.hostname && !OWN_HOST_RE.test(url.hostname)) out.add(href);
     }
   }
-  return out;
+  return [...out];
+}
+
+/** The start of a link: a scheme, a host and some path. A bare host would take any page on it. */
+const LINK_PREFIX_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/\s]+\/[^\s]+$/i;
+
+/**
+ * R14 for an install link. It is ours to build, so no vendor page carries it whole. What the vendor
+ * documents is how it starts: an evidence entry on the route's own source that expects that start.
+ */
+function isDocumentedInstallLink(e: EvidencedEntry, href: string): boolean {
+  const sources = new Set((e.routes ?? []).filter((r) => r.kind === 'link').map((r) => r.source));
+  return (e.evidence ?? []).some((a) =>
+    sources.has(a.source) && (a.expect ?? []).some((t) => LINK_PREFIX_RE.test(t) && href.startsWith(t)));
 }
 
 /**
@@ -140,11 +165,15 @@ export function offSiteHrefs(e: EvidencedEntry): string[] {
  * injected because the ONE derivation of reader-visible row text is `renderedRowText()` in
  * scripts/check-mcp-client-copy.mjs — a second copy here would be a second thing that can
  * disagree with what the copy gate sees.
+ *
+ * With `readmeOnly` it judges the whole client list: the README-only clients by the same rules, and
+ * the state record, which has to hold one usable line for every client of either kind.
  */
 export function evidenceProblems(
   entries: readonly EvidencedEntry[],
   renderText: (e: EvidencedEntry) => string,
   nameExempt: Readonly<Record<string, string>> = VENDOR_NAME_EXEMPT,
+  readmeOnly?: readonly ReadmeOnlyClient[],
 ): EvidenceProblem[] {
   const out: EvidenceProblem[] = [];
   for (const e of entries) {
@@ -175,12 +204,20 @@ export function evidenceProblems(
     });
     const sources = new Set(evidence.map((a: LiveClaimEvidence) => a.source));
     for (const href of offSiteHrefs(e)) {
-      if (!sources.has(href)) {
-        out.push({ slug: e.slug, rule: 'R14', detail: `off-site link ${href} is not one of this row's evidence sources, so nothing re-reads it` });
+      // The row's own `source` is R8's to judge, wherever it is printed: the footer or the safe line.
+      if (e.source && sameUrl(href, e.source)) continue;
+      if (!sources.has(href) && !isDocumentedInstallLink(e, href)) {
+        out.push({ slug: e.slug, rule: 'R14', detail: `off-site link ${href} is not one of this row's evidence sources, nor an install link that starts as one documents, so nothing re-reads it` });
       }
     }
   }
   out.push(...vendorNameProblems(entries, nameExempt));
+  if (readmeOnly) {
+    const extra = readmeOnlyEntries(readmeOnly);
+    out.push(...extra.problems, ...evidenceProblems(extra.entries, renderText, {}));
+    const clients = [...entries, ...readmeOnly.map((r) => ({ slug: r.key, routes: r.routes }))];
+    out.push(...routeStateProblems(clients).map((detail) => ({ slug: 'client-route-state.json', rule: 'STATE' as const, detail })));
+  }
   return out;
 }
 
@@ -272,18 +309,38 @@ export function vendorNameProblems(
 
 /**
  * R9. A row that publishes README cells carries at least one evidence claim that is a verbatim
- * substring of its `readme.cell` — the generated README table is bound to live evidence, not
+ * substring of its `readme.cell`, in either state — the generated README table is bound to live evidence, not
  * just copied from the row.
  */
 export function readmeEvidenceProblems(entries: readonly EvidencedEntry[]): EvidenceProblem[] {
   const out: EvidenceProblem[] = [];
   for (const e of entries) {
     if (!e.readme) continue;
-    if (!(e.evidence ?? []).some((a) => a.claim && e.readme!.cell.includes(a.claim))) {
+    const cells = renders(e).map((r) => r.readme?.cell ?? '');
+    if (!(e.evidence ?? []).some((a) => a.claim && cells.some((c) => c.includes(a.claim)))) {
       out.push({ slug: e.slug, rule: 'R9', detail: `readme.cell carries none of the row's evidence claims: ${e.readme.cell}` });
     }
   }
   return out;
+}
+
+/**
+ * The README-only clients as rows, so every rule above reads them as it reads any other: their two
+ * README cells are all they publish. A client may go without evidence only with a written reason.
+ */
+export function readmeOnlyEntries(rows: readonly ReadmeOnlyClient[]): { entries: EvidencedEntry[]; problems: EvidenceProblem[] } {
+  const entries: EvidencedEntry[] = [];
+  const problems: EvidenceProblem[] = [];
+  for (const { key, client: _client, cell: _cell, routeState, evidence, evidenceExempt, ...row } of rows) {
+    if (evidence?.length) {
+      const { reason: _reason, ...facts } = row;
+      entries.push(withRouteState({ ...facts, slug: key, whatYouGet: '', hasDedicatedPage: false, evidence } as ClientRow, routeState));
+      if (evidenceExempt !== undefined) problems.push({ slug: key, rule: 'R1', detail: 'evidenceExempt is stale: the row carries evidence now — delete it' });
+    } else if (!evidenceExempt?.trim()) {
+      problems.push({ slug: key, rule: 'R1', detail: 'README-only row carries no evidence entry and no evidenceExempt reason' });
+    }
+  }
+  return { entries, problems };
 }
 
 /** R6 for one tutorial: every twin line carries the SoT row's verifiedAt AND its source URL. */
@@ -312,10 +369,7 @@ export function verifiedTwinProblems(
  * not carry, with the measured reason. Same discipline as SOURCE_EVIDENCE_EXEMPT — an exemption
  * that has stopped being needed is itself a problem, so this list can only shrink honestly.
  */
-export const TUTORIAL_CLAIM_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
-  'cline::Streamable HTTP':
-    'binds the README cell and the IDE-extension picker sentence (R9); the tutorial documents the JSON config path, whose "type": "streamableHttp" is bound by its own anchor',
-});
+export const TUTORIAL_CLAIM_EXEMPT: Readonly<Record<string, string>> = Object.freeze({});
 
 /** The key TUTORIAL_CLAIM_EXEMPT uses for one anchor. */
 export const tutorialExemptKey = (slug: string, claim: string): string => `${slug}::${claim}`;
@@ -329,6 +383,9 @@ export const tutorialExemptKey = (slug: string, claim: string): string => `${slu
  * therefore be a verbatim substring of the tutorial's reader-visible text too, so changing an
  * anchor cannot land without the tutorial following it.
  *
+ * The steps in a tutorial are generated from the row, so what they say in the state the file is NOT
+ * in counts as well (`readerText` turns that markdown into what a reader sees).
+ *
  * `tutorials` maps slug -> reader text (scripts/lib/tutorial-markdown.mjs `tutorialReaderText`),
  * built by the caller from EVERY tutorial file. The corpus is constructed there, so its vacuity
  * is judged here: a row declaring a dedicated page with no tutorial, and a tutorial with no row,
@@ -338,6 +395,7 @@ export function tutorialClaimProblems(
   entries: readonly EvidencedEntry[],
   tutorials: ReadonlyMap<string, string>,
   exempt: Readonly<Record<string, string>> = TUTORIAL_CLAIM_EXEMPT,
+  readerText: (markdown: string) => string = (markdown) => markdown,
 ): EvidenceProblem[] {
   const out: EvidenceProblem[] = [];
   const known = new Set<string>();
@@ -351,7 +409,10 @@ export function tutorialClaimProblems(
       }
       continue;
     }
-    const text = collapseWhitespace(raw);
+    const steps = e.routes && e.routeState
+      ? bothStates(e.routeState).flatMap((state) => Object.values(tutorialRegions(e, state))).map(readerText)
+      : [];
+    const text = collapseWhitespace([raw, ...steps].join('\n'));
     (e.evidence ?? []).forEach((a, i) => {
       const key = tutorialExemptKey(e.slug, a.claim);
       const present = typeof a.claim === 'string' && a.claim.trim() !== '' && text.includes(a.claim);
@@ -429,13 +490,15 @@ function anchorOf(a: LiveClaimEvidence): ClaimEvidenceAnchor {
   return out;
 }
 
-/** The SoT projected ONCE into what the host canary reads. */
-export function buildClaimEvidenceDoc(surface: SurfaceModule<EvidencedEntry>): ClaimEvidenceDoc {
+/** The SoT projected ONCE into what the host canary reads: every row, then the README-only clients. */
+export function buildClaimEvidenceDoc(
+  surface: SurfaceModule<EvidencedEntry>, readmeOnly: readonly ReadmeOnlyClient[] = [],
+): ClaimEvidenceDoc {
   return {
     _generated_by: CLAIM_EVIDENCE_GENERATED_BY,
     schema_version: CLAIM_EVIDENCE_SCHEMA_VERSION,
     corpus: CLAIM_EVIDENCE_CORPUS,
-    rows: surface.entries.map((e) => ({
+    rows: [...surface.entries, ...readmeOnlyEntries(readmeOnly).entries].map((e) => ({
       slug: e.slug,
       kind: e.kind,
       verifiedAt: e.verifiedAt,

@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "rows": {
+    "claude-desktop": {
+      "state": "safe",
+      "since": "2026-12-22",
+      "why": "the install link waits for a test in a real Claude account",
+      "by": "hand"
+    },
+    "cursor": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "cline": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "claude-code": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "plain-http": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "our own endpoint, so there is no vendor page to compare with",
+      "by": "hand"
+    },
+    "codex": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "kimi": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "glm-zcode": {
+      "state": "safe",
+      "since": "2026-12-22",
+      "why": "its config block has not been proven in a real ZCode",
+      "by": "hand"
+    },
+    "deepseek-harness": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its steps were tested against one prerelease, so a person re-checks them",
+      "by": "hand"
+    },
+    "zai-api": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "deepseek": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "windsurf": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "continue": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "its setup page matches our steps",
+      "by": "nightly"
+    },
+    "any-other": {
+      "state": "ok",
+      "since": "2026-12-22",
+      "why": "our own endpoint, so there is no vendor page to compare with",
+      "by": "hand"
+    }
+  }
+}

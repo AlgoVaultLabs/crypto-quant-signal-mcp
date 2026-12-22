@@ -1,5 +1,5 @@
 /**
- * README.md's "MCP clients" table — each row's cells, the table order, and the README-only rows
+ * README.md's "MCP clients" table — each row's step, the table order, and the README-only rows
  * (R14, LANDING-MCP-CLIENTS-CLAIMS-W1). Rendered by renderReadmeMcpClientsTable() into the
  * <!-- MCP_CLIENTS_README_TABLE:start/end --> region by scripts/build_readme_mcp_clients.mjs.
  *
@@ -7,31 +7,29 @@
  * README URLs stay BARE by ruling — a `?src` tag outranks Referer in classifySource, so tagging the
  * README would launder registry traffic into our own channel — while
  * scripts/check-attribution-src-coverage.mjs requires every connect URL in mcp-clients.ts (the source
- * of the /docs and /integrations snippets) to carry one. So the README's cells live here, and
- * mcp-clients.ts attaches each row's cells by slug (`readme: README_CELLS[slug]`): rules R2 and R9
- * still bind every cell to its row's evidence.
+ * of the /docs and /integrations snippets) to carry one. So the README's steps live here, and
+ * mcp-clients.ts attaches each row's by slug (`readmeCell: README_CELLS[slug]`): rules R2 and R9
+ * still bind every cell to its row's evidence. The client's name comes from the row, and a row in
+ * `safe` prints the safe line in place of its step (client-routes.ts).
  */
+import { projectReadmeOnlyRow, type ReadmeOnlyClient } from './client-routes.js';
+import type { ReadmeCell, ReadmeOnlyClientRow } from './types.js';
 
-/** Row cells, keyed by MCP_CLIENTS slug. Markdown; URLs bare. */
-export const README_CELLS: Readonly<Record<string, { client: string; cell: string }>> = Object.freeze({
-  'claude-desktop': {
-    client: '**Claude Desktop**',
-    cell: 'Customize → Connectors → + → Add custom connector → `https://api.algovault.com/mcp`',
-  },
+/** Row steps, keyed by MCP_CLIENTS slug. Markdown; URLs bare. No `cell` = the row's install link. */
+export const README_CELLS: Readonly<Record<string, ReadmeCell>> = Object.freeze({
+  'claude-desktop': {},
   'cursor': {
-    client: '**Cursor**',
     cell: '`~/.cursor/mcp.json` → `mcpServers` block → `url: "https://api.algovault.com/mcp"`',
   },
   'cline': {
-    client: '**Cline**',
-    cell: 'VS Code Cline extension → MCP server settings → add Streamable HTTP server',
+    cell: '`cline mcp add algovault https://api.algovault.com/mcp --transport http --yes`, or `cline_mcp_settings.json` → `"type": "streamableHttp"` + the URL',
   },
   'claude-code': {
-    client: '**Claude Code** (CLI)',
+    note: '(CLI)',
     cell: '`claude mcp add --transport http crypto-quant-signal https://api.algovault.com/mcp`',
   },
   'codex': {
-    client: '**Codex** (OpenAI CLI)',
+    note: '(OpenAI CLI)',
     cell: '`~/.codex/config.toml` → `[mcp_servers.algovault]` table + `url = "https://api.algovault.com/mcp"` (or `codex mcp` CLI)',
   },
 });
@@ -45,27 +43,96 @@ export const README_MCP_CLIENT_ORDER: readonly string[] = Object.freeze([
 ]);
 
 /**
- * Rows the README carries that are not MCP_CLIENTS rows — kept VERBATIM, each with the reason it
- * is not (yet) a row. A README-only row is a claim nothing binds to evidence, so the reason is
- * mandatory: it is what tells the next editor whether the row is safe to keep.
+ * Clients the README lists that are not MCP_CLIENTS rows, each with the reason. They carry the same
+ * fields as a row: routes, a name, a state, and evidence the nightly check reads on the vendor's
+ * page. Only a row that names no vendor may go without evidence, and it says why.
  */
-export const README_ONLY_MCP_CLIENT_ROWS: ReadonlyArray<{ key: string; client: string; cell: string; reason: string }> = Object.freeze([
+const ROWS: readonly ReadmeOnlyClientRow[] = [
   {
+    // The key is the old name on purpose: it is the state record's and the evidence file's anchor.
     key: 'windsurf',
-    client: '**Windsurf**',
-    cell: '`~/.codeium/windsurf/mcp_config.json` → `mcpServers.algovault.serverUrl = "https://api.algovault.com/mcp"`',
-    reason: 'unevidenced — vendor docs moved to docs.devin.ai and scope mcp_config.json to the legacy Cascade agent; re-verification pending a copy sign-off',
+    displayName: 'Devin Desktop',
+    formerNames: ['Windsurf'],
+    kind: 'native',
+    routes: [
+      {
+        kind: 'file',
+        text: '~/.config/devin/mcp_config.json',
+        source: 'https://docs.devin.ai/desktop/devin-local/customizations',
+      },
+    ],
+    safeNote: '',
+    readmeCell: {
+      cell: '`~/.config/devin/mcp_config.json` → `mcpServers.algovault` → `"url": "https://api.algovault.com/mcp"`, `"transport": "http"`',
+    },
+    source: 'https://docs.devin.ai/desktop/devin-local/customizations',
+    verifiedAt: '2026-12-22',
+    reason: 'not an MCP_CLIENTS row: it has no tutorial page and no homepage card',
+    vendorName: { text: 'Devin Desktop', source: 'https://docs.devin.ai/desktop/devin-desktop-faq' },
+    evidence: [
+      {
+        claim: '~/.config/devin/mcp_config.json',
+        source: 'https://docs.devin.ai/desktop/devin-local/customizations',
+        expect: ['~/.config/devin/mcp_config.json'],
+      },
+      {
+        // The page's JSON example is split into spans the check cannot join, so this reads its table.
+        claim: 'mcpServers.algovault',
+        source: 'https://docs.devin.ai/cli/extensibility/mcp/configuration',
+        expect: ['mcpServers', '(Streamable HTTP, default for URL-based servers)', 'The URL of the MCP server endpoint'],
+      },
+    ],
   },
   {
     key: 'continue',
-    client: '**Continue.dev**',
-    cell: '`config.yaml` → `mcpServers: [{ name: algovault, type: streamable-http, url: "https://api.algovault.com/mcp" }]`',
-    reason: 'not an MCP_CLIENTS row (no tutorial page, no landing card); its cell is evidenced on docs.continue.dev/customize/deep-dives/mcp (streamable-http, mcpServers, config.yaml — measured 2026-10-01) but bound by nothing',
+    displayName: 'Continue.dev',
+    formerNames: [],
+    kind: 'native',
+    routes: [
+      {
+        kind: 'file',
+        text: 'config.yaml',
+        source: 'https://docs.continue.dev/customize/deep-dives/mcp',
+      },
+    ],
+    safeNote: '',
+    readmeCell: {
+      cell: '`config.yaml` → `mcpServers: [{ name: algovault, type: streamable-http, url: "https://api.algovault.com/mcp" }]`',
+    },
+    source: 'https://docs.continue.dev/customize/deep-dives/mcp',
+    verifiedAt: '2026-12-22',
+    reason: 'not an MCP_CLIENTS row: it has no tutorial page and no homepage card',
+    vendorName: { text: 'Continue', source: 'https://docs.continue.dev/customize/deep-dives/mcp' },
+    evidence: [
+      {
+        claim: 'streamable-http',
+        source: 'https://docs.continue.dev/customize/deep-dives/mcp',
+        expect: ['config.yaml', 'mcpServers', 'streamable-http'],
+      },
+    ],
   },
   {
     key: 'any-other',
-    client: 'Any other MCP-spec-compliant client',
-    cell: 'Configure the Streamable HTTP transport with URL `https://api.algovault.com/mcp`',
-    reason: 'a catch-all, not a client: it names no vendor and no vendor config, so there is no vendor page to bind; the one fact it states is our own Streamable HTTP endpoint',
+    displayName: 'Any other MCP client',
+    formerNames: [],
+    kind: 'native',
+    routes: [
+      {
+        kind: 'file',
+        text: 'Streamable HTTP transport',
+        source: 'https://algovault.com/docs',
+      },
+    ],
+    safeNote: '',
+    readmeCell: {
+      client: 'Any other MCP-spec-compliant client',
+      cell: 'Configure the Streamable HTTP transport with URL `https://api.algovault.com/mcp`',
+    },
+    source: 'https://algovault.com/docs',
+    verifiedAt: '2026-12-22',
+    reason: 'a catch-all, not a client',
+    evidenceExempt: 'it names no vendor and no vendor config, so there is no vendor page to check; the one fact it states is our own Streamable HTTP endpoint',
   },
-]);
+];
+
+export const README_ONLY_MCP_CLIENT_ROWS: readonly ReadmeOnlyClient[] = Object.freeze(ROWS.map((r) => projectReadmeOnlyRow(r)));

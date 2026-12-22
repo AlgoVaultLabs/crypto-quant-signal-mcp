@@ -6,7 +6,7 @@
     {
       "slug": "claude-desktop",
       "kind": "native",
-      "verifiedAt": "2026-10-01",
+      "verifiedAt": "2026-12-22",
       "source": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
       "vendorName": {
         "text": "Claude Desktop",
@@ -14,11 +14,31 @@
       },
       "evidence": [
         {
-          "claim": "Customize → Connectors → + → Add custom connector",
+          "claim": "Add to Claude",
+          "source": "https://claude.com/docs/connectors/building/directory-vs-custom",
+          "expect": [
+            "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName="
+          ]
+        },
+        {
+          "claim": "Opens Claude with the AlgoVault name and URL filled in",
+          "source": "https://claude.com/docs/connectors/building/directory-vs-custom",
+          "expect": [
+            "connectorUrl="
+          ]
+        },
+        {
+          "claim": "Nothing is added until you confirm",
+          "source": "https://claude.com/docs/connectors/building/directory-vs-custom",
+          "expect": [
+            "confirms before anything is added"
+          ]
+        },
+        {
+          "claim": "One add covers Claude on the web, desktop and mobile",
           "source": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
           "expect": [
-            "Customize > Connectors",
-            "Add custom connector"
+            "brokered through your Claude account"
           ]
         },
         {
@@ -46,8 +66,7 @@
           "claim": "choose Sign in when needed",
           "source": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
           "expect": [
-            "Sign in when needed",
-            "Sign in now"
+            "Sign in when needed"
           ]
         }
       ]
@@ -55,16 +74,24 @@
     {
       "slug": "cursor",
       "kind": "native",
-      "verifiedAt": "2026-10-01",
-      "source": "https://cursor.com/docs/mcp",
+      "verifiedAt": "2026-12-22",
+      "source": "https://docs.grok.com/build/agents-window/mcp",
       "vendorName": {
-        "text": "Cursor",
-        "source": "https://cursor.com/docs/mcp"
+        "text": "Grok Build",
+        "source": "https://docs.grok.com/build/agents-window/customize-cursor"
       },
       "evidence": [
         {
+          "claim": "Opens Grok Build, which asks before it installs",
+          "source": "https://docs.grok.com/build/agents-window/mcp/install-links",
+          "expect": [
+            "cursor://anysphere.cursor-deeplink/mcp/install?name=",
+            "prompts to install the server"
+          ]
+        },
+        {
           "claim": "~/.cursor/mcp.json",
-          "source": "https://cursor.com/docs/mcp",
+          "source": "https://docs.grok.com/build/agents-window/mcp",
           "expect": [
             "~/.cursor/mcp.json",
             ".cursor/mcp.json"
@@ -72,7 +99,7 @@
         },
         {
           "claim": "\"Bearer ${env:AV_API_KEY}\"",
-          "source": "https://cursor.com/docs/mcp",
+          "source": "https://docs.grok.com/build/agents-window/mcp",
           "expect": [
             "${env:NAME}",
             "\"Bearer ${env:"
@@ -83,7 +110,7 @@
     {
       "slug": "cline",
       "kind": "native",
-      "verifiedAt": "2026-10-01",
+      "verifiedAt": "2026-12-22",
       "source": "https://docs.cline.bot/mcp/mcp-overview",
       "vendorName": {
         "text": "Cline",
@@ -91,11 +118,25 @@
       },
       "evidence": [
         {
-          "claim": "Remote Servers tab",
+          "claim": "cline mcp add",
           "source": "https://docs.cline.bot/mcp/mcp-overview",
           "expect": [
-            "Remote Servers tab",
-            "Configure MCP Servers"
+            "cline mcp add",
+            "--transport http"
+          ]
+        },
+        {
+          "claim": "--transport http --yes",
+          "source": "https://docs.cline.bot/mcp/mcp-overview",
+          "expect": [
+            "--yes"
+          ]
+        },
+        {
+          "claim": "cline_mcp_settings.json",
+          "source": "https://docs.cline.bot/mcp/mcp-overview",
+          "expect": [
+            "cline_mcp_settings.json"
           ]
         },
         {
@@ -111,13 +152,6 @@
           "expect": [
             "${env:VAR_NAME}",
             "expandEnvironmentVariables"
-          ]
-        },
-        {
-          "claim": "Streamable HTTP",
-          "source": "https://docs.cline.bot/mcp/mcp-overview",
-          "expect": [
-            "Streamable HTTP"
           ]
         }
       ]
@@ -191,6 +225,13 @@
       },
       "evidence": [
         {
+          "claim": "the Codex CLI and the IDE extension share this file",
+          "source": "https://learn.chatgpt.com/docs/extend/mcp",
+          "expect": [
+            "IDE extension share"
+          ]
+        },
+        {
           "claim": "bearer_token_env_var",
           "source": "https://learn.chatgpt.com/docs/extend/mcp",
           "expect": [
@@ -248,26 +289,18 @@
       },
       "evidence": [
         {
-          "claim": "click New and choose HTTP",
+          "claim": "Add AlgoVault as a remote MCP server",
           "source": "https://zcode.z.ai/en/docs/mcp-services",
           "expect": [
-            "Click New"
+            "Connects to a service URL"
           ]
         },
         {
-          "claim": "Headers (optional)",
+          "claim": "add the header Authorization: Bearer av_live_…",
           "source": "https://zcode.z.ai/en/docs/mcp-services",
           "expect": [
             "Headers (optional)",
             "Entered as JSON"
-          ]
-        },
-        {
-          "claim": "the JSON tab and paste it into Full configuration",
-          "source": "https://zcode.z.ai/en/docs/mcp-services",
-          "expect": [
-            "JSON tab",
-            "Full configuration"
           ]
         }
       ]
@@ -337,6 +370,55 @@
           "source": "https://api-docs.deepseek.com/guides/anthropic_api/",
           "expect": [
             "mcp_servers Ignored"
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "windsurf",
+      "kind": "native",
+      "verifiedAt": "2026-12-22",
+      "source": "https://docs.devin.ai/desktop/devin-local/customizations",
+      "vendorName": {
+        "text": "Devin Desktop",
+        "source": "https://docs.devin.ai/desktop/devin-desktop-faq"
+      },
+      "evidence": [
+        {
+          "claim": "~/.config/devin/mcp_config.json",
+          "source": "https://docs.devin.ai/desktop/devin-local/customizations",
+          "expect": [
+            "~/.config/devin/mcp_config.json"
+          ]
+        },
+        {
+          "claim": "mcpServers.algovault",
+          "source": "https://docs.devin.ai/cli/extensibility/mcp/configuration",
+          "expect": [
+            "mcpServers",
+            "(Streamable HTTP, default for URL-based servers)",
+            "The URL of the MCP server endpoint"
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "continue",
+      "kind": "native",
+      "verifiedAt": "2026-12-22",
+      "source": "https://docs.continue.dev/customize/deep-dives/mcp",
+      "vendorName": {
+        "text": "Continue",
+        "source": "https://docs.continue.dev/customize/deep-dives/mcp"
+      },
+      "evidence": [
+        {
+          "claim": "streamable-http",
+          "source": "https://docs.continue.dev/customize/deep-dives/mcp",
+          "expect": [
+            "config.yaml",
+            "mcpServers",
+            "streamable-http"
           ]
         }
       ]

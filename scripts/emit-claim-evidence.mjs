@@ -3,12 +3,13 @@
 /**
  * emit-claim-evidence.mjs — OPS-CLIENT-CLAIM-EVIDENCE-W1 CH1.
  *
- * Projects the MCP-client SoT (src/lib/integrations-data/mcp-clients.ts, compiled) into
+ * Projects the MCP-client SoT (src/lib/integrations-data/mcp-clients.ts, compiled) and the clients
+ * only README.md lists (readme-mcp-clients.ts) into
  * src/lib/integrations-data/claim-evidence.json — the document the host canary
  * ops/monitoring/client-claim-freshness.py fetches over raw HTTPS and confirms live, daily.
  * The JSON is written ONLY here; tests/unit/claim-evidence.test.ts R5 fails CI when it drifts.
  *
- *   node scripts/emit-claim-evidence.mjs              # write (refuses a SoT that breaks R1–R4)
+ *   node scripts/emit-claim-evidence.mjs              # write (refuses a SoT or a state record that breaks a rule)
  *   node scripts/emit-claim-evidence.mjs --check      # lockstep verdict
  *   node scripts/emit-claim-evidence.mjs --self-test  # two-way, offline
  *
@@ -52,7 +53,8 @@ export function loadCompiled(root = ROOT) {
   const dir = join(root, 'dist', 'lib', 'integrations-data');
   const surfacePath = join(dir, 'mcp-clients.js');
   const libPath = join(dir, 'claim-evidence.js');
-  if (!existsSync(surfacePath) || !existsSync(libPath)) return null;
+  const readmePath = join(dir, 'readme-mcp-clients.js');
+  if (![surfacePath, libPath, readmePath].every((p) => existsSync(p))) return null;
   try {
     const mod = require(surfacePath);
     const surface = mod && (mod.default || mod);
@@ -60,8 +62,10 @@ export function loadCompiled(root = ROOT) {
     if (!surface || !Array.isArray(surface.entries) || surface.entries.length === 0) return null;
     if (typeof lib.buildClaimEvidenceDoc !== 'function' || typeof lib.serializeClaimEvidenceDoc !== 'function') return null;
     if (typeof lib.CLAIM_EVIDENCE_JSON !== 'string' || !lib.CLAIM_EVIDENCE_JSON) return null;
+    const readmeOnly = require(readmePath).README_ONLY_MCP_CLIENT_ROWS;
+    if (!Array.isArray(readmeOnly) || readmeOnly.length === 0) return null;
     // The output path comes from the contract module — ONE constant, shared with the test's R5 read.
-    return { surface, lib, out: join(root, lib.CLAIM_EVIDENCE_JSON) };
+    return { surface, readmeOnly, lib, out: join(root, lib.CLAIM_EVIDENCE_JSON) };
   } catch {
     return null;
   }
@@ -103,18 +107,22 @@ function readOrNull(path) {
   }
 }
 
+/** @param {string} text the emitted document */
+function countsOf(text) {
+  const { rows } = JSON.parse(text);
+  return `${rows.length} rows, ${rows.reduce((n, r) => n + r.evidence.length, 0)} anchors`;
+}
+
 function runCheck() {
   const loaded = loadCompiled();
   if (!loaded) console.error('✗ dist/lib/integrations-data/{mcp-clients,claim-evidence}.js not loadable — run `npm run build`.');
-  const expected = loaded ? loaded.lib.serializeClaimEvidenceDoc(loaded.lib.buildClaimEvidenceDoc(loaded.surface)) : null;
+  const expected = loaded ? loaded.lib.serializeClaimEvidenceDoc(loaded.lib.buildClaimEvidenceDoc(loaded.surface, loaded.readmeOnly)) : null;
   const committed = loaded ? readOrNull(loaded.out) : null;
   if (loaded && committed === null) console.error(`✗ ${loaded.lib.CLAIM_EVIDENCE_JSON} missing or unreadable.`);
   const v = decideCheck(committed, expected);
   if (v === 'DRIFT') console.error('✗ claim-evidence.json is not the emitter output of the SoT — run `npm run claims:evidence` and commit it.');
   if (v === 'IN_SYNC' && loaded) {
-    const rows = loaded.surface.entries.length;
-    const anchors = loaded.surface.entries.reduce((n, e) => n + (e.evidence ? e.evidence.length : 0), 0);
-    console.log(`✓ claim-evidence.json matches the SoT (${rows} rows, ${anchors} anchors).`);
+    console.log(`✓ claim-evidence.json matches the SoT (${countsOf(expected)}).`);
   }
   console.log(`CLAIM_EVIDENCE_VERDICT=${v}`);
   process.exit(exitCodeFor(v));
@@ -126,22 +134,21 @@ function runWrite() {
     console.error('✗ dist/lib/integrations-data/{mcp-clients,claim-evidence}.js not loadable — run `npm run build`.');
     process.exit(3);
   }
-  const { surface, lib, out } = loaded;
+  const { surface, readmeOnly, lib, out } = loaded;
   // Refuse to publish a corpus the binding rules reject: the host would read it tomorrow.
-  const problems = lib.evidenceProblems(surface.entries, renderedRowText);
+  const problems = lib.evidenceProblems(surface.entries, renderedRowText, undefined, readmeOnly);
   if (problems.length) {
     for (const p of problems) console.error(`  ✗ ${p.rule} ${p.slug}: ${p.detail}`);
     console.error(`✗ refusing to write — ${problems.length} evidence problem(s) in the SoT.`);
     process.exit(1);
   }
-  const text = lib.serializeClaimEvidenceDoc(lib.buildClaimEvidenceDoc(surface));
-  const anchors = surface.entries.reduce((n, e) => n + e.evidence.length, 0);
+  const text = lib.serializeClaimEvidenceDoc(lib.buildClaimEvidenceDoc(surface, readmeOnly));
   if (readOrNull(out) === text) {
-    console.log(`✓ claim-evidence.json already current (${surface.entries.length} rows, ${anchors} anchors).`);
+    console.log(`✓ claim-evidence.json already current (${countsOf(text)}).`);
     process.exit(0);
   }
   writeAtomic(out, text);
-  console.log(`✓ wrote ${lib.CLAIM_EVIDENCE_JSON} (${surface.entries.length} rows, ${anchors} anchors).`);
+  console.log(`✓ wrote ${lib.CLAIM_EVIDENCE_JSON} (${countsOf(text)}).`);
   process.exit(0);
 }
 
