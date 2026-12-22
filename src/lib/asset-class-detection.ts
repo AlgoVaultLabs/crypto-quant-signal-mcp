@@ -18,7 +18,7 @@
  *    session note, no Tier 3). A new label needs no code, and it keeps its meaning while a list behind that
  *    is missing.
  *  - REFINEMENT. A level-1/0 tag (Bybit `stock`, Bitget `isRwa`) borrows the most specific level-2
- *    class another venue gives the same underlying — exact bare first, then `refineForms`. Refinement
+ *    class another venue gives the same underlying — exact bare first, then `recordForms`. Refinement
  *    only ever picks a CLASS; it never decides TradFi vs crypto.
  *  - EXACT-FIRST. A coin on a field venue resolves through that venue's OWN record, reached by the
  *    adapter's own forward mapper (`to<Venue>Symbol`) — the instrument the adapter actually trades,
@@ -113,8 +113,8 @@ export function deToken(sym: string): string {
  * REFINE_FORMS — the other spellings a bare may carry for the same underlying: de-token
  * (STOCK / X), the BingX NC wrapper (`NCSKTSLA2USD`→`TSLA`), Bitget's HKD line
  * (`TENCENTHKD`→`TENCENT`) and a USD pair leg (`JP225USD`→`JP225`). Used to pick a CLASS during
- * refinement, and — only for a coin with no own record and no exact crypto listing anywhere —
- * as the query-side TradFi decision (ratified Q3).
+ * refinement (through `recordForms`), and — only for a coin with no own record and no exact crypto
+ * listing anywhere — as the query-side TradFi decision (ratified Q3).
  */
 export function refineForms(bare: string): string[] {
   const out: string[] = [];
@@ -124,6 +124,13 @@ export function refineForms(bare: string): string[] {
   add(nc ?? bare.match(/^([A-Z0-9]{3,})USD$/)?.[1]); // a wrapper's own `2USD` is not a USD leg
   add(bare.match(/^([A-Z0-9]{2,})HKD$/)?.[1]);
   return out;
+}
+
+/** The forms of a LISTED contract: BingX's stock wrapper opens in any currency (`NCSKSOFTBANK2JPY`→`SOFTBANK`). A name
+ *  without a record keeps `refineForms`: opened, `NCSKTAIYOYUDEN2JPY`'s past calls would change tier. */
+function recordForms(bare: string): string[] {
+  const stock = bare.match(/^NCSK(.+?)2[A-Z]{3}$/)?.[1];
+  return stock ? [stock] : refineForms(bare);
 }
 
 // ── Records ──
@@ -285,7 +292,7 @@ function listedElsewhere(listings: Listings, venue: FieldVenue, bare: string): {
   const exact = others(bare);
   const tradfi = exact.filter((l) => l.cls !== 'CRYPTO');
   if (exact.length > 0) return { crypto: exact.length - tradfi.length, tradfi };
-  for (const form of refineForms(bare)) {
+  for (const form of recordForms(bare)) {
     const found = others(form).filter((l) => l.cls !== 'CRYPTO');
     if (found.length > 0) return { crypto: 0, tradfi: found };
   }
@@ -834,7 +841,7 @@ export function buildAssetClassSnapshot(
   const level2 = new Map<string, Array<{ venue: FieldVenue; cls: AssetClass }>>();
   for (const r of all) {
     if (r.flag !== 'TRADFI' || r.level !== 2) continue;
-    for (const k of [r.bare, ...refineForms(r.bare)]) level2.set(k, [...(level2.get(k) ?? []), { venue: r.venue, cls: r.cls }]);
+    for (const k of [r.bare, ...recordForms(r.bare)]) level2.set(k, [...(level2.get(k) ?? []), { venue: r.venue, cls: r.cls }]);
   }
   const conflictKeys = new Set<string>();
   const conflict = (key: string, kind: AssetClassLedger['conflicts'][number]['kind'], classes: Array<{ venue: ExchangeId; cls: AssetClass }>) => {
@@ -850,7 +857,7 @@ export function buildAssetClassSnapshot(
       continue;
     }
     const family = r.level === 1 ? familyOf(r.cls) : null;
-    const keys = [r.bare, ...refineForms(r.bare)];
+    const keys = [r.bare, ...recordForms(r.bare)];
     let refined: AssetClass | null = null;
     for (const k of keys) {
       const hits = (level2.get(k) ?? []).filter((h) => h.venue !== r.venue && (family === null || familyOf(h.cls) === family));
@@ -872,7 +879,7 @@ export function buildAssetClassSnapshot(
     const { crypto, tradfi } = listedElsewhere(listings, r.venue, r.bare);
     if (crypto > tradfi.length) r.cls = 'CRYPTO';
     else if (tradfi.length > crypto) r.cls = coinClass(tradfi)!;
-    else r.cls = staticSeed([r.bare, ...refineForms(r.bare).filter((f) => !isDenied(f))]) ?? 'UNKNOWN';
+    else r.cls = staticSeed([r.bare, ...recordForms(r.bare).filter((f) => !isDenied(f))]) ?? 'UNKNOWN';
   }
 
   // 3. The cross-venue union (no-own-record lookups).

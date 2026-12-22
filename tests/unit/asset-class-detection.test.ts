@@ -181,6 +181,54 @@ describe('engine — never dropped, refinement guards, the ledger', () => {
   });
 });
 
+describe('engine — a BingX stock wrapper in another currency (`NCSKSOFTBANK2JPY`)', () => {
+  it('a listed contract is matched by the name inside it, whatever the currency', () => {
+    _loadVenueRecordsForTest({
+      BINGX: [['NCSKSOFTBANK2JPY-USDT', 'NCSK'], ['NCSKTAIYOYUDEN2JPY-USDT', 'NCSK'], ['NCSKPOPMART2HKD-USDT', 'NCSK'], ['NCSKHANMI2KRW-USDT', 'NCSK'], ['NCSKFOO2CAD-USDT', 'NCSK']],
+      MEXC: [['SOFTBANKSTOCK_USDT', 'jpstocks'], ['TAIYOYUDENSTOCK_USDT', 'jpstocks'], ['POPMARTSTOCK_USDT', 'hkstocks']],
+      BINANCE: [['HANMIUSDT', 'KR_EQUITY'], ['FOOUSDT', 'COMMODITY']],
+    });
+    expect(['NCSKSOFTBANK2JPY', 'NCSKTAIYOYUDEN2JPY', 'NCSKPOPMART2HKD', 'NCSKHANMI2KRW'].map((c) => getAssetClass(c, 'BINGX')))
+      .toEqual(['INTL_EQUITY', 'INTL_EQUITY', 'HK_EQUITY', 'KR_EQUITY']);
+    expect(getAssetClass('NCSKFOO2CAD', 'BINGX')).toBe('EQUITY'); // still a stock: another family's class is refused
+  });
+
+  it('it also speaks for the name, is counted in a vote, and takes its static name', () => {
+    _loadVenueRecordsForTest({
+      BINGX: [['NCSKNINTENDO2JPY-USDT', 'JP_STOCK'], ['NCSKAAA2JPY-USDT', 'zone9'], ['NCSKBBB2HKD-USDT', 'zone9'], ['NCSKCCC2KRW-USDT', 'zone9'],
+        ['NCSKDDD2JPY-USDT', '7'], ['NCSKSOFTBANK2JPY-USDT', '7'], ['NCSKKIOXIA2JPY-USDT', 'NCSK']],
+      BYBIT: [['NINTENDOUSDT', 'stock']],
+      GATE: [['AAA_USDT', 'stocks'], ['BBB_USDT', 'stocks'], ['CCC_USDT', 'stocks'], ['DDD_USDT', 'stocks']],
+    });
+    expect(getAssetClass('NINTENDO', 'BYBIT')).toBe('INTL_EQUITY');
+    expect(_getAssetClassLedgerForTest()!.labels.find((l) => l.label === 'zone9')).toMatchObject({ cls: 'EQUITY', by: 'vote', found: 3 });
+    expect(_getAssetClassLedgerForTest()!.labels.find((l) => l.label === '7')).toMatchObject({ cls: null, found: 1 });
+    expect(['NCSKDDD2JPY', 'NCSKSOFTBANK2JPY', 'NCSKKIOXIA2JPY'].map((c) => getAssetClass(c, 'BINGX'))).toEqual(['EQUITY', 'INTL_EQUITY', 'INTL_EQUITY']);
+  });
+
+  it('a name that is not on the list stays closed: its past calls keep their tier', () => {
+    expect(getAssetClass('NCSKSOFTBANK2JPY', 'BINGX')).toBeNull(); // before the first read
+    _loadVenueRecordsForTest({
+      BINGX: [['NCSKTSLA2USD-USDT', 'NCSK']],
+      MEXC: [['TAIYOYUDENSTOCK_USDT', 'jpstocks']],
+      BITGET: [['TAIYOYUDENUSDT', 'isRwa'], ['SOFTBANKUSDT', 'isRwa']],
+    });
+    expect(getAssetClass('TAIYOYUDEN', 'BITGET')).toBe('INTL_EQUITY');
+    for (const coin of ['NCSKTAIYOYUDEN2JPY', 'NCSKSOFTBANK2JPY']) {
+      expect([getAssetClass(coin, 'BINGX'), getAssetClass(coin), getTradFiClass(coin, 'BINGX')], coin).toEqual([null, null, null]);
+    }
+  });
+
+  it('the index, commodity and currency wrappers open for USD alone', () => {
+    _loadVenueRecordsForTest({
+      BINGX: [['NCSIAAA2JPY-USDT', 'NCSI'], ['NCCOBBB2JPY-USDT', 'NCCO'], ['NCFXEUR2JPY-USDT', 'NCFX'], ['NCFXGBP2USD-USDT', 'NCFX']],
+      BITGET: [['AAAUSDT', 'isRwa'], ['BBBUSDT', 'isRwa'], ['EURUSDT', 'isRwa'], ['GBPUSDT', 'isRwa']],
+    });
+    expect(['NCSIAAA2JPY', 'NCCOBBB2JPY', 'NCFXEUR2JPY'].map((c) => getAssetClass(c, 'BINGX'))).toEqual(['INDEX', 'COMMODITY', 'FX']);
+    expect(['AAA', 'BBB', 'EUR', 'GBP'].map((c) => getAssetClass(c, 'BITGET'))).toEqual(['EQUITY', 'EQUITY', 'EQUITY', 'FX']);
+  });
+});
+
 describe('engine — degradation', () => {
   it('cold: the STATIC seed floor; the deny-list still applies', () => {
     expect(_getAssetClassState().warm).toBe(false);
