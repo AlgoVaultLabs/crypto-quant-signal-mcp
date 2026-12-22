@@ -136,13 +136,15 @@ export function offSiteHrefs(e: EvidencedEntry): string[] {
 }
 
 /**
- * R1–R4 and R14 over a set of rows. `renderText` is injected because the ONE derivation of reader-visible
- * row text is `renderedRowText()` in scripts/check-mcp-client-copy.mjs — a second copy here would
- * be a second thing that can disagree with what the copy gate sees.
+ * R1–R4, R14 and R16 over a set of rows: what the emitter refuses to publish. `renderText` is
+ * injected because the ONE derivation of reader-visible row text is `renderedRowText()` in
+ * scripts/check-mcp-client-copy.mjs — a second copy here would be a second thing that can
+ * disagree with what the copy gate sees.
  */
 export function evidenceProblems(
   entries: readonly EvidencedEntry[],
   renderText: (e: EvidencedEntry) => string,
+  nameExempt: Readonly<Record<string, string>> = VENDOR_NAME_EXEMPT,
 ): EvidenceProblem[] {
   const out: EvidenceProblem[] = [];
   for (const e of entries) {
@@ -178,6 +180,7 @@ export function evidenceProblems(
       }
     }
   }
+  out.push(...vendorNameProblems(entries, nameExempt));
   return out;
 }
 

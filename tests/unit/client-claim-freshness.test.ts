@@ -260,11 +260,11 @@ describe('client-claim-freshness — declarations the rest of the estate reads',
   it('the retired arms stay retired: no mcp-token SOURCE arm, no kind-keyed vendor table', () => {
     // A4: the evidence arm strictly supersedes the token count. A5: the vendor arm is keyed on the
     // CLAIM (npmScopeAbsence), so the kind-keyed table and its hand-maintained reasons are gone.
-    expect(SRC).not.toMatch(/^def source_arm\(/m);
+    expect(SRC).not.toMatch(/^def source_arm\b/m);
     expect(SRC).not.toMatch(/^VENDOR_SCOPE\b/m);
     expect(SRC).not.toMatch(/^VENDOR_SCOPE_REASON\b/m);
     expect(SRC).not.toMatch(/^VENDOR_ARTIFACT_KINDS\b/m);
-    expect(SRC).not.toMatch(/^def parse_rows\(/m);
+    expect(SRC).not.toMatch(/^def parse_rows\b/m);
     expect(SRC).toContain('npmScopeAbsence');
   });
 

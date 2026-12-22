@@ -99,7 +99,9 @@ function fixtureRow(over: Partial<EvidencedEntry> = {}): EvidencedEntry {
   } as EvidencedEntry;
 }
 
-const rules = (entries: EvidencedEntry[]) => evidenceProblems(entries, render).map((p) => p.rule);
+/** The fixture row has no vendor; R16 has its own fixtures below. */
+const FIXTURE_NAME_EXEMPT = { fixture: 'a fixture row, with no vendor product to be renamed' };
+const rules = (entries: EvidencedEntry[]) => evidenceProblems(entries, render, FIXTURE_NAME_EXEMPT).map((p) => p.rule);
 
 describe('vacuity — the corpus this test binds is not empty', () => {
   it('mcp-clients has rows and anchors', () => {
@@ -108,7 +110,7 @@ describe('vacuity — the corpus this test binds is not empty', () => {
   });
 });
 
-describe('the real SoT satisfies R1–R4', () => {
+describe('the real SoT satisfies every rule the emitter runs', () => {
   it('evidenceProblems() reports nothing for any mcp-clients row', () => {
     const problems = evidenceProblems(ENTRIES, render);
     expect(problems, problems.map((p) => `${p.rule} ${p.slug}: ${p.detail}`).join('\n')).toEqual([]);
@@ -444,7 +446,7 @@ describe('R14 — a link we send a reader to is an evidence anchor', () => {
   const link = (href: string) => `<p>Edit <code>~/.fixture/config.toml</code> &rarr; save. <a href="${href}">Listing</a></p>`;
 
   it('the removed row\'s unanchored listing link fires, naming slug and href', () => {
-    const problems = evidenceProblems([fixtureRow({ walkthroughHtml: link(LISTING) })], render);
+    const problems = evidenceProblems([fixtureRow({ walkthroughHtml: link(LISTING) })], render, FIXTURE_NAME_EXEMPT);
     expect(problems.map((p) => p.rule)).toEqual(['R14']);
     expect(problems[0].slug).toBe('fixture');
     expect(problems[0].detail).toContain(LISTING);
@@ -517,6 +519,11 @@ describe('R16 — a row names its product as its vendor does', () => {
     expect(r16([fixtureRow({ vendorName: { ...NAME, text: '' } })]).length).toBeGreaterThan(0);
     expect(r16([fixtureRow({ displayName: 'Fixture  App', vendorName: { ...NAME, text: 'Fixture  App' } })])).toHaveLength(1);
     expect(r16([fixtureRow({ vendorName: { ...NAME, source: 'http://vendor.example/product' } })])).toHaveLength(1);
+  });
+
+  it('evidenceProblems() carries R16, so the emitter refuses a document whose row lost its name', () => {
+    const unnamed = ENTRIES.map((e) => (e.slug === 'cursor' ? { ...e, vendorName: undefined } : e));
+    expect(evidenceProblems(unnamed, render).map((p) => `${p.rule} ${p.slug}`)).toEqual(['R16 cursor']);
   });
 
   it('fires on a stale exemption and on one that names no row', () => {
