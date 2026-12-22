@@ -2,8 +2,9 @@
 """client-claim-freshness.py — v2: confirm every rendered claim against the live page that makes it true.
 
 Built by OPS-CLIENT-CLAIM-FRESHNESS-W1 (v1, 2026-08-28); arms rebuilt by OPS-CLIENT-CLAIM-EVIDENCE-W1 CH2.
-Since OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 it pages nobody: it counts each row's failed nights in its state
-file, and client-route-switch.py decides from them and owns the CLIENT_CLAIM_DRIFT page.
+Since OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 it counts each row's failed nights in its state file, and
+client-route-switch.py decides from them and owns the CLIENT_CLAIM_DRIFT page. This script sends that
+page in one case only: a row needed a switch and client-route-switch.py has gone silent.
 
 ── What v1 measured, and why its arms are gone ──────────────────────────────────────────────
 v1 aged a hand-typed `verifiedAt` (AGE arm) and counted the token `mcp` on each row's `source`
@@ -72,6 +73,19 @@ often the script runs on it. A `confirmed` run sets the count back to 0. `source
 other schema reads as zero failed nights. `judged` says how many rows this run judged confirmed,
 contradicted or stale. A run whose row count moved counts no night and judged none.
 
+── A silent switch script: the one page this script sends ───────────────────────────────────
+A switch script that crashes on every run can page nobody, so this one looks at its state file. It sends
+CLIENT_CLAIM_DRIFT when a row stood at three failed nights in the previous result and client-route-switch.py
+has not finished a full run since, or no finished run can be read from its state file. A full run is one
+that read all three of its sources. No page when:
+  * no row stood at three failed nights, however long the switch script has been silent;
+  * the row is confirmed again tonight: its setup steps are right;
+  * the last full run saw the row on the safe line: it switched, and a row may fail for months after that
+    with nothing left to do;
+  * the previous result is from the same date: that script has not had its turn yet.
+It never clears the page. The switch script's next healthy run does. The check changes neither the
+verdict token nor the exit code, and it writes one `SWITCH:` line on every run.
+
 ── Contract ─────────────────────────────────────────────────────────────────────────────────
 Row state = the strongest of: evidence (contradicted | unreachable | indeterminate | confirmed)
 and age (stale), in this precedence:
@@ -103,6 +117,8 @@ Unverifiable rows and moved sources are reported on their own line and never cou
 ── Env / test seams ─────────────────────────────────────────────────────────────────────────
   CLIENT_CLAIM_LOG            log path            CLIENT_CLAIM_STATE      state file path
   CLIENT_CLAIM_TODAY          freeze "today" (YYYY-MM-DD)
+  CLIENT_ROUTE_SWITCH_STATE   the state file of client-route-switch.py
+  TG_WRAPPER                  the alert wrapper; ALGOVAULT_TG_TEST_INERT=1 makes the real one inert
   CLIENT_CLAIM_AGE_DAYS       threshold override — a DOCUMENTED TEST SEAM ONLY. Changing the
                               shipped threshold means editing AGE_THRESHOLD_DAYS above and
                               rewriting the justification, not setting this in a crontab.
@@ -118,6 +134,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -130,6 +147,16 @@ from pathlib import Path
 LOG = os.environ.get("CLIENT_CLAIM_LOG", "/var/log/algovault-client-claim-freshness.log")
 STATE = os.environ.get("CLIENT_CLAIM_STATE",
                        "/var/lib/algovault-monitoring/client-claim-freshness-state.json")
+
+# The page, the switch script's state file and its log: client-route-switch.py's own names for them, held
+# together by tests/unit/client-route-switch.test.ts.
+ALERT_ID = "CLIENT_CLAIM_DRIFT"
+WRAPPER = os.environ.get("TG_WRAPPER", "/opt/algovault-monitoring/send_telegram.sh")
+SWITCH_STATE = os.environ.get("CLIENT_ROUTE_SWITCH_STATE",
+                              "/var/lib/algovault-monitoring/client-route-switch-state.json")
+SWITCH_LOG = "/var/log/algovault-client-route-switch.log"
+NIGHTS_TO_SAFE = 3  # threshold-exempt: Mr.1's rule, three failed nights; a policy, not a measurement
+RECOMMENDED_WAVE = "OPS-CLIENT-ROUTE-AUTO-SWITCH-W{NEXT}"
 
 # See the AGE THRESHOLD paragraph in the module docstring.
 AGE_THRESHOLD_DAYS = max(1, int(os.environ.get("CLIENT_CLAIM_AGE_DAYS", "150")))
@@ -728,6 +755,85 @@ def write_state(token, row_count, kept):
         log("state file unwritable at %s: %s (verdict still reported)" % (STATE, e))
 
 
+# ── a silent switch script ───────────────────────────────────────────────────────────────────
+
+def last_full_run():
+    """(when, slugs it saw on the safe line, None), or (None, no slugs, why no finished run can be read)."""
+    try:
+        full = json.loads(Path(SWITCH_STATE).read_text(encoding="utf-8"))["full_run"]
+        if full is None:
+            return None, set(), "its state file holds no finished run"
+        return utc(full["at"]), set(full["safe"]), None
+    except FileNotFoundError:
+        return None, set(), "its state file is missing"
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return None, set(), "its state file cannot be read (%s: %s)" % (type(e).__name__, e)
+
+
+def utc(text):
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def failing(nights):
+    return {key for key, n in nights.items() if n["failed"] >= NIGHTS_TO_SAFE}
+
+
+def build_page(rows, nights, at, why):
+    """Which rows, for how many nights, and since when the switch script has not finished a run."""
+    one = len(rows) == 1
+    old_steps = "%s old setup steps" % ("its" if one else "their")
+    if at:
+        since = ["The switch script has not finished a run since %s." % at.strftime("%Y-%m-%d %H:%M UTC"),
+                 "At that run the public pages still showed %s." % old_steps]
+    else:
+        since = ["No finished run of the switch script is on record: %s." % why,
+                 "The public pages most likely still show %s." % old_steps]
+    return "\n".join(
+        ["\U0001F6D1 %s" % ALERT_ID, "",
+         "%d client row%s failed the nightly check for %d nights or more and should show the safe line by now."
+         % (len(rows), "" if one else "s", NIGHTS_TO_SAFE),
+         "Affected row slug%s: %s" % ("" if one else "s", ", ".join(key.split("/", 1)[1] for key in rows)), ""]
+        + ["  %s: %d failed nights (%s)" % (key.split("/", 1)[1], nights[key]["failed"], nights[key]["why"]) for key in rows]
+        + [""] + since + ["Until it finishes one, no row can switch by itself.", "",
+                          "Action: dispatch %s via Cowork -> Claude Code" % RECOMMENDED_WAVE,
+                          "Source log: %s" % SWITCH_LOG])
+
+
+def send_page(body):
+    """Hand the page to the wrapper, which owns severity, cooldown and the inert switch."""
+    proc = subprocess.run([WRAPPER, ALERT_ID, "CRITICAL_PERSISTENT", "-"], input=body.encode("utf-8"),
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    log("SWITCH: wrapper exit=%d out=%s"
+        % (proc.returncode, proc.stdout.decode("utf-8", "replace").strip()[:160]))
+
+
+def watch_switch(prev, tonight=None):
+    """Page when a row needed a switch and the switch script has gone silent (see the module docstring).
+    `tonight` is None when this run judged no row at all. It never raises: the verdict is not its business."""
+    try:
+        before = prior_nights(prev)
+        nights = before if tonight is None else tonight
+        rows = sorted(failing(before) & failing(nights))
+        if not rows:
+            return log("SWITCH: no row stands at %d failed nights since the last result" % NIGHTS_TO_SAFE)
+        since = utc(prev["ts"])
+        if since.date() >= today():
+            return log("SWITCH: the last result is from this date too; the switch script has not had its turn")
+        at, safe, why = last_full_run()
+        if at and at > since:
+            return log("SWITCH: it finished a run at %s, after the last result" % at.strftime("%Y-%m-%d %H:%M UTC"))
+        rows = [key for key in rows if key.split("/", 1)[1] not in safe]
+        if not rows:
+            return log("SWITCH: silent since the last result, and every failing row is on the safe line already")
+        log("SWITCH: silent since the last result (%s), with %s still to switch — paging"
+            % (why or "last full run %s" % at.strftime("%Y-%m-%d %H:%M UTC"), ", ".join(rows)))
+        send_page(build_page(rows, nights, at, why))
+    except (OSError, subprocess.SubprocessError) as e:
+        log("SWITCH: the page could not be handed over (%s: %s)" % (type(e).__name__, e))
+    except Exception as e:  # noqa: BLE001 — a fault here may not cost the run its verdict
+        log("SWITCH: could not be judged (%s: %s)" % (type(e).__name__, e))
+
+
 # ── orchestration ────────────────────────────────────────────────────────────────────────────
 
 def evaluate(rows, ref_day, fetch_fn, scope_fn, prior):
@@ -784,6 +890,7 @@ def run(rows, ref_day, fetch_fn, scope_fn, prev_state):
 
 
 def main():
+    prev = {}
     try:
         prev = read_state()
         buster = str(int(time.time()))
@@ -800,14 +907,17 @@ def main():
                sum(1 for r in rows if r["vendorName"]), AGE_THRESHOLD_DAYS, STATE))
         verdicts, token, kept = run(rows, today(), fetch, scope_packages, prev)
         write_state(token, len(verdicts), kept)
+        watch_switch(prev, kept["nights"])
         print("CLIENT_CLAIM_FRESHNESS_VERDICT=%s" % token)
         return _token_exit_map()[token]
     except Indeterminate as e:
         log("INDETERMINATE: %s" % e)
+        watch_switch(prev)
         print("CLIENT_CLAIM_FRESHNESS_VERDICT=INDETERMINATE")
         return _token_exit_map()["INDETERMINATE"]
     except Exception as e:  # noqa: BLE001 — an unexpected fault verified nothing either
         log("INDETERMINATE: %s: %s" % (type(e).__name__, e))
+        watch_switch(prev)
         print("CLIENT_CLAIM_FRESHNESS_VERDICT=INDETERMINATE")
         return _token_exit_map()["INDETERMINATE"]
 
@@ -827,10 +937,11 @@ def self_test():
     the corpus parser over real JSON text, the match space over real HTML/JSON fragments. Assertions
     that would RAISE are wrapped — an assertion that aborts the suite is a crash, not an assertion.
     """
-    global LOG, STATE
+    global LOG, STATE, SWITCH_STATE, WRAPPER
     tmp = tempfile.mkdtemp(prefix="client-claim-selftest-")
     LOG = os.path.join(tmp, "selftest.log")
     STATE = os.path.join(tmp, "state.json")
+    SWITCH_STATE, WRAPPER = os.path.join(tmp, "switch.json"), os.path.join(tmp, "wrapper.sh")
 
     failures, ran = [], []
 
@@ -1207,6 +1318,37 @@ def self_test():
           lambda: x(night(DARK, {}, "2026-12-20", corpus(11) + [row(slug="x", verified="2020-01-01")]))["why"]
           == WHY_UNREAD == "its page could not be read for %d days" % AGE_THRESHOLD_DAYS)
 
+    # ── a silent switch script ──────────────────────────────────────────────────────────────
+    sent = os.path.join(tmp, "sent")
+    Path(WRAPPER).write_text("#!/usr/bin/env bash\nprintf '%s ' \"$@\" >> " + sent + "\ncat >> " + sent + "\n")
+    os.chmod(WRAPPER, 0o755)
+
+    def pages(full, before=3, tonight=4, ts="2020-01-03T02:19:00Z"):
+        """What the wrapper got. `full`: the switch script's last full run, raw text, or None for no file."""
+        state_of = lambda n: {"mcp-clients/x": {"failed": n, "counted": ts[:10], "why": WHY_COMMAND, "sourceGone": False}}
+        for f in (sent, SWITCH_STATE):
+            if os.path.exists(f):
+                os.remove(f)
+        if full is not None:
+            Path(SWITCH_STATE).write_text(full if isinstance(full, str) else json.dumps({"full_run": full}))
+        watch_switch({"schema": STATE_SCHEMA, "ts": ts, "nights": state_of(before)}, state_of(tonight))
+        return Path(sent).read_text() if os.path.exists(sent) else ""
+
+    LIVE, SILENT = {"at": "2020-01-03T06:43:00Z", "safe": []}, {"at": "2020-01-02T12:43:00Z", "safe": []}
+    check("silent switch script + failing row -> one page: the row, and since when",
+          lambda: pages(SILENT).startswith(ALERT_ID + " CRITICAL_PERSISTENT - ") and pages(SILENT).count(ALERT_ID) == 2
+          and "Affected row slug: x\n" in pages(SILENT) and "not finished a run since 2020-01-02 12:43 UTC" in pages(SILENT))
+    check("live switch script + failing row -> none", lambda: pages(LIVE) == "")
+    check("silent switch script, no failing row -> none, with or without a state file",
+          lambda: [pages(SILENT, before=2, tonight=3), pages(None, before=2, tonight=3)] == ["", ""])
+    check("failing row + a missing, broken or empty state file -> a page that says which",
+          lambda: "its state file is missing" in pages(None) and "holds no finished run" in pages('{"full_run": null}')
+          and all("cannot be read" in pages(t) for t in ("{", "[]", "{}", '{"full_run": {"at": "x", "safe": []}}')))
+    check("the last full run saw the row on the safe line -> none", lambda: pages(dict(SILENT, safe=["x"])) == "")
+    check("the row is confirmed again tonight -> none", lambda: pages(SILENT, tonight=0) == "")
+    check("the last result is from this very date -> none",
+          lambda: pages(SILENT, ts=today().isoformat() + "T00:00:00Z") == "")
+
     # ── the lines the log carries ───────────────────────────────────────────────────────────
     line = render_row_line(v10)
     check("the per-row line is POSITIVE: slug, kind, stamp, confirmation, age, state, per-anchor verdicts",
@@ -1234,8 +1376,10 @@ def self_test():
     check("the token is line-anchored — never embedded mid-line",
           lambda: all(not before.rstrip("\n").split("\n")[-1].strip().startswith(("log(", "#"))
                       for before in src_text.split('"CLIENT_CLAIM_FRESHNESS_VERDICT=')[:-1]))
-    check("it can neither send nor clear a page: that is client-route-switch.py's",
-          lambda: not re.search(r"^(import|from) sub" + r"process|^ALERT" + r"_ID\b", src_text, re.M))
+    check("every exit path of main() watches the switch script before it prints its token",
+          lambda: main_body.count("        watch_switch(prev") == 3)
+    check("it sends one page from one place and never clears it: that is client-route-switch.py's",
+          lambda: src_text.count("sub" + "process.run(") == 1 and "--cl" + "ear" not in src_text)
 
     n = len(ran)
     ok = not failures and n >= _SELF_TEST_MIN_CHECKS
@@ -1271,7 +1415,7 @@ def _raises(exc, fn):
 # Floor, not a target — set to the ACTUAL check count so removing any scenario trips it. Raise it
 # when scenarios are added; it exists so a suite that stops running its scenarios cannot report a
 # confident pass over nothing.
-_SELF_TEST_MIN_CHECKS = 117  # threshold-exempt: how many scenarios ran, not a clock or a rate
+_SELF_TEST_MIN_CHECKS = 125  # threshold-exempt: how many scenarios ran, not a clock or a rate
 
 
 if __name__ == "__main__":

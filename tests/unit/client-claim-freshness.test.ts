@@ -27,8 +27,9 @@
  *   · `owed-read-client-claim-first-night.py` judges the first nightly run after the install. Its tests
  *     live here because its input is this canary's log: the last one feeds it a log the canary wrote.
  *
- * OPS-CLIENT-ROUTE-AUTO-SWITCH-W1: the canary counts failed nights per row and pages nobody. Its state
- * file is what `client-route-switch.py` decides from, and that script owns CLIENT_CLAIM_DRIFT.
+ * OPS-CLIENT-ROUTE-AUTO-SWITCH-W1: the canary counts failed nights per row. Its state file is what
+ * `client-route-switch.py` decides from, and that script owns CLIENT_CLAIM_DRIFT. The canary sends the
+ * same page in one case only: a row stands at three failed nights and that script has gone silent.
  *
  * SPAWN BUDGET DECLARED — every block here shells out to `python3`, and
  * `scripts/check-test-budget.mjs` blocks a spawning block that declares none. The budget sits in
@@ -36,7 +37,7 @@
  * the callback, so `it(name, fn, 20_000)` declares nothing.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -62,7 +63,7 @@ function tokenLines(stdout: string): string[] {
  * run may READ (confirmations); writes are stubbed so no run can leak state into the next — unless
  * the caller passes its own `statePath`, which asks for the real write_state across several runs.
  */
-function runMain(fetchPy: string, opts: { state?: object; statePath?: string; extra?: string; log?: string; day?: string } = {}) {
+function runMain(fetchPy: string, opts: { state?: object; statePath?: string; extra?: string; log?: string; day?: string; env?: Record<string, string> } = {}) {
   const statePath = opts.statePath ?? path.join(TMP, `state-${Math.random().toString(36).slice(2)}.json`);
   if (opts.state) writeFileSync(statePath, JSON.stringify(opts.state));
   const code = [
@@ -82,6 +83,9 @@ function runMain(fetchPy: string, opts: { state?: object; statePath?: string; ex
       CLIENT_CLAIM_TODAY: opts.day ?? '2026-09-29',
       CLIENT_CLAIM_STATE: statePath,
       CLIENT_CLAIM_LOG: opts.log ?? path.join(TMP, 'run.log'),
+      CLIENT_ROUTE_SWITCH_STATE: path.join(TMP, 'no-switch-state.json'),
+      TG_WRAPPER: path.join(TMP, 'no-wrapper.sh'),
+      ...opts.env,
     },
   });
 }
@@ -225,8 +229,20 @@ describe('client-claim-freshness — exit-code contract, through the real main()
 });
 
 describe('client-claim-freshness — declarations the rest of the estate reads', () => {
-  it('it can neither send nor clear a page: no alert id, no wrapper, no process of any kind', () => {
-    expect(SRC).not.toMatch(/ALERT_ID|send_telegram|TG_WRAPPER|\bsubprocess\b|os\.(system|popen|exec|spawn)/);
+  it('it starts one program, the alert wrapper, from one place, and it never clears a page', () => {
+    expect(SRC.match(/\bsubprocess\.(?!PIPE|STDOUT|SubprocessError)\w+/g)).toEqual(['subprocess.run']);
+    expect(SRC).toContain('subprocess.run([WRAPPER, ALERT_ID, "CRITICAL_PERSISTENT", "-"], input=');
+    expect(SRC).not.toMatch(/os\.(system|popen|exec|spawn)|["']--clear/);
+  });
+
+  it('the registries name it as the second sender of that page', () => {
+    const json = (f: string) => JSON.parse(readFileSync(path.join(REPO, 'ops/monitoring', f), 'utf8'));
+    const senders = json('monitoring-inventory.json').artifacts
+      .filter((a: { alert_ids?: string[] }) => a.alert_ids?.includes('CLIENT_CLAIM_DRIFT')).map((a: { artifact: string }) => a.artifact);
+    expect(senders.sort()).toEqual(['ops/monitoring/client-claim-freshness.py', 'ops/monitoring/client-route-switch.py']);
+    const alert = json('alert-registry.json').alerts.find((a: { alert_id: string }) => a.alert_id === 'CLIENT_CLAIM_DRIFT');
+    expect(alert.owner).toBe('ops/monitoring/client-route-switch.py');
+    expect(alert.notes).toContain('SECOND SENDER: ops/monitoring/client-claim-freshness.py');
   });
 
   it('the CORPUS line names the SAME corpus and path as the TS contract (identifier lock)', () => {
@@ -393,6 +409,110 @@ describe('client-claim-freshness — failed nights, through the real state file'
   });
 });
 
+describe('client-claim-freshness — the switch script went silent, through the real main()', () => {
+  type Pages = Record<string, [number, string, string?]>;
+  const BROKEN: Pages = { 'page/row3': [200, '<p>nothing here</p>'] };
+  const WHY = 'its page no longer has the command we print';
+  const entry = (n: number) =>
+    ({ failed: n, counted: n ? '2026-12-24' : null, why: n ? WHY : null, sourceGone: false });
+
+  /**
+   * The night of 25 December. The previous result is from the 24th, 02:19 UTC, with row3 at `failed`
+   * nights; `full` is the switch script's last full run and the rows it saw on the safe line.
+   */
+  function night(o: { failed?: number; ts?: string; full?: { at: string; safe: string[] } | null | string; pages?: Pages; sot?: string; why?: string; wrapper?: string } = {}) {
+    const id = Math.random().toString(36).slice(2);
+    const [state, switchState, wrapper, calls] = ['state.json', 'switch.json', 'wrapper.sh', 'calls'].map((f) => path.join(TMP, `${id}-${f}`));
+    const row3 = { ...entry(o.failed ?? 3), ...(o.why ? { why: o.why } : {}) };
+    writeFileSync(state, JSON.stringify({
+      schema: 3, verdict: 'FAIL', row_count: 12, judged: 12, ts: o.ts ?? '2026-12-24T02:19:07Z', reason: 'r', confirmations: {},
+      nights: { 'mcp-clients/row3': row3, 'mcp-clients/row4': entry(0) },
+    }));
+    if (o.full !== undefined) {
+      writeFileSync(switchState, typeof o.full === 'string' ? o.full
+        : JSON.stringify({ schema: 1, last_usable: '2026-12-24T02:19:07Z', due: {}, request: null, full_run: o.full }));
+    }
+    writeFileSync(wrapper, `#!/usr/bin/env bash\n{ printf '%s|' "$@"; cat; echo; echo =====; } >> ${calls}\n`);
+    chmodSync(wrapper, 0o755);
+    const r = runMain(o.sot === undefined ? fetcher(fakeCorpus(12, '2026-09-01'), o.pages ?? BROKEN) : `def _f(url, timeout=30): return 503, "", "", url\nm.fetch = _f`, {
+      statePath: state, day: '2026-12-25', env: { CLIENT_ROUTE_SWITCH_STATE: switchState, TG_WRAPPER: o.wrapper ?? wrapper },
+    });
+    expect(tokenLines(r.stdout), r.stderr).toHaveLength(1);
+    const sent = existsSync(calls) ? readFileSync(calls, 'utf8').split('=====\n').filter(Boolean) : [];
+    return { ...r, sent, token: tokenLines(r.stdout)[0].split('=')[1] };
+  }
+  const LIVE = { at: '2026-12-24T12:43:00Z', safe: [] as string[] };
+  const SILENT = { at: '2026-12-23T12:43:00Z', safe: [] as string[] };
+
+  it('a silent script and a failing row: one page, with the row and since when', { timeout: 30_000 }, () => {
+    const r = night({ full: SILENT });
+    expect(r.sent).toHaveLength(1);
+    const [first, ...body] = r.sent[0].split('\n');
+    expect(first).toBe('CLIENT_CLAIM_DRIFT|CRITICAL_PERSISTENT|-|\u{1F6D1} CLIENT_CLAIM_DRIFT');
+    expect(body).toContain('Affected row slug: row3');
+    expect(r.sent[0]).toContain('1 client row failed the nightly check for 3 nights or more and should show the safe line by now.');
+    expect(r.sent[0]).toContain(WHY);
+    expect(r.sent[0]).toContain('The switch script has not finished a run since 2026-12-23 12:43 UTC.\nAt that run the public pages still showed its old setup steps.');
+    expect(r.sent[0]).toContain('Action: dispatch OPS-CLIENT-ROUTE-AUTO-SWITCH-W{NEXT} via Cowork -> Claude Code');
+    expect([r.token, r.status]).toEqual(['FAIL', 0]);
+  });
+
+  it('a live script and a failing row: none', { timeout: 30_000 }, () => {
+    const r = night({ full: LIVE });
+    expect(r.sent).toEqual([]);
+    expect(r.stdout).toMatch(/SWITCH: .*2026-12-24 12:43 UTC/);
+  });
+
+  it('a silent script and no failing row: none, however long it has been silent', { timeout: 60_000 }, () => {
+    const old = { at: '2026-06-01T12:43:00Z', safe: [] };
+    expect(night({ full: old, failed: 2 }).sent).toEqual([]);
+    expect(night({ full: old, failed: 0, pages: {} }).sent).toEqual([]);
+    expect(night({ failed: 2 }).sent).toEqual([]);
+  });
+
+  it('a failing row and a state file that is missing, unreadable or has no full run in it: a page', { timeout: 60_000 }, () => {
+    expect(night().sent[0]).toMatch(/its state file is missing/);
+    for (const full of ['{broken', '[]', '{"schema": 1}', '{"schema": 1, "full_run": {"at": "yesterday", "safe": []}}', '{"schema": 1, "full_run": {"at": "2026-12-24T12:43:00Z"}}']) {
+      const r = night({ full });
+      expect(r.sent, full).toHaveLength(1);
+      expect(r.sent[0]).toMatch(/Affected row slug: row3\n/);
+      expect(r.sent[0]).toMatch(/its state file cannot be read/);
+    }
+    expect(night({ full: null }).sent[0]).toMatch(/its state file holds no finished run/);
+  });
+
+  it("the rehearsal's hand-set nights with a live script: none", { timeout: 60_000 }, () => {
+    const planned = { failed: 3, why: 'a planned one-day test', full: { at: '2026-12-24T12:43:00Z', safe: ['row3'] } };
+    expect(night({ ...planned, pages: {} }).sent).toEqual([]);
+    expect(night(planned).sent).toEqual([]);
+  });
+
+  it('a row that already stands on the safe line needs no switch, so a silent script is no page', { timeout: 30_000 }, () => {
+    const r = night({ failed: 40, full: { ...SILENT, safe: ['row3'] } });
+    expect(r.sent).toEqual([]);
+    expect(r.stdout).toMatch(/SWITCH: .*safe line/);
+  });
+
+  it("a row that tonight's page confirms again is not failing: its steps are right", { timeout: 30_000 }, () => {
+    expect(night({ full: SILENT, pages: {} }).sent).toEqual([]);
+  });
+
+  it('a night on which it could read nothing itself still tells on the script', { timeout: 30_000 }, () => {
+    const r = night({ full: SILENT, sot: 'unreadable' });
+    expect([r.token, r.status, r.sent.length]).toEqual(['INDETERMINATE', 3, 1]);
+  });
+
+  it('a second run on the same date is not a night the script has missed', { timeout: 30_000 }, () => {
+    expect(night({ full: SILENT, ts: '2026-12-25T02:19:07Z' }).sent).toEqual([]);
+  });
+
+  it('a wrapper that fails changes neither the verdict nor the count', { timeout: 30_000 }, () => {
+    const r = night({ full: SILENT, wrapper: '/nonexistent/send_telegram.sh' });
+    expect([r.token, r.status]).toEqual(['FAIL', 0]);
+    expect(r.stdout).toMatch(/SWITCH: the page could not be handed over/);
+  });
+});
+
 describe('client-claim-freshness — the self-test can fail', () => {
   // Each mutation removes one rule from a copy of the script. A suite that stays green without the
   // rule does not test it. The anchor text must occur exactly once, or the mutation proves nothing.
@@ -402,6 +522,10 @@ describe('client-claim-freshness — the self-test can fail', () => {
     ['a date counts once', '(0 if before["counted"] == day else 1)', '1'],
     ['schema 2 reads as zero', 'if (prev_state or {}).get("schema") != STATE_SCHEMA:', 'if not prev_state:'],
     ['a moved row count counts no night', 'if moved:', 'if False:'],
+    ['only a silent script is told on', 'if at and at > since:', 'if False:'],
+    ['a live script is never told on', 'if at and at > since:', 'if at:'],
+    ['a row on the safe line needs no switch', 'if key.split("/", 1)[1] not in safe', 'if True'],
+    ['only three failed nights count', 'n["failed"] >= NIGHTS_TO_SAFE', 'n["failed"] >= 1'],
   ];
   it.each(mutations)('turns red without %s', { timeout: 60_000 }, (_rule, from, to) => {
     expect(SRC.split(from).length - 1, `anchor text not unique: ${from}`).toBe(1);

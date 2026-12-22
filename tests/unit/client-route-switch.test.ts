@@ -3,6 +3,7 @@
  * languages. What each half does is in its own self-test; this file holds the halves together.
  *
  *   · client-claim-freshness.py writes the nights, client-route-switch.py reads them: one format;
+ *   · client-route-switch.py writes its last full run, client-claim-freshness.py reads that: one format;
  *   · the reasons a switch may carry are one closed list, written down on both sides;
  *   · a client the live pages do not show is named as such, and nothing else is;
  *   · the switch's self-test goes red when a rule is broken;
@@ -61,6 +62,7 @@ describe('client-route-switch — the self-test', () => {
     ['live is what the pages show, not the record', 'return live.get(slug, "absent") if live is not None else None', 'return record[slug]["state"] if record else None'],
     ['observe pushes nothing', 'if request and mode != "act":', 'if request and mode == "never":'],
     ['a row set by hand is never asked for', 'if rec["by"] != NIGHTLY or', 'if'],
+    ['a run that read less than everything is no full run', 'if not unread:', 'if True:'],
   ])('turns red without: %s', { timeout: 180_000 }, async (_rule, from, to) => {
     expect(SRC.split(from), 'the mutation must hit exactly one place').toHaveLength(2);
     const file = path.join(TMP, `mutant-${Math.random().toString(36).slice(2)}.py`);
@@ -100,6 +102,49 @@ describe('client-route-switch — both sides of each hand-over', () => {
     // Every row the switch may move is a row the checker judges: `by: nightly` is a promise.
     const nightly = Object.entries(RECORD.rows as Record<string, { by: string }>).filter(([, r]) => r.by === 'nightly').map(([slug]) => slug);
     expect(nightly.filter((slug) => !(slug in nights))).toEqual([]);
+  });
+
+  it("the checker reads the switch's last full run as the shipped switch writes it", { timeout: 60_000 }, () => {
+    const dir = mkdtempSync(path.join(TMP, 'full-'));
+    const wrapper = path.join(dir, 'wrapper.sh');
+    writeFileSync(wrapper, `#!/usr/bin/env bash\nprintf '%s\\n' "$1" >> ${dir}/calls\n`);
+    chmodSync(wrapper, 0o755);
+    const r = python(
+      [
+        'now = s.clock(); ago = lambda h: s.iso(now - datetime.timedelta(hours=h))',
+        'night = lambda ts, n: json.dumps({"schema": 3, "ts": ts, "row_count": 12, "judged": 12, "nights": {"mcp-clients/" + k: {"failed": v, "counted": "2026-12-01" if v else None, "why": s.REASONS[0] if v else None, "sourceGone": False} for k, v in n.items()}})',
+        'record = {"cline": {"state": "ok", "by": "nightly"}, "codex": {"state": "safe", "by": "nightly"}, "windsurf": {"state": "safe", "by": "nightly"}}',
+        's.read_record, s.read_live = lambda: record, lambda: {"cline": "ok", "codex": "safe"}',
+        'open(c.STATE, "w").write(night(ago(3), {"cline": 3, "codex": 3, "windsurf": 3}))',
+        'prev = c.read_state()',
+        'asked = lambda: (c.watch_switch(prev), len(open(' + JSON.stringify(`${dir}/calls`) + ').read().split()))[1]',
+        'open(' + JSON.stringify(`${dir}/calls`) + ', "w").close()',
+        'said = [asked()]',                                        // no state file yet
+        's.run("observe", now - datetime.timedelta(hours=1)); said.append(asked())', // a full run after the result
+        'full = json.load(open(s.STATE))["full_run"]',
+        's.read_live = lambda: (_ for _ in ()).throw(s.Unknown("503"))',
+        's.run("observe", now); said.append(asked())',              // an unread source keeps the earlier time
+        'kept = json.load(open(s.STATE))["full_run"]',
+        'prev = dict(prev, ts=ago(0.5)); said.append(asked())',     // …which is now older than the result
+        'names = ["NIGHTS_TO_SAFE", "ALERT_ID", "WRAPPER", "RECOMMENDED_WAVE"]',
+        'print(json.dumps({"said": said, "full": full, "kept": kept, "at": ago(1), "path": [s.STATE, c.SWITCH_STATE], "names": [[getattr(m, n) for n in names] for m in (s, c)]}))',
+      ].join('\n'),
+      { CLIENT_CLAIM_TODAY: '2099-01-01', CLIENT_CLAIM_STATE: path.join(dir, 'checker.json'), CLIENT_ROUTE_SWITCH_STATE: path.join(dir, 'switch.json'), TG_WRAPPER: wrapper },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    const got = r.json();
+    expect(got.full).toEqual({ at: got.at, safe: ['codex', 'windsurf'] });
+    expect(got.kept).toEqual(got.full);
+    expect(got.said).toEqual([1, 1, 1, 2]);
+    expect(got.path[0]).toBe(got.path[1]);
+    expect(got.names[0]).toEqual(got.names[1]);
+  });
+
+  it('both name the same files when nothing in the environment does', { timeout: 20_000 }, () => {
+    const unset = { CLIENT_CLAIM_STATE: undefined, CLIENT_ROUTE_SWITCH_STATE: undefined, TG_WRAPPER: undefined } as unknown as Record<string, string>;
+    const [a, b] = python('print(json.dumps([[s.STATE, s.CHECKER_STATE, s.WRAPPER, s.LOG], [c.SWITCH_STATE, c.STATE, c.WRAPPER, c.SWITCH_LOG]]))', unset).json();
+    expect(a).toEqual(b);
+    expect(a[0]).toBe('/var/lib/algovault-monitoring/client-route-switch-state.json');
   });
 
   it('every reason the checker can write is on the closed list', { timeout: 20_000 }, () => {

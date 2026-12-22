@@ -41,6 +41,9 @@ wanted, what is live and the last step reached. Or the last usable nightly resul
 hours old: two missed nights page, one never does, and a single vendor page that cannot be read is not a
 cause. It is cleared on every run in which nothing is due and the nightly result is usable. The wrapper
 owns the cooldown.
+A script that crashes cannot page. So the state file keeps the last full run, one that read all three
+sources, with the rows it saw on the safe line. client-claim-freshness.py sends this same page when a row
+stood at three failed nights and no full run came after. Only this script clears it.
 
 Verdict token: exactly one terminal
 `CLIENT_ROUTE_SWITCH_VERDICT=IN_SYNC|REQUESTED|WAITING|OVERDUE|INDETERMINATE`.
@@ -462,17 +465,21 @@ def read_state(now):
         if last is not None:
             last = {"attempt": int(last["attempt"]), "at": iso(when(last["at"])),
                     "rows": {slug: dict(r, state=r["state"]) for slug, r in last["rows"].items()}}
-        return {"last_usable": when(doc["last_usable"]), "due": due, "request": last}
+        full = doc["full_run"]
+        if full is not None:
+            full = {"at": iso(when(full["at"])), "safe": list(full["safe"])}
+        return {"last_usable": when(doc["last_usable"]), "due": due, "request": last, "full_run": full}
     except FileNotFoundError:
         log("STATE: none yet; the clock of the nightly result starts now")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         log("STATE: unreadable (%s: %s); starting over from now" % (type(e).__name__, e))
-    return {"last_usable": now, "due": {}, "request": None}
+    return {"last_usable": now, "due": {}, "request": None, "full_run": None}
 
 
-def write_state(last_usable, due, request):
+def write_state(last_usable, due, request, full_run):
     doc = {"schema": STATE_SCHEMA, "last_usable": iso(last_usable),
-           "due": {slug: {"wanted": d["wanted"], "since": d["since"]} for slug, d in due.items()}, "request": request}
+           "due": {slug: {"wanted": d["wanted"], "since": d["since"]} for slug, d in due.items()}, "request": request,
+           "full_run": full_run}
     tmp = "%s.tmp" % STATE
     Path(tmp).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, STATE)
@@ -514,7 +521,10 @@ def run(mode, now):
                 seen["push_failed"] = str(e)
                 log("REQUEST: not pushed — %s" % e)
 
-    write_state(last_usable, due, seen["request"])
+    full_run = before["full_run"]
+    if not unread:
+        full_run = {"at": iso(now), "safe": sorted(s for s in record if live_of(s, record, live) == SAFE)}
+    write_state(last_usable, due, seen["request"], full_run)
 
     overdue = {slug: d for slug, d in due.items() if now - when(d["since"]) > OVERDUE_AFTER}
     unusable = last_usable if nightly is None and now - last_usable > UNUSABLE_AFTER else None
@@ -658,6 +668,9 @@ def self_test():
 
             def paged(self):
                 return next((body for args, body in self.sent if args[0] == ALERT_ID), None)
+
+            def full(self):
+                return json.loads(Path(self.dir, "state.json").read_text(encoding="utf-8"))["full_run"]
 
             def cleared(self):
                 return [a for a, _ in self.sent if a[0] == "--clear"] != []
@@ -913,6 +926,32 @@ def _scenarios(check, World):
     check("a record with a state we do not know is not used", lambda: (
         w.nightly("2026-12-25T02:17:00Z", three).run("2026-12-25T06:43"), w.request()) == ("INDETERMINATE", None))
 
+    # ── the last full run, which the checker watches ──
+    w = World(cursor=(SAFE, NIGHTLY), windsurf=(SAFE, NIGHTLY))
+    check("a run that read all three sources is kept, with the rows it saw on the safe line", lambda: (
+        w.nightly("2026-12-25T02:17:00Z", {"cursor": 5, "windsurf": 5}).run("2026-12-25T06:43"), w.full())
+        == ("IN_SYNC", {"at": "2026-12-25T06:43:00Z", "safe": ["claude-desktop", "cursor", "windsurf"]}))
+    w.live["cursor"] = OK
+    check("a row whose record changed and whose page did not is not on the safe line", lambda: (
+        w.run("2026-12-25T06:53"), w.full()["safe"]) == ("WAITING", ["claude-desktop", "windsurf"]))
+    w.live["cursor"] = SAFE
+    w.run("2026-12-25T07:03")
+    w.kept = w.full()
+
+    def unfinished(at, **down):
+        vars(w).update(down)
+        said = w.run(at), w.full() == w.kept
+        w.site_up = w.main_up = True
+        return said
+    check("a run with one source unread keeps the earlier one, whichever source it was", lambda: [
+        unfinished("2026-12-25T07:43", site_up=False), unfinished("2026-12-25T08:43", main_up=False),
+        (w.nightly("2026-12-25T02:17:00Z", judged=0), unfinished("2026-12-25T09:43"))[1]] == [("INDETERMINATE", True)] * 3)
+    Path(w.dir, "state.json").write_text("{broken", encoding="utf-8")
+    check("a lost memory holds none until the next full run", lambda: (
+        w.run("2026-12-25T10:43"), w.full(),
+        w.nightly("2026-12-25T02:17:00Z", {"cursor": 5, "windsurf": 5}).run("2026-12-25T11:43"), w.full())
+        == ("INDETERMINATE", None, "IN_SYNC", dict(w.kept, at="2026-12-25T11:43:00Z")))
+
 
 def _raises(kind, fn):
     try:
@@ -922,7 +961,7 @@ def _raises(kind, fn):
     return False
 
 
-_SELF_TEST_MIN_CHECKS = 54  # threshold-exempt: how many scenarios ran, not a clock or a rate
+_SELF_TEST_MIN_CHECKS = 58  # threshold-exempt: how many scenarios ran, not a clock or a rate
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])

@@ -1030,7 +1030,8 @@
       "adopted": true,
       "announce_resolution": false,
       "envelope_adopted": false,
-      "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-CLIENT_CLAIM_DRIFT-W{NEXT}"
+      "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-CLIENT_CLAIM_DRIFT-W{NEXT}",
+      "notes": "SECOND SENDER: ops/monitoring/client-claim-freshness.py (OPS-CLIENT-ROUTE-AUTO-SWITCH-W1), in one case only: a row stood at 3 failed nights in the previous nightly result, the owner has finished no full run since (or no finished run can be read from its state file), and its last full run did not see the row on the safe line. It never clears; the owner's next healthy run does."
     },
     {
       "alert_id": "ROBOTS_AI_ALLOWLIST",
