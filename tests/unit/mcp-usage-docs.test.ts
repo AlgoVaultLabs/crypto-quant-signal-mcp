@@ -20,8 +20,27 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import AI_AGENTS from '../../src/lib/integrations-data/ai-agents.js';
+import { withLabels, withRouteState } from '../../src/lib/integrations-data/client-routes.js';
+import EXCHANGE_KITS from '../../src/lib/integrations-data/exchange-kits.js';
+import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
+import { renderIntegrationH2 } from '../../src/lib/integrations-data/render.js';
 import { MCP_USAGE_HTML } from '../../src/lib/mcp-usage-docs.js';
 import { freeCallsLabel, freeDailyCallsLabel, freeKeylessCallsLabel } from '../../src/lib/plans.js';
+
+/**
+ * The section with every client's own steps shown. A client's row may be switched to one safe line
+ * (client-route-state.json), and its config markers then leave MCP_USAGE_HTML on purpose; what must
+ * never rot is the steps themselves, so the markers are read here.
+ */
+const ALL_STEPS_HTML = renderIntegrationH2({
+  mcpClients: withLabels({
+    ...MCP_CLIENTS,
+    entries: MCP_CLIENTS.entries.map((e) => withRouteState(e, { ...e.routeState, state: 'ok' })),
+  }),
+  aiAgents: AI_AGENTS,
+  exchangeKits: EXCHANGE_KITS,
+});
 
 describe('MCP_USAGE_HTML — structural invariants', () => {
   it('contains the #connect-mcp anchor (deep-link target from welcome email + signup page)', () => {
@@ -36,18 +55,21 @@ describe('MCP_USAGE_HTML — structural invariants', () => {
   });
 
   it.each([
-    ['Claude Desktop',     /claude_desktop_config\.json/],
-    ['Cursor',             /\.cursor\/mcp\.json/],
-    ['Cline',              /cline_mcp_settings\.json|streamableHttp/],
-    ['Claude Code',        /claude mcp add/],
-    ['Plain HTTP',         /api\.algovault\.com\/mcp/],
-  ])('mentions %s with verified config marker', (name, configPattern) => {
+    ['Claude Desktop',     'claude-desktop', /claude_desktop_config\.json/],
+    ['Cursor',             'cursor',         /\.cursor\/mcp\.json/],
+    ['Cline',              'cline',          /cline_mcp_settings\.json|streamableHttp/],
+    ['Claude Code',        'claude-code',    /claude mcp add/],
+    ['Plain HTTP',         'plain-http',     /api\.algovault\.com\/mcp/],
+  ])('mentions %s with verified config marker, or with its safe line', (name, slug, configPattern) => {
+    expect(ALL_STEPS_HTML).toMatch(configPattern);
     expect(MCP_USAGE_HTML).toContain(name);
-    expect(MCP_USAGE_HTML).toMatch(configPattern);
+    const row = MCP_CLIENTS.entries.find((e) => e.slug === slug)!;
+    if (row.routeState.state === 'ok') expect(MCP_USAGE_HTML).toMatch(configPattern);
+    else expect(MCP_USAGE_HTML).toContain(row.setupSummary);
   });
 
   it('uses streamableHttp (the recommended modern transport for Cline)', () => {
-    expect(MCP_USAGE_HTML).toContain('streamableHttp');
+    expect(ALL_STEPS_HTML).toContain('streamableHttp');
   });
 
   it('cites the verified upstream doc URLs in the footnote — derived from the rows (R13)', () => {
@@ -109,7 +131,7 @@ describe('MCP_USAGE_HTML — channel-attribution track token (OPS-TRACK-TOKEN-ST
   });
 
   it('embeds the headers-object JSON form "X-AlgoVault-Track-Token": "chan-docs"', () => {
-    expect(MCP_USAGE_HTML).toContain('"X-AlgoVault-Track-Token": "chan-docs"');
+    expect(ALL_STEPS_HTML).toContain('"X-AlgoVault-Track-Token": "chan-docs"');
   });
 
   it('uses a chan-docs slug that satisfies the C6 reader TOKEN_RE (8–64) so it actually records', () => {

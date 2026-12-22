@@ -14,6 +14,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ATTRIBUTION_SOURCES, classifySource } from '../../src/lib/attribution-sources.js';
+import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
 
 const R = (...p: string[]) => join(process.cwd(), ...p);
 const INDEX = readFileSync(R('landing', 'index.html'), 'utf8');
@@ -21,6 +22,15 @@ const INDEX = readFileSync(R('landing', 'index.html'), 'utf8');
 const TAGGED = 'https://api.algovault.com/mcp?src=landing';
 /** A connect URL with NO query at all — the `(?![?&\w])` guard keeps a tagged URL out. */
 const BARE_RE = /https:\/\/api\.algovault\.com\/mcp(?![?&\w])/g;
+
+/**
+ * How many times one artboard shows our address: once in the box the COPY button copies, and once
+ * for each time a client's card does. A client with a tutorial shows only its link; another's card
+ * is its row, whose text depends on the state on record (its own steps, or the safe line).
+ */
+const ADDRESSES_PER_ARTBOARD = 1 + MCP_CLIENTS.entries
+  .filter((e) => !e.fullTutorialUrl)
+  .reduce((n, e) => n + (e.setupSummary.match(/https:\/\/api\.algovault\.com\/mcp(?!\w)/g) ?? []).length, 0);
 
 /** The two `#quickstart` sections (desktop artboard + its id-stripped mobile twin). */
 function quickstartSections(html: string): string[] {
@@ -47,14 +57,15 @@ describe('LANDING-QUICKSTART-SRC-TAG-W1 — landing quickstart is tagged', () =>
   });
 
   it('tags every MCP URL inside #quickstart, on both artboards, and nothing else on the page', () => {
+    // The COPY box and the plain-HTTP card carry it in either state, so fewer than 2 is a broken count.
+    expect(ADDRESSES_PER_ARTBOARD).toBeGreaterThanOrEqual(2);
     const secs = quickstartSections(INDEX);
     expect(secs).toHaveLength(2); // desktop + mobile twin
     for (const sec of secs) {
       expect(sec.match(BARE_RE)).toBeNull();
-      expect((sec.match(/https:\/\/api\.algovault\.com\/mcp\?src=landing/g) ?? []).length).toBe(2);
+      expect((sec.match(/https:\/\/api\.algovault\.com\/mcp\?src=landing/g) ?? []).length).toBe(ADDRESSES_PER_ARTBOARD);
     }
-    // EXPECT_TAG, measured at Step 0: 2 per artboard × 2 artboards.
-    expect((INDEX.match(/https:\/\/api\.algovault\.com\/mcp\?src=landing/g) ?? []).length).toBe(4);
+    expect((INDEX.match(/https:\/\/api\.algovault\.com\/mcp\?src=landing/g) ?? []).length).toBe(2 * ADDRESSES_PER_ARTBOARD);
     // The two survivors are the #developers config sample, one per artboard.
     expect((INDEX.match(BARE_RE) ?? []).length).toBe(2);
     for (const m of INDEX.matchAll(BARE_RE)) {
