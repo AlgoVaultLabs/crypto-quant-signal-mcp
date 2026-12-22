@@ -561,6 +561,19 @@
       },
       "criteria": "PASS = the bot's alerts_fired holds a source=check row since T3_DEPLOY_AT (check_read --mode first-answer). FAIL = none, while the bot's journal holds a check_answered line later than 2026-12-20T11:53:00Z and at least 1 h old: the /check delivery recorder is dark. Else INDETERMINATE, retried hourly; the expiry is the alarm. Booleans only.",
       "_expires_at_rule": "Spec TG-CHECK-READ-W1 2.2 and P5, ruling Q1 (2026-12-20): not_before = T3_DEPLOY_AT + 1 h; expires_at = T3_DEPLOY_AT + 21 d. An expiry with no PASS means no real /check answer was seen recorded in three weeks; it reaches arc T4 through canary-results.jsonl and pages nobody."
+    },
+    {
+      "id": "client-claim-first-night",
+      "wave": "OPS-CLIENT-CLAIM-CHECKER-TRUTH-W1",
+      "not_before": "2026-12-23T02:27:00Z",
+      "expires_at": "2026-12-26T02:27:00Z",
+      "script": "owed-read-client-claim-first-night.py",
+      "timeout_s": 120,
+      "anchors": {
+        "install_at": "2026-12-22T08:31:36Z"
+      },
+      "criteria": "Judges the first 02:17Z run of client-claim-freshness.py after install_at, from that canary's own log. PASS = it printed exactly one verdict token, one name line per vendorName and Cursor's config path confirmed. FAIL = it lacks one of them, or 26 h passed without a run. Which token it printed is reported, never judged: FAIL is true until T2 and T3 land. Else INDETERMINATE, retried hourly.",
+      "_expires_at_rule": "Spec OPS-CLIENT-CLAIM-CHECKER-TRUTH-W1 R7: install_at = the UTC time the checker's install on signal-1 finished; not_before = the first 02:17Z tick after it (2026-12-23T02:17:00Z) + 10 min; expires_at = not_before + 72 h."
     }
   ]
 }
