@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""owed-read-client-claim-first-night.py — OPS-CLIENT-CLAIM-CHECKER-TRUTH-W1 (arc ARC-CLIENT-SETUP-SELF-CORRECT, T1).
+"""owed-read-client-claim-first-night.py — OPS-CLIENT-CLAIM-CHECKER-TRUTH-W1 (arc ARC-CLIENT-SETUP-SELF-CORRECT, T5).
 
 From this wave on, client-claim-freshness.py judges each client's NAME as well as its setup claims, and reads a path
 broken up by <wbr> as one word. The wave proves both with an inert run on signal-1. This read asks what that run

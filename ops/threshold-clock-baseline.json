@@ -158,27 +158,6 @@
     },
     {
       "kind": "threshold",
-      "file": "ops/monitoring/client-claim-freshness.py",
-      "site": "ops/monitoring/client-claim-freshness.py::aggregate::abs(len(verdicts) - prev_count) > ROW_COUNT_TOLERANCE",
-      "owner": "OPS-CLIENT-CLAIM-FRESHNESS-W1",
-      "reason": "pre-existing paging-canary threshold at OPS-THRESHOLD-CLOCK-W1 (2026-11-12) — register its revisit (# threshold-revisit: <owed-reads id>) or exempt it with a reason when this canary is next touched"
-    },
-    {
-      "kind": "threshold",
-      "file": "ops/monitoring/client-claim-freshness.py",
-      "site": "ops/monitoring/client-claim-freshness.py::self_test::n < _SELF_TEST_MIN_CHECKS",
-      "owner": "OPS-CLIENT-CLAIM-FRESHNESS-W1",
-      "reason": "pre-existing paging-canary threshold at OPS-THRESHOLD-CLOCK-W1 (2026-11-12) — register its revisit (# threshold-revisit: <owed-reads id>) or exempt it with a reason when this canary is next touched"
-    },
-    {
-      "kind": "threshold",
-      "file": "ops/monitoring/client-claim-freshness.py",
-      "site": "ops/monitoring/client-claim-freshness.py::self_test::n >= _SELF_TEST_MIN_CHECKS",
-      "owner": "OPS-CLIENT-CLAIM-FRESHNESS-W1",
-      "reason": "pre-existing paging-canary threshold at OPS-THRESHOLD-CLOCK-W1 (2026-11-12) — register its revisit (# threshold-revisit: <owed-reads id>) or exempt it with a reason when this canary is next touched"
-    },
-    {
-      "kind": "threshold",
       "file": "ops/monitoring/decision-gate-orphan-canary.py",
       "site": "ops/monitoring/decision-gate-orphan-canary.py::self_test::n < _SELF_TEST_MIN_CHECKS",
       "owner": "OPS-RECALIBRATE-HARNESS-RETIRE-W1",
