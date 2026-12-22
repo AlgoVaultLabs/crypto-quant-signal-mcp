@@ -19,7 +19,8 @@
  *    is missing.
  *  - REFINEMENT. A level-1/0 tag (Bybit `stock`, Bitget `isRwa`) borrows the most specific level-2
  *    class another venue gives the same underlying — exact bare first, then `recordForms`. Refinement
- *    only ever picks a CLASS; it never decides TradFi vs crypto.
+ *    only ever picks a CLASS; it never decides TradFi vs crypto. The classes a list named stay until it can
+ *    be read again.
  *  - EXACT-FIRST. A coin on a field venue resolves through that venue's OWN record, reached by the
  *    adapter's own forward mapper (`to<Venue>Symbol`) — the instrument the adapter actually trades,
  *    so a ticker clash (Binance `CAT` = `1000CATUSDT`, not Caterpillar's `CATUSDT`; BingX `CVX` vs
@@ -374,6 +375,9 @@ export interface SettledLabel {
   against: number;
 }
 
+/** Is this venue's list at hand? An empty one is a read that failed: every venue lists something. */
+const hasList = (records: Partial<Record<FieldVenue, readonly VenueRecord[]>>, venue: FieldVenue) => (records[venue]?.length ?? 0) > 0;
+
 /** What a word or a vote decided, and the venues whose lists were at hand. */
 interface LabelDecision extends TagClass { venue: FieldVenue; lists: readonly FieldVenue[] }
 /** `<venue> <label>` → its decision. Each build hands them to the next, in memory only. */
@@ -424,7 +428,7 @@ export function settleLabels(
     return listings;
   };
 
-  const here = FIELD_VENUES.filter((v) => (records[v]?.length ?? 0) > 0);
+  const here = FIELD_VENUES.filter((v) => hasList(records, v));
   const decisions = new Map([...prior].filter(([, d]) => !here.includes(d.venue))); // its own list is missing: kept for its return
   const answers = new Map<Group, { e: Evidence; by: SettledLabel['by']; says: TagClass | null }>();
   const decide = (g: Group, by: 'word' | 'vote', e: Evidence, now: TagClass | null): void => {
@@ -750,6 +754,8 @@ export interface AssetClassSnapshot {
   undecided: Set<string>;
   /** What the labels' words and votes decided, for the next build. */
   decisions: LabelDecisions;
+  /** Per venue, the coins whose class and market its labels name, for the next build: a missing list's are its last. */
+  named: ReadonlyMap<FieldVenue, ReadonlyArray<{ bare: string; cls: AssetClass }>>;
   ledger: AssetClassLedger;
   probedAt: number;
 }
@@ -784,14 +790,15 @@ function pickClass(hits: ReadonlyArray<{ venue: FieldVenue; cls: AssetClass }>):
 
 /**
  * Pure: per-venue records → snapshot (label → class, refinement, union, ledger). `failed` names the
- * field venues whose fetch failed; they simply contribute nothing. `rows`, `prior`: see `settleLabels`.
+ * field venues whose fetch failed; they list nothing. `rows`: see `settleLabels`. `last`: the build before this
+ * one; what a missing list said there about a label or a coin's class still holds.
  */
 export function buildAssetClassSnapshot(
   records: Partial<Record<FieldVenue, readonly VenueRecord[]>>,
   failed: readonly ExchangeId[] = [],
   probedAt: number = Date.now(),
   rows: LabelRows = VENUE_TAG_CLASS,
-  prior: LabelDecisions = new Map(),
+  last: AssetClassSnapshot | null = null,
 ): AssetClassSnapshot {
   const ledger: AssetClassLedger = { probedAt, failed: [...failed], labels: [], conflicts: [], lost: [], collisions: [], venues: {} };
   const byNative = new Map<FieldVenue, Map<string, ResolvedRecord>>();
@@ -801,7 +808,7 @@ export function buildAssetClassSnapshot(
   const voters: DecidedRecord[] = []; // under a label that its row or its word settled
 
   // 1. Label → class.
-  const settled = settleLabels(records, rows, prior);
+  const settled = settleLabels(records, rows, last?.decisions);
   ledger.labels = settled.labels;
   for (const venue of FIELD_VENUES) {
     const recs = records[venue];
@@ -837,12 +844,16 @@ export function buildAssetClassSnapshot(
     ledger.venues[venue] = vl;
   }
 
-  // 2. Refinement — every level-2 TradFi class indexed under its bare and its forms.
+  // 2. Refinement — every level-2 TradFi class indexed under its bare and its forms. A missing list still names the
+  //    classes it named last; what is listed, and what conflicts, only today's lists say.
+  const named = new Map<FieldVenue, ReadonlyArray<{ bare: string; cls: AssetClass }>>();
   const level2 = new Map<string, Array<{ venue: FieldVenue; cls: AssetClass }>>();
-  for (const r of all) {
-    if (r.flag !== 'TRADFI' || r.level !== 2) continue;
-    for (const k of [r.bare, ...recordForms(r.bare)]) level2.set(k, [...(level2.get(k) ?? []), { venue: r.venue, cls: r.cls }]);
+  for (const venue of FIELD_VENUES) {
+    const names = hasList(records, venue) ? all.filter((r) => r.venue === venue && r.flag === 'TRADFI' && r.level === 2) : last?.named.get(venue) ?? [];
+    named.set(venue, names.map(({ bare, cls }) => ({ bare, cls })));
+    for (const { bare, cls } of names) for (const k of [bare, ...recordForms(bare)]) level2.set(k, [...(level2.get(k) ?? []), { venue, cls }]);
   }
+  const today = (hits: ReadonlyArray<{ venue: FieldVenue; cls: AssetClass }>) => hits.filter((h) => hasList(records, h.venue));
   const conflictKeys = new Set<string>();
   const conflict = (key: string, kind: AssetClassLedger['conflicts'][number]['kind'], classes: Array<{ venue: ExchangeId; cls: AssetClass }>) => {
     if (conflictKeys.has(`${kind}:${key}`)) return;
@@ -852,7 +863,7 @@ export function buildAssetClassSnapshot(
   for (const r of all) {
     if (r.flag !== 'TRADFI') continue;
     if (r.level === 2) {
-      const others = (level2.get(r.bare) ?? []).filter((h) => h.venue !== r.venue && h.cls !== r.cls);
+      const others = today(level2.get(r.bare) ?? []).filter((h) => h.venue !== r.venue && h.cls !== r.cls);
       if (others.length > 0) conflict(r.bare, 'level2', [{ venue: r.venue, cls: r.cls }, ...others]); // own wins
       continue;
     }
@@ -863,7 +874,7 @@ export function buildAssetClassSnapshot(
       const hits = (level2.get(k) ?? []).filter((h) => h.venue !== r.venue && (family === null || familyOf(h.cls) === family));
       if (hits.length === 0) continue;
       refined = pickClass(hits);
-      if (new Set(hits.map((h) => h.cls)).size > 1) conflict(k, 'refine', hits);
+      if (new Set(today(hits).map((h) => h.cls)).size > 1) conflict(k, 'refine', today(hits));
       break;
     }
     if (refined === null) {
@@ -898,7 +909,7 @@ export function buildAssetClassSnapshot(
   const snap: AssetClassSnapshot = {
     byNative, byBare, exactCrypto, exactTradFi,
     undecided: new Set(undecided.filter((r) => r.cls === 'UNKNOWN').map((r) => r.bare)),
-    decisions: settled.decisions, ledger, probedAt,
+    decisions: settled.decisions, named, ledger, probedAt,
   };
 
   // 4. Lost — every reachable TradFi instrument must resolve, through its own coin, to its class.
@@ -970,7 +981,7 @@ export async function warmAssetClasses(): Promise<void> {
   warmInflight ??= (async () => {
     try {
       const { records, failed } = await collectVenueRecords();
-      const next = buildAssetClassSnapshot(records, failed, Date.now(), VENUE_TAG_CLASS, snapshot?.decisions);
+      const next = buildAssetClassSnapshot(records, failed, Date.now(), VENUE_TAG_CLASS, snapshot);
       if (next.exactTradFi.size > 0 || next.exactCrypto.size > 0 || !snapshot) snapshot = next;
     } catch (e) {
       console.warn(`[asset-class] warm failed (keeping prior snapshot): ${e instanceof Error ? e.message : e}`);
@@ -1037,7 +1048,7 @@ export function _getAssetClassLedgerForTest(): AssetClassLedger | null {
 /** Test-only: build the snapshot NOW from the active detectors, bypassing the env + TTL guards. */
 export async function _warmForTest(): Promise<void> {
   const { records, failed } = await collectVenueRecords();
-  snapshot = buildAssetClassSnapshot(records, failed, Date.now(), VENUE_TAG_CLASS, snapshot?.decisions);
+  snapshot = buildAssetClassSnapshot(records, failed, Date.now(), VENUE_TAG_CLASS, snapshot);
 }
 
 /** Full reset: snapshot + inflight + detector overrides. */
