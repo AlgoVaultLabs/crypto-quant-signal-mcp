@@ -11,7 +11,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { auditAttributionSrcCoverage, loadEnumSlugs } from '../../scripts/check-attribution-src-coverage.mjs';
+import { auditAttributionSrcCoverage, connectUrls, loadEnumSlugs } from '../../scripts/check-attribution-src-coverage.mjs';
 
 test('attribution `?src=` coverage — every in-repo connection URL is source-tagged (no silent `unknown` bucket)', () => {
   const { untagged, invalidSlug, scanned } = auditAttributionSrcCoverage();
@@ -41,4 +41,17 @@ test('enum extraction — ATTRIBUTION_SOURCES is read exhaustively from the SoT 
   // Spot-check the two slugs this wave depends on are present in the SoT.
   assert.ok(slugs.has('docs'), '`docs` slug missing from ATTRIBUTION_SOURCES');
   assert.ok(slugs.has('smithery'), '`smithery` slug missing from ATTRIBUTION_SOURCES');
+});
+
+test('install links — the connect URL a link holds encoded is read too', () => {
+  const to = 'https://api.algovault.com/mcp?src=docs';
+  const base64 = Buffer.from(JSON.stringify({ url: to })).toString('base64');
+  const urls = (text) => connectUrls(text).map((u) => u.url);
+  assert.deepEqual(urls(`[Add](cursor://x/mcp/install?name=a&config=${encodeURIComponent(base64)})`), [to], 'base64');
+  assert.deepEqual(urls(`[Add](cursor://x/mcp/install?name=a&config=${base64})`), [to], 'base64, not percent-encoded');
+  assert.deepEqual(urls(`[Add](https://claude.example/add?connectorUrl=${encodeURIComponent(to)})`), [to], 'percent-encoded');
+  assert.deepEqual(urls(`[Add](https://claude.example/add?connectorUrl=${to})`), [to], 'plain, and counted once');
+  assert.deepEqual(urls(`[Add](https://claude.example/add?connectorUrl=${encodeURIComponent('https://api.algovault.com/mcp')})`),
+    ['https://api.algovault.com/mcp'], 'an untagged one is returned untagged, so the audit reports it');
+  assert.deepEqual(urls('[Docs](https://algovault.com/docs?utm_source=x)'), [], 'an ordinary link holds none');
 });

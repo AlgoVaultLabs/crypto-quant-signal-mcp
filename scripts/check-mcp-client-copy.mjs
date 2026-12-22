@@ -1,21 +1,17 @@
 #!/usr/bin/env node
 // @ts-check
 /**
- * check-mcp-client-copy.mjs — the vendor-UI-path drift gate.
+ * check-mcp-client-copy.mjs — the client-setup copy gate.
  *
- * LANDING-MCP-CLIENT-REGISTRY-W1 CH5.
+ * LANDING-MCP-CLIENT-REGISTRY-W1 CH5, rebuilt by LANDING-CLIENT-SETUP-ROUTES-W1 CH3.
  *
- * THE BUG CLASS: a vendor renames a menu, and our copy keeps naming the old one.
- * Claude Desktop moved custom MCP servers from `Settings → Integrations` to
- * `Settings → Connectors`. Three public surfaces had independently hardcoded the
- * old path — the landing quickstart, /faq (twice, prose AND its FAQPage JSON-LD
- * twin) and README (twice) — so the site spent months telling every visitor to
- * open a menu that is not there. Nothing failed. Nothing alerted. It was found by
- * reading the page.
- *
- * The registry retired the DUPLICATION. This retires the DRIFT: without it, the
- * next vendor rename recreates the identical defect, and detection without
- * enforcement is half a guard.
+ * THE BUG CLASS: a vendor renames a menu, a button or itself, and our copy keeps the old one.
+ * Claude moved custom connectors twice and ZCode renamed a button; each time the pages told every
+ * visitor to open something that was not there, and nothing failed. A list of retired menu paths
+ * only ever caught the rename that had already happened. So a setup step is now a link, a command
+ * or a config file typed on the client's row, and this gate refuses the copy that can go stale:
+ * a menu step at all, a former name on its own, an install link with the wrong address or a key,
+ * and a row nothing re-reads.
  *
  * WHY A SEPARATE SCRIPT from check-integrations-registry-lockstep.mjs, which
  * already walks the same registry: different evidence source. That canary proves
@@ -29,14 +25,17 @@
  * a second thing that can drift.
  *
  * Checks:
- *   1. FAIL — a retired vendor UI path in any rendered surface (Claude Desktop's Settings →
- *      Integrations, then Settings → Connectors; the live path is Customize → Connectors.
- *      ZCode's "New MCP Server" button; the live label is New).
+ *   1. FAIL — a menu step for someone else's app: an arrow chain, or a click word (C-MENU-STEP).
  *   2. FAIL — a byo-model row whose copy calls itself an MCP client.
  *   9. FAIL — an unquoted URL carrying a glob character on a shell command line (C-SHELL-GLOB).
  *  10. FAIL — landing/index.html's #quickstart client grid differs from MCP_CLIENTS, or one of its links
  *      differs from the rows' (C-LANDING-GRID-PARITY).
  *  11. FAIL — a region that `npm run clients:build` fills differs from the client rows (C-CLIENT-REGIONS).
+ *  12. FAIL — a client's former name on its own; "New (formerly Old)" passes (C-OLD-NAME).
+ *  13. FAIL — an install link that, decoded, carries another address, another page's tag or a key (C-INSTALL-LINK).
+ *  14. FAIL — a row, README-only ones included, with no evidence and no written reason (C-NO-EVIDENCE).
+ *      What 1, 12, 13 and 14 let through is in ops/client-copy-exemptions.json: exact path, rule, text, reason.
+ *      An entry without a reason is INDETERMINATE; one that no longer matches anything is a FAIL.
  *   (3. retired by OPS-CLIENT-CLAIM-EVIDENCE-W1: its 180-day REPORT was a second freshness rule
  *       that already disagreed with the host canary's 150 days. Freshness is now ONE rule — the
  *       canary's live confirmation of each row's evidence, ops/monitoring/client-claim-freshness.py.)
@@ -44,6 +43,7 @@
  * Usage:
  *   node scripts/check-mcp-client-copy.mjs --self-test   # offline; proves both directions
  *   node scripts/check-mcp-client-copy.mjs               # scan the working tree
+ *   node scripts/check-mcp-client-copy.mjs --fix         # after a rename on a row: put today's name everywhere, then refill the pages
  *
  * Verdict: exactly one terminal `MCP_CLIENT_COPY_VERDICT=PASS|FAIL|INDETERMINATE`.
  * Callers gate on the TOKEN, not the code (CLAUDE.md verdict-token law).
@@ -55,11 +55,13 @@
  * registry, or an empty corpus is INDETERMINATE and blocks.
  */
 
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { homeRegions, landingClientRows, landingGridOrder } from './lib/landing-client-rows.mjs';
+import { linkValues } from './check-attribution-src-coverage.mjs';
 import { checkClientRegions, loadClients, readRegion, selfTest as clientRegionsSelfTest } from './build_client_regions.mjs';
 
 // The registry is a tsc-emitted CJS module. createRequire is the documented way
@@ -72,111 +74,17 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
 
 /**
- * Retired vendor UI paths. Each is matched in every encoding this repo actually
- * uses: the literal arrow (JSON-LD, markdown), the &rarr; named entity (page
- * prose) and the &#8594; numeric entity. Fixing one encoding and missing another
- * is exactly how /faq shipped a body and a structured-data twin that disagreed.
- */
-const RETIRED_PATHS = [
-  {
-    label: 'Settings → Integrations (Claude Desktop; renamed to Connectors)',
-    replacement: 'Customize → Connectors → + → Add custom connector',
-    // eslint-disable-next-line no-useless-escape
-    re: /Settings\s*(?:→|&rarr;|&#8594;|&#x2192;)\s*Integrations/gi,
-  },
-  {
-    // LANDING-MCP-CLIENTS-CLAIMS-W1: Claude moved custom connectors a second time, from
-    // Settings → Connectors to Customize → Connectors (support.claude.com article 11175166,
-    // measured 2026-10-01). Unscoped because R0 measured zero non-Claude uses of the phrase.
-    // Inline emphasis tags are tolerated: our own walkthrough wrapped each menu item in <em>,
-    // which a tag-blind pattern would have missed on the very page that carried the defect.
-    label: 'Settings → Connectors (Claude Desktop; moved to Customize → Connectors)',
-    replacement: 'Customize → Connectors → + → Add custom connector',
-    re: /Settings(?:\s*<\/?(?:em|strong|b|i)>)*\s*(?:→|&rarr;|&#8594;|&#x2192;)\s*(?:<\/?(?:em|strong|b|i)>\s*)*Connectors/gi,
-  },
-  {
-    // LANDING-MCP-CLIENTS-CLAIMS-W2: ZCode renamed its MCP Servers list button from "New MCP Server"
-    // to "+ New" (zcode.z.ai/en/docs/mcp-services, contradicted 2026-11-30). Case-SENSITIVE: the form
-    // it opens is titled "New MCP server", which a page may still name. Measured 2026-11-30: no other
-    // client's copy in this repo carries the capitalised phrase.
-    label: 'New MCP Server (ZCode; the button is now New)',
-    replacement: 'Settings → MCP Servers → New → HTTP',
-    re: /New MCP Server/g,
-  },
-];
-
-/** Rendered surfaces. A path that does not exist is INDETERMINATE, never a pass. */
-function corpusFiles() {
-  /** @type {string[]} */
-  const files = [];
-  const landing = join(ROOT, 'landing');
-  if (!existsSync(landing)) return null;
-  for (const f of readdirSync(landing)) {
-    if (f.endsWith('.html') || /^llms.*\.txt$/.test(f)) files.push(join(landing, f));
-  }
-  const readme = join(ROOT, 'README.md');
-  if (!existsSync(readme)) return null;
-  files.push(readme);
-  const docs = join(ROOT, 'docs');
-  if (existsSync(docs)) walkMd(docs, files);
-  return files;
-}
-
-/** @param {string} dir @param {string[]} out */
-function walkMd(dir, out) {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) walkMd(p, out);
-    else if (e.name.endsWith('.md')) out.push(p);
-  }
-}
-
-/**
- * Strip comments before grepping (CLAUDE.md gate-writing bug (a)).
- *
- * This wave's own history quotes the retired literal — in an HTML comment
- * explaining what was fixed, in a JS comment above the ban list, in a commit
- * body. A naive grep would demand deleting the most useful line in the file, and
- * a gate that punishes documentation gets disabled. A mention in a comment is
- * not a claim to the reader.
- *
- * @param {string} src @param {string} path
- */
-export function stripComments(src, path) {
-  let s = src;
-  if (/\.html?$/.test(path)) s = s.replace(/<!--[\s\S]*?-->/g, ' ');
-  if (/\.(mjs|js|ts|tsx)$/.test(path)) {
-    s = s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^[ \t]*\/\/.*$/gm, ' ');
-  }
-  if (/\.md$/.test(path)) {
-    s = s.replace(/<!--[\s\S]*?-->/g, ' ');
-    // Markdown blockquote lines are narrative in this repo's tutorials.
-    s = s.replace(/^[ \t]*>.*$/gm, ' ');
-  }
-  return s;
-}
-
-/**
- * Comment-stripping for the TUTORIAL checks — code comments only, blockquotes KEPT.
- *
- * The distinction is load-bearing and nearly shipped a vacuous gate. stripComments()
- * above drops markdown blockquote lines because, for the retired-UI-path check, a
- * blockquote is narrative. For D3 and D4 the blockquote IS the defect:
+ * Strip comments before grepping: a mention in a comment is not a claim to the reader, and a gate
+ * that punishes documentation gets disabled. Markdown blockquotes STAY — a reader sees them, and for
+ * the tutorial checks the blockquote IS the defect:
  *
  *   > *Screenshot placeholder — Codex CLI showing the AlgoVault tool call.*
- *   > *Config verified 2026-08-05 against <URL>. Live numbers refresh in-page from <URL>.*
- *
- * Reusing stripComments() here would remove every violation before the regex ran, and
- * the checks would report a confident, permanent PASS over an empty corpus. Same rule,
- * opposite application — so it gets its own function rather than a boolean flag that a
- * future edit could pass wrong.
  *
  * @param {string} src @param {string} path
  */
 export function stripCodeCommentsOnly(src, path) {
   let s = src;
-  if (/\.html?$/.test(path)) s = s.replace(/<!--[\s\S]*?-->/g, ' ');
-  if (/\.md$/.test(path)) s = s.replace(/<!--[\s\S]*?-->/g, ' ');
+  if (/\.(?:html?|md)$/.test(path)) s = s.replace(/<!--[\s\S]*?-->/g, ' ');
   if (/\.(mjs|js|ts|tsx)$/.test(path)) {
     s = s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^[ \t]*\/\/.*$/gm, ' ');
   }
@@ -245,10 +153,9 @@ export function d4Files(rootDir = ROOT) {
 /**
  * C-BLOCKLIST's corpus — every reader-facing surface in this repo.
  *
- * Deliberately NOT corpusFiles(), which walks only the TOP level of landing/. The
- * per-day quota phrase lives in landing/integrations/*.html, one directory down, so
- * a top-level walk would report a confident clean scan over the exact files that
- * carry the defect.
+ * It walks landing/ all the way down: the per-day quota phrase lives in
+ * landing/integrations/*.html, so a top-level walk would report a confident clean
+ * scan over the exact files that carry the defect.
  *
  * @returns {string[]|null} null = landing/ or README.md missing → INDETERMINATE.
  */
@@ -377,19 +284,6 @@ function verdictAndExit(verdict) {
 
 // ── the registry checks, as pure functions so the self-test can drive them ──
 
-/** CHECK 1 — retired vendor UI path in a rendered surface. */
-export function checkRetiredPaths(files, readFile) {
-  const hits = [];
-  for (const f of files) {
-    const src = stripComments(readFile(f), f);
-    for (const p of RETIRED_PATHS) {
-      const m = src.match(p.re);
-      if (m) hits.push({ file: f, label: p.label, count: m.length, replacement: p.replacement });
-    }
-  }
-  return hits;
-}
-
 /** CHECK 2 — a byo-model row must not describe itself as an MCP client. */
 export function checkByoModelCopy(entries) {
   const byo = entries.filter((e) => e.kind === 'byo-model');
@@ -402,7 +296,7 @@ export function checkByoModelCopy(entries) {
 // ── INTEGRATIONS-TUTORIAL-COPY-SWEEP-V2-W1: three tutorial-copy checks ──
 //
 // All three scan the markdown PRODUCER and its rendered page, and all three use
-// stripCodeCommentsOnly() — never stripComments() — because the defects live in
+// stripCodeCommentsOnly(), which keeps markdown blockquotes, because the defects live in
 // markdown blockquotes. See that function's docstring.
 
 /**
@@ -729,6 +623,399 @@ export function checkLandingGrid(html, projection, regions) {
   return { indeterminate: null, problems, counts };
 }
 
+// ── CHECKS 1, 12, 13, 14 — a client's setup cannot slide back (LANDING-CLIENT-SETUP-ROUTES-W1) ──
+//
+// A client's setup is a link, a command or a config file, typed once on the client's row. These four
+// rules read what a visitor reads, on every page and in the rows' two states, and refuse the ways the
+// old copy went stale: menu steps, a former product name on its own, a wrong install link, a row that
+// nothing re-reads. `ops/client-copy-exemptions.json` holds what they let through, each with its reason.
+
+/** The rows. A page renders their text, so an exemption on this path covers that text on every page. */
+export const ROWS_FILE = 'src/lib/integrations-data/mcp-clients.ts';
+export const README_ROWS_FILE = 'src/lib/integrations-data/readme-mcp-clients.ts';
+const EXEMPTIONS_FILE = 'ops/client-copy-exemptions.json';
+const RULES = ['menu-step', 'old-name', 'install-link', 'no-evidence'];
+
+/** Where a client's name is typed besides the rows and the pages. `--fix` renames these too, or the next build would undo it. */
+const NAME_SOURCES = [
+  'src/lib/account-faq.ts', 'src/lib/channel-registry.ts', 'src/lib/client-setup.ts', 'src/lib/signup-flow.ts', 'src/lib/welcome-page.ts',
+  'scripts/build_channel_pages.mjs',
+];
+/** Pages whose text has a source this repo does not hold. */
+const OUTSIDE_SOURCES = [
+  [/^landing\/(?:index|how-it-works)\.html$/, 'the vault\'s Design/**/*.jsx'],
+  [/^landing\/integrations\/(?:crewai|langchain|llamaindex)\.html$/, 'algovault-skills docs/integrations/*.md'],
+];
+
+/**
+ * What a reader gets from one file, one entry per paragraph, heading, table cell, list item or line of
+ * code: the visible text, then the title, meta tags, image texts and structured data. Inline code keeps
+ * its backticks, in HTML as in markdown.
+ *
+ * @param {string} src @param {string} path @returns {string[]}
+ */
+export function readerBlocks(src, path) {
+  const text = stripCodeCommentsOnly(src, path);
+  const out = [];
+  const add = (s) => {
+    for (const part of s.split('\n')) {
+      const t = decodeEntities(part).replace(/\s+/g, ' ').trim();
+      if (t) out.push(t);
+    }
+  };
+  /** Tags out, code in backticks, one line per block. */
+  const plain = (html) => html
+    .replace(/<(?:br|hr)\b[^>]*>/gi, '\n')
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, c) => `\`${c.replace(/<[^>]*>/g, '').replace(/`/g, '')}\``)
+    .replace(/<\/?(?:a|abbr|b|cite|em|i|kbd|mark|q|s|small|span|strong|sub|sup|u)\b[^>]*>/gi, '')
+    .replace(/<\/?[a-z][^>]*>/gi, '\n');
+
+  if (/\.html?$/.test(path)) {
+    const body = text
+      .replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attrs, js) => {
+        if (/ld\+json/i.test(attrs)) {
+          const walk = (v) => {
+            if (typeof v === 'string') add(plain(v));
+            else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+          };
+          try { walk(JSON.parse(js)); } catch { add(plain(js)); }
+        }
+        return ' ';
+      })
+      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ');
+    // A button's label is a control on our own page, not a step in someone's app.
+    for (const m of body.matchAll(/<(?!button\b)[a-z][^>]*?\s(?:content|alt|title|aria-label|placeholder)="([^"]+)"/gi)) add(m[1]);
+    add(plain(body.replace(/<pre\b[\s\S]*?<\/pre>/gi, (pre) => { add(plain(pre.replace(/<\/?code\b[^>]*>/gi, ''))); return '<hr>'; })
+      .replace(/\s+/g, ' ')));
+    return out;
+  }
+
+  const prose = text.replace(/^([ \t]*)(```|~~~)[^\n]*\n([\s\S]*?)^\1\2[ \t]*$/gm, (_, _i, _f, code) => { add(code); return '\n'; });
+  for (const block of prose
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .replace(/\n(?=[ \t]*(?:[-*+] |\d+[.)] |#|\|))/g, '\n\n')
+    .split(/\n[ \t]*\n/)) {
+    for (const cell of /^[ \t]*\|/.test(block) ? block.split(/(?<!\\)\|/) : [block]) {
+      const spans = [];
+      add(plain(cell.replace(/`[^`\n]+`/g, (c) => `\u0000${spans.push(c) - 1}\u0000`)
+        .replace(/!?\[([^\]]*)\]\([^)\s]*(?:\s"[^"]*")?\)/g, '$1')
+        .replace(/\*{1,3}|(?<![A-Za-z0-9])_{1,3}(?=\S)|(?<=\S)_{1,3}(?![A-Za-z0-9])/g, '')
+        .replace(/\n/g, ' '))
+        .replace(/\u0000(\d+)\u0000/g, (_, i) => spans[Number(i)]));
+    }
+  }
+  return out;
+}
+
+// ── menu steps ──
+
+const ARROW_RE = /\s*(?:→|⟶|›|»|▸)\s*|\s+(?:>|-&gt;|->|=>)\s+/;
+/** Words that name a place in someone's app. */
+const PLACE = 'Settings|settings|Preferences|preferences|Customi[sz]e|[Cc]onnectors?|Integrations|[Ee]xtensions?|MCP [Ss]ervers?|Remote Servers|Plugins|[Ss]idebar|[Mm]enu|[Pp]anel|[Tt]ab|[Dd]ashboard|[Dd]ialog';
+const PLACE_RE = new RegExp(`\\b(?:${PLACE})\\b|^\\+$|^\\+ (?:Add|New)\\b|\\bAdd (?:custom )?(?:connector|server)\\b`);
+const CLICK_RE = /\b(?:(?:[Rr]ight-|[Dd]ouble-)?[Cc]lick(?:ing|s)?|[Tt]ap(?:ping|s)?|[Tt]oggl(?:e|ing))\b/;
+/** "choose MCP servers", "pick Streamable HTTP", "choose Sign in when needed": a place, or a label in capitals. */
+const PICK_RE = new RegExp(`\\b(?:[Cc]hoose|[Ss]elect|[Pp]ick|[Pp]ress|[Hh]it|[Ee]nable)\\b(?:[^.]{0,60}\\b(?:${PLACE}|button|toggle|icon|Streamable HTTP)\\b| (?:the |on )?["“'‘]?[A-Z][a-z]+\\b)`);
+/** "open settings", "Open Cursor's agent panel", "switch to the JSON tab". */
+const OPEN_RE = new RegExp(`\\b(?:[Oo]pen|[Ee]xpand|[Ss]witch to|[Gg]o to)\\b (?:[^\\s.]+ ){0,3}(?:${PLACE.replace('MCP [Ss]ervers?', 'MCP [Ss]ervers')})\\b`);
+/** A label that only ever was one app's button, wherever it is named. Case-sensitive: "New MCP server" is a form title. */
+const RETIRED_LABEL_RE = /\bNew MCP Server\b/;
+/** Names people use for these apps that no row carries as its own. */
+const ALSO_KNOWN = ['Claude', 'ChatGPT', 'VS Code', 'VSCode'];
+
+const lastWords = (s) => s.split(/[.;:!?|(,]\s/).pop().trim().split(' ').slice(-4).join(' ');
+const firstWords = (s) => s.split(/[.;:!?|),]/)[0].trim().split(' ').slice(0, 4).join(' ');
+
+/**
+ * The menu steps in one block, as the words that make them one. Two code spans joined by an arrow are
+ * a file and its key, so they pass. A click word counts when it is about a client's app: the block names
+ * one, names an MCP place, or `ofClient` says the page is a client's own.
+ *
+ * @param {string} block @param {{clients: string[], ofClient?: boolean}} about @returns {string[]}
+ */
+export function menuSteps(block, { clients, ofClient = false }) {
+  const text = block.replace(/`[^`]*`/g, '``');
+  const out = [];
+  const parts = text.split(ARROW_RE);
+  for (let i = 0; i + 1 < parts.length; i++) {
+    const [left, right] = [lastWords(parts[i]), firstWords(parts[i + 1])];
+    if (!left || !right || (left.endsWith('``') && right.startsWith('``'))) continue;
+    if (PLACE_RE.test(left) || PLACE_RE.test(right)) out.push(`${left} → ${right}`);
+  }
+  const named = ofClient || /\b(?:MCP servers?|custom connectors?|Connectors|Remote Servers)\b/i.test(text)
+    || [...clients, ...ALSO_KNOWN].some((c) => nameRe(c).test(text));
+  if (named) {
+    for (const sentence of text.split(/(?<=[.;!?])\s/)) {
+      const m = sentence.match(CLICK_RE) ?? sentence.match(PICK_RE) ?? sentence.match(OPEN_RE);
+      if (m) out.push(m[0]);
+    }
+  }
+  if (RETIRED_LABEL_RE.test(text)) out.push('New MCP Server');
+  return out;
+}
+
+// ── former names ──
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const nameRe = (name, flags = '') => new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`, flags);
+
+/** Every client's name today, and the names it had. @param {Array<{displayName: string, formerNames?: readonly string[]}>} rows */
+export function clientNames(rows) {
+  const now = rows.map((r) => r.displayName);
+  const was = rows.flatMap((r) => (r.formerNames ?? []).map((old) => ({ old, now: r.displayName }))).filter((n) => !now.includes(n.old));
+  return { now, was };
+}
+
+/** The parts of a row that quote the vendor, where a former name belongs. */
+const VENDOR_WORDS_RE = /\b(?:expect|reject|formerNames)\s*:\s*(?:\[[^\]]*\]|\{[^}]*\})/g;
+/** A source file's lines, without its comments and vendor quotes. */
+const typedLines = (src, path) => stripCodeCommentsOnly(src, path).replace(VENDOR_WORDS_RE, ' ').split('\n').map((l) => l.trim()).filter(Boolean);
+
+/** The former names a block uses on their own. "New (formerly Old)" is the one form that may name both. */
+export function loneOldNames(block, { now, was }) {
+  let text = block;
+  for (const n of was) text = text.replace(new RegExp(`${escapeRe(n.now)} \\(formerly ${escapeRe(n.old)}\\)`, 'g'), ' ');
+  for (const name of now) text = text.replace(nameRe(name, 'g'), ' ');
+  return was.filter((n) => nameRe(n.old).test(text)).map((n) => n.old);
+}
+
+/**
+ * The same file with every lone former name replaced by today's. It leaves alone what a reader does not
+ * see (comments, scripts, addresses, analytics props), the "formerly" label, the exempt sentences, and in
+ * a source file the lines that quote the vendor.
+ *
+ * @param {string} src @param {string} path @param {ReturnType<typeof clientNames>} names @param {string[]} exemptTexts
+ */
+export function renameClients(src, path, names, exemptTexts = []) {
+  const keep = [];
+  const mark = (re) => { for (const m of src.matchAll(re)) keep.push([m.index, m.index + m[0].length]); };
+  const gap = '(?:\\s|&nbsp;|<[^>]*>|[*_`])*';
+  const loose = (s) => s.split(/\s+/).map((w) => escapeRe(w.replace(/`/g, '')).replace(/&/g, '&(?:amp;)?')).join(gap.replace(/\*$/, '+'));
+  if (/\.html?$/.test(path) || /\.(?:md|txt)$/.test(path)) mark(/<!--[\s\S]*?-->/g);
+  if (/\.html?$/.test(path)) {
+    for (const m of src.matchAll(/<script\b([^>]*)>[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>/gi)) {
+      if (!/ld\+json/i.test(m[1] ?? '')) keep.push([m.index, m.index + m[0].length]);
+    }
+    for (const tag of src.matchAll(/<[a-z][^>]*>/gi)) {
+      let at = tag.index;
+      for (const a of tag[0].matchAll(/\s(?:content|alt|title|aria-label|placeholder)="[^"]*"/gi)) {
+        keep.push([at, tag.index + a.index]);
+        at = tag.index + a.index + a[0].length;
+      }
+      keep.push([at, tag.index + tag[0].length]);
+    }
+  }
+  if (/\.md$/.test(path)) mark(/\]\([^)\s]*/g);
+  if (/\.(?:ts|mjs)$/.test(path)) {
+    mark(/\/\*[\s\S]*?\*\//g);
+    mark(/^[ \t]*\/\/.*$/gm);
+    mark(VENDOR_WORDS_RE);
+  }
+  for (const n of names.was) mark(new RegExp(`${loose(n.now)}${gap}\\(formerly${gap}${loose(n.old)}${gap}\\)`, 'g'));
+  for (const name of names.now) mark(nameRe(name, 'g'));
+  for (const t of exemptTexts) mark(new RegExp(loose(t), 'g'));
+
+  let out = src;
+  const edits = names.was.flatMap((n) => [...src.matchAll(nameRe(n.old, 'g'))]
+    .filter((m) => !keep.some(([a, b]) => m.index >= a && m.index < b))
+    .map((m) => ({ at: m.index, n })));
+  for (const { at, n } of edits.sort((a, b) => b.at - a.at)) out = out.slice(0, at) + n.now + out.slice(at + n.old.length);
+  return { text: out, count: edits.length };
+}
+
+// ── install links ──
+
+const WEB_SCHEMES = new Set(['http', 'https', 'mailto', 'tel', 'javascript', 'data']);
+const LINK_KEY_RE = /\bav_[a-z]+_\w+|\bauthorization\b|\bbearer\b|\b(?:api|access)[_-]?(?:key|token)\b|\bpassword\b|\bsecret\b/i;
+
+/**
+ * Every install link in a file: one that opens an app, one that starts as a row's own link does, or
+ * one to another site that carries our address.
+ *
+ * @param {string} src @param {string} path @param {string[]} starts the part of each row's link before its values
+ */
+export function installLinks(src, path, starts) {
+  const text = decodeEntities(stripCodeCommentsOnly(src, path));
+  const links = new Set();
+  const consider = (url, target) => {
+    const scheme = url.match(/^([a-z][a-z0-9+.-]*):/i)?.[1].toLowerCase();
+    if (!scheme) return;
+    if ((target && !WEB_SCHEMES.has(scheme)) || starts.some((s) => url.startsWith(s))
+      || (/^https?$/.test(scheme) && linkValues(url).some((v) => v.includes('api.algovault.com/mcp')))) links.add(url);
+  };
+  for (const m of text.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) consider((m[1] ?? m[2]).trim(), true);
+  for (const m of text.matchAll(/\]\(([^)\s]+)/g)) consider(m[1], true);
+  for (const m of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\\]+/gi)) consider(m[0], false);
+  return [...links];
+}
+
+/** What is wrong with one install link on a page whose own address is `want`. */
+export function installLinkProblems(url, want) {
+  const values = linkValues(url).join('\n');
+  const addresses = [...new Set(values.match(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>\\]+/gi) ?? [])];
+  const out = [];
+  if (!addresses.length) out.push('carries no server address');
+  for (const a of addresses) if (a !== want) out.push(`installs ${a}, and this page's address is ${want}`);
+  if (LINK_KEY_RE.test(url) || LINK_KEY_RE.test(values)) out.push('carries a key');
+  return out;
+}
+
+/** The tag a page's address wears. */
+const channelOf = (path) =>
+  (path === 'landing/index.html' ? 'landing' : ['README.md', 'landing/faq.html', '/welcome'].includes(path) ? 'bare' : 'docs');
+
+// ── rows nothing re-reads ──
+
+/** The rows with no evidence for the nightly check to re-read, and no written reason. */
+export function rowsWithoutEvidence(rows) {
+  return rows.filter((r) => !(Array.isArray(r.evidence) && r.evidence.length > 0) && !r.evidenceExempt?.trim()).map((r) => r.slug ?? r.key);
+}
+
+// ── the four rules over a corpus ──
+
+/**
+ * @param {unknown} doc the parsed exemption file
+ * @returns {{entries: Array<{path: string, rule: string, text: string, reason: string}>, problem?: string}}
+ */
+export function readExemptions(doc) {
+  const entries = /** @type {any} */ (doc)?.exemptions;
+  if (!Array.isArray(entries)) return { entries: [], problem: `${EXEMPTIONS_FILE} holds no "exemptions" list` };
+  for (const [i, e] of entries.entries()) {
+    for (const k of ['path', 'rule', 'text', 'reason']) {
+      if (typeof e?.[k] !== 'string' || !e[k].trim()) return { entries: [], problem: `${EXEMPTIONS_FILE} entry ${i} (${e?.path ?? '?'}) has no ${k}` };
+    }
+    if (!RULES.includes(e.rule)) return { entries: [], problem: `${EXEMPTIONS_FILE} entry ${i} names no rule: ${e.rule}` };
+    if (/[*?]/.test(e.path)) return { entries: [], problem: `${EXEMPTIONS_FILE} entry ${i} must name one exact path, not ${e.path}` };
+  }
+  return { entries };
+}
+
+/**
+ * The four rules over `files` (`{path, src}`), with the rows they are judged by.
+ *
+ * @param {Array<{path: string, src: string, as?: string}>} files `as` = the extension to read it by, when the path does not say
+ * @param {{rows: any[], address: (channel: string) => string, exemptions?: Array<{path: string, rule: string, text: string, reason: string}>}} by
+ */
+export function checkClientCopy(files, { rows, address, exemptions = [] }) {
+  const names = clientNames(rows);
+  const clients = [...new Set(rows.flatMap((r) => [r.displayName, ...(r.formerNames ?? [])]))];
+  const guides = new Set(rows.filter((r) => r.slug && r.kind !== 'byo-model').flatMap((r) =>
+    [`docs/integrations/mcp-clients/${r.slug}.md`, `landing/integrations/${r.slug}.html`]));
+  const linkRoutes = rows.flatMap((r) => (r.routes ?? []).filter((x) => x.kind === 'link').map((route) => ({ row: r, route })));
+  const hrefOf = (route, channel) => route.href({ address: address(channel), trackToken: 'chan-docs' });
+  const starts = [...new Set(linkRoutes.map(({ route }) => hrefOf(route, 'bare').split('?')[0]))];
+
+  const used = new Set();
+  const hits = [];
+  let links = 0;
+  /** What `find` still reports in `text` once the exemptions for this path and rule are cut out of it. */
+  const judge = (path, rule, text, find) => {
+    let found = find(text);
+    if (found.length) {
+      const mine = exemptions.filter((x) => x.rule === rule && (x.path === path || x.path === ROWS_FILE || x.path === README_ROWS_FILE) && text.includes(x.text));
+      for (const x of mine) {
+        const cut = text.split(x.text).join(' ');
+        const left = find(cut);
+        if (left.length < found.length) { used.add(x); text = cut; found = left; }
+      }
+    }
+    for (const what of found) hits.push({ path, rule, what, text });
+  };
+
+  for (const { path, src, as } of files) {
+    const isRow = path === ROWS_FILE || path === README_ROWS_FILE;
+    const readAs = as ? `page.${as}` : path;
+    const typed = /\.(?:ts|mjs)$/.test(readAs);
+    for (const block of typed ? typedLines(src, readAs) : readerBlocks(src, readAs)) {
+      judge(path, 'old-name', block, (t) => loneOldNames(t, names));
+      if (!typed) judge(path, 'menu-step', block, (t) => menuSteps(t, { clients, ofClient: isRow || guides.has(path) }));
+    }
+    if (typed || isRow) continue;
+    for (const url of installLinks(src, readAs, starts)) {
+      links++;
+      judge(path, 'install-link', url, (t) => installLinkProblems(t, address(channelOf(path))));
+    }
+  }
+  for (const { row, route } of linkRoutes) {
+    for (const channel of ['docs', 'landing', 'bare']) {
+      judge(row.slug ? ROWS_FILE : README_ROWS_FILE, 'install-link', hrefOf(route, channel), (t) => installLinkProblems(t, address(channel)));
+    }
+  }
+  for (const id of rowsWithoutEvidence(rows)) judge(rows.some((r) => r.slug === id) ? ROWS_FILE : README_ROWS_FILE, 'no-evidence', id, (t) => (t.trim() ? [t] : []));
+  return { hits, unused: exemptions.filter((x) => !used.has(x)), links };
+}
+
+/** What the four rules read: every page, the names typed in source, the rows in both states and /welcome. */
+export function clientCopyFiles(clients, root = ROOT) {
+  const paths = blocklistFiles(root);
+  if (!paths) return { files: [], problem: 'landing/ or README.md is missing' };
+  const partials = join(root, 'docs-src');
+  if (existsSync(partials)) walkExts(partials, paths, (n) => /\.(?:html|md)$/.test(n));
+  const files = [...paths.map((f) => f.slice(root.length + 1)), ...NAME_SOURCES]
+    .map((path) => ({ path, src: readFileSync(join(root, path), 'utf8') }));
+
+  const { withRouteState, tutorialRegions, projectReadmeOnlyRow } = clients.routes;
+  const cells = (r) => `${r.client}\n\n${r.cell}`;
+  for (const name of ['ok', 'safe']) {
+    const inState = (id) => ({ ...clients.routes.routeStateOf(id), state: name });
+    for (const row of clients.surface.entries) {
+      const e = withRouteState(row, inState(row.slug));
+      files.push({ path: ROWS_FILE, as: 'html', src: [e.setupSummary, e.whatYouGet, e.walkthroughSummary ?? '', e.walkthroughHtml].map((h) => `<div>${h}</div>`).join('\n') });
+      files.push({ path: ROWS_FILE, as: 'md', src: [e.readme ? cells(e.readme) : '', ...Object.values(tutorialRegions(row, e.routeState))].join('\n\n') });
+    }
+    for (const row of clients.readme.README_ONLY_MCP_CLIENT_ROWS) {
+      files.push({ path: README_ROWS_FILE, as: 'md', src: cells(projectReadmeOnlyRow(row, inState(row.key))) });
+    }
+  }
+
+  const welcome = join(root, 'dist', 'lib', 'welcome-page.js');
+  if (!existsSync(welcome)) return { files: [], problem: 'dist/lib/welcome-page.js is missing — run `npm run build`' };
+  const { getWelcomePageHtml, claudeConnectLines } = require(welcome);
+  const claude = clients.surface.entries.find((e) => e.slug === 'claude-desktop');
+  files.push({ path: '/welcome', as: 'html', src: [
+    getWelcomePageHtml(null, null, null, { newSignupEnabled: true }),
+    getWelcomePageHtml('av_free_example', 'free', 'you@example.com', { newSignupEnabled: true }),
+    ...['ok', 'safe'].flatMap((state) => claudeConnectLines(claude, { ...clients.routes.routeStateOf(claude.slug), state }).map((l) => `<p>${l}</p>`)),
+  ].join('\n') });
+  return { files };
+}
+
+/** Everything the four rules need, or why it cannot be had. */
+function loadClientCopy() {
+  const clients = loadClients();
+  if (!clients) return { problem: 'the client rows are not compiled — run `npm run build`' };
+  let doc;
+  try { doc = JSON.parse(readFileSync(join(ROOT, EXEMPTIONS_FILE), 'utf8')); } catch (e) { return { problem: `${EXEMPTIONS_FILE} cannot be read: ${e.message}` }; }
+  const { entries: exemptions, problem } = readExemptions(doc);
+  if (problem) return { problem };
+  const corpus = clientCopyFiles(clients);
+  if (corpus.problem) return { problem: corpus.problem };
+  const rows = [...clients.surface.entries, ...clients.readme.README_ONLY_MCP_CLIENT_ROWS];
+  return { files: corpus.files, by: { rows, address: clients.routes.mcpAddress, exemptions } };
+}
+
+/** `--fix`: today's name in place of a lone former one, wherever this repo types it, then every page refilled. */
+function fixNames() {
+  const { files, by, problem } = loadClientCopy();
+  if (problem) { console.error(`✗ cannot fix: ${problem}`); return 3; }
+  const names = clientNames(by.rows);
+  const pages = files.filter((f) => !f.as).map((f) => f.path);
+  let sources = 0;
+  for (const path of [ROWS_FILE, README_ROWS_FILE, ...pages]) {
+    const src = readFileSync(join(ROOT, path), 'utf8');
+    const exempt = by.exemptions.filter((x) => x.rule === 'old-name' && [path, ROWS_FILE, README_ROWS_FILE].includes(x.path)).map((x) => x.text);
+    const { text, count } = renameClients(src, path, names, exempt);
+    if (!count) continue;
+    writeFileSync(join(ROOT, path), text);
+    sources++;
+    console.log(`fixed ${count} in ${path}`);
+    const outside = OUTSIDE_SOURCES.find(([re]) => re.test(path));
+    if (outside) console.log(`  its text is also typed in ${outside[1]} — make the same change there`);
+  }
+  if (!sources) { console.log('no lone former name to fix.'); return 0; }
+  return spawnSync('npm', ['run', '--silent', 'clients:build'], { cwd: ROOT, stdio: 'inherit' }).status ?? 3;
+}
+
 // ── self-test ─────────────────────────────────────────────────────────────────
 
 /**
@@ -747,55 +1034,143 @@ function selfTest() {
   let mustFire = 0;
   let mustNotFire = 0;
 
-  const fixtures = {
-    '/fx/clean.html': '<p>Customize &rarr; Connectors &rarr; + &rarr; Add custom connector</p>',
-    '/fx/stale-entity.html': '<p>Claude Desktop: Settings &rarr; Integrations &rarr; paste</p>',
-    '/fx/stale-arrow.md': 'Open Claude → Settings → Integrations → Add custom connector',
-    '/fx/stale-numeric.html': '<p>Settings &#8594; Integrations</p>',
-    '/fx/comment-only.html':
-      '<!-- was: Settings &rarr; Integrations, then Settings &rarr; Connectors --><p>Customize &rarr; Connectors</p>',
-    '/fx/blockquote-only.md': '> Historical note: Settings → Integrations, then Settings → Connectors, were old paths.',
-    // LANDING-MCP-CLIENTS-CLAIMS-W1 — the second Claude move, in every encoding this repo uses,
-    // including the <em>-wrapped form our own walkthrough shipped.
-    '/fx/stale-conn-entity.html': '<p>Claude Desktop: Settings &rarr; Connectors &rarr; Add custom connector</p>',
-    '/fx/stale-conn-arrow.md': 'In Claude → Settings → Connectors → Add custom connector:',
-    '/fx/stale-conn-em.html': '<p>Open Claude Desktop &rarr; <em>Settings</em> &rarr; <em>Connectors</em> &rarr; <em>Add custom connector</em></p>',
-    '/fx/stale-conn-hex.html': '<p>Settings &#x2192; Connectors</p>',
-    // Another client's real "Settings → MCP Servers" path must stay legal.
-    '/fx/other-settings.html': '<p>Settings &rarr; MCP Servers &rarr; <em>New</em></p>',
-    // LANDING-MCP-CLIENTS-CLAIMS-W2 — ZCode's retired button, in the <em> and markdown forms we shipped;
-    // the form's own lowercase title stays legal.
-    '/fx/stale-zcode-em.html': '<p>Settings &rarr; MCP Servers &rarr; <em>New MCP Server</em></p>',
-    '/fx/stale-zcode-md.md': 'Open **Settings** → **MCP Servers**, then click **New MCP Server** at the top right.',
-    '/fx/zcode-form-title.md': 'The New MCP server form opens with Form and JSON tabs.',
-  };
+  const fixtures = {};
   const readFixture = (p) => {
     if (!(p in fixtures)) throw new Error(`fixture missing: ${p}`);
     return fixtures[p];
   };
 
-  if (Object.keys(fixtures).length === 0) {
-    console.error('✗ self-test corpus is EMPTY — the test built nothing.');
-    return 'INDETERMINATE';
+  // ── CHECKS 1, 12, 13, 14. The planted rows are ours, so a real rename never touches this test.
+  const address = (channel) => `https://api.algovault.com/mcp${channel === 'bare' ? '' : `?src=${channel}`}`;
+  const appLink = (to) => `newco://mcp/install?name=algovault&config=${encodeURIComponent(Buffer.from(JSON.stringify({ url: to })).toString('base64'))}`;
+  const webLink = (to) => `https://newco.example/connectors?modal=add&url=${encodeURIComponent(to)}`;
+  const proof = [{ url: 'https://newco.example/docs' }];
+  const rows = [
+    { slug: 'newco', displayName: 'NewCo Build', formerNames: ['OldCo'], evidence: proof, routes: [{ kind: 'link', href: (v) => appLink(v.address) }] },
+    { slug: 'webco', displayName: 'WebCo', evidence: proof, routes: [{ kind: 'link', href: (v) => webLink(v.address) }, { kind: 'command' }] },
+    { key: 'other', displayName: 'Any other client', evidenceExempt: 'No single vendor page to read.' },
+  ];
+  const guide = 'docs/integrations/mcp-clients/newco.md';
+  const D = 'landing/docs.html';
+  /** [what it plants, rule, path, text, read as] */
+  const RED = [
+    ['an &rarr; chain', 'menu-step', D, '<p>Claude Desktop: Settings &rarr; Integrations &rarr; paste</p>'],
+    ['a → chain', 'menu-step', 'README.md', 'In Claude → Customize → Connectors → + → Add custom connector:'],
+    ['a numeric-entity chain', 'menu-step', D, '<p>Settings &#8594; Integrations</p>'],
+    ['a hex-entity chain', 'menu-step', D, '<p>Settings &#x2192; Connectors</p>'],
+    ['a chain through <em>', 'menu-step', D, '<p>Open WebCo &rarr; <em>Settings</em> &rarr; <em>Connectors</em></p>'],
+    ['a " > " chain', 'menu-step', 'README.md', 'Open Settings > Connectors and paste the URL.'],
+    ['a chain that ends in code', 'menu-step', 'README.md', '| WebCo | Settings → MCP Servers → `https://x.example` |'],
+    ['a chain in a blockquote', 'menu-step', 'docs/a.md', '> Settings → Connectors → Add'],
+    ['a chain in structured data', 'menu-step', D, '<script type="application/ld+json">{"a":[{"text":"WebCo: Settings → Connectors"}]}</script>'],
+    ['a chain in a meta tag', 'menu-step', D, '<meta name="description" content="Settings &rarr; Connectors">'],
+    ['a chain on a row', 'menu-step', ROWS_FILE, '<p>Panel &rarr; Remote Servers</p>', 'html'],
+    ['a click word beside a client', 'menu-step', 'README.md', 'When Claude asks, click Connect and sign in.'],
+    ['a click word in a client guide', 'menu-step', guide, 'Then click New.'],
+    ['a pick by label', 'menu-step', guide, 'Open settings, choose MCP servers, add a server, pick Streamable HTTP.'],
+    ['a pick of a named button', 'menu-step', ROWS_FILE, '<p>Choose Sign in later.</p>', 'html'],
+    ['an opened panel', 'menu-step', D, '<p>Open WebCo&rsquo;s agent panel.</p>'],
+    ['a retired button label', 'menu-step', D, '<p>Use <em>New MCP Server</em> at the top right.</p>'],
+    ['a former name in text', 'old-name', D, '<p>Works in <b>OldCo</b>, WebCo and curl.</p>'],
+    ['a former name in the keywords', 'old-name', 'landing/mcp.html', '<meta name="keywords" content="MCP, WebCo, OldCo">'],
+    ['a former name in the title', 'old-name', D, '<title>AlgoVault &times; OldCo</title>'],
+    ['a former name in structured data', 'old-name', D, '<script type="application/ld+json">{"name":"Can OldCo use it?"}</script>'],
+    ['a former name in an image text', 'old-name', D, '<img src="a.png" alt="OldCo settings">'],
+    ['a former name beside the label', 'old-name', 'README.md', '**NewCo Build** (formerly OldCo): restart OldCo.'],
+    ['a former name typed in source', 'old-name', 'src/lib/account-faq.ts', "const a = 'Claude, OldCo or my agent';"],
+    ['another page\'s tag', 'install-link', D, `<a href="${appLink(address('landing'))}">Add</a>`],
+    ['a tag in the README', 'install-link', 'README.md', `[Add](${webLink(address('docs'))})`],
+    ['no tag on /docs', 'install-link', D, `<a href="${webLink(address('bare')).replace(/&/g, '&amp;')}">Add</a>`],
+    ['another server', 'install-link', D, `<a href="${appLink('https://evil.example/mcp')}">Add</a>`],
+    ['an app link without //', 'install-link', D, `<a href="${appLink(address('bare')).replace('://', ':')}">Add</a>`],
+    ['an app link without // in markdown', 'install-link', guide, `[Add](${appLink(address('bare')).replace('://', ':')})`],
+    ['a link in plain text', 'install-link', 'landing/llms.txt', `Add it: ${webLink(address('bare'))}`],
+    ['no server at all', 'install-link', D, '<a href="newco://mcp/install?name=algovault">Add</a>'],
+    ['a key in the address', 'install-link', D, `<a href="${appLink(`${address('docs')}&k=av_live_x1`)}">Add</a>`],
+    ['a key in a header', 'install-link', D, `<a href="newco://mcp/install?config=${Buffer.from(JSON.stringify({ url: address('docs'), headers: { Authorization: 'x' } })).toString('base64')}">Add</a>`],
+  ];
+  const GREEN = [
+    ['a file and its key', 'docs/a.md', 'Claude Connectors live in `config.toml` → `mcp_servers`.'],
+    ['an arrow that is not a menu', D, '<p>Three clients &rarr; one answer. BUY &rarr; HOLD.</p>'],
+    ['a menu word far from the arrow', D, '<p>Your settings are safe with us, and here is what we do with them &rarr; nothing.</p>'],
+    ['a button on our own page', D, '<p>Click Subscribe to Starter. Open the Usage tab.</p><button aria-label="Open menu"></button>'],
+    ['a comment', D, '<!-- was: Settings &rarr; Integrations in OldCo --><p>Paste the URL.</p>'],
+    ['a form title', guide, 'The New MCP server form takes JSON.'],
+    ['opening a file', guide, 'The guide shows how to open the file.'],
+    ['the label', 'README.md', '| **[NewCo Build](https://x.example)** (formerly OldCo) | `~/.oldco/mcp.json` |'],
+    ['words a reader never sees', D, '<a class="x plausible-event-name=OldCo" href="/oldco">NewCo Build</a><script>track("OldCo")</script>'],
+    ['the vendor\'s own words in source', 'src/lib/account-faq.ts', "// OldCo\nconst r = { formerNames: ['OldCo'], expect: ['OldCo is now NewCo Build'] };"],
+    ['the /docs link', D, `<a href="${appLink(address('docs'))}">Add</a><a href="${webLink(address('docs')).replace(/&/g, '&amp;')}">Add</a>`],
+    ['the homepage link', 'landing/index.html', `<a href="${appLink(address('landing'))}">Add</a>`],
+    ['the README link', 'README.md', `[Add](${webLink(address('bare'))})`],
+    ['an ordinary link', D, '<a href="https://webco.example/docs?utm_source=x">guide</a><a href="mailto:a@b.example">mail</a>'],
+  ];
+  const run = (path, src, as, more = {}) => checkClientCopy([{ path, src, as }], { rows, address, ...more });
+  for (const [what, rule, path, src, as] of RED) {
+    mustFire++;
+    const got = run(path, src, as).hits;
+    if (!got.some((h) => h.rule === rule)) fails.push(`${rule} must fire on ${what}`);
+  }
+  for (const [what, path, src] of GREEN) {
+    mustNotFire++;
+    const got = run(path, src).hits;
+    if (got.length) fails.push(`no rule may fire on ${what}: ${got.map((h) => `${h.rule} "${h.what}"`).join(', ')}`);
+  }
+  // A row's own link is judged on every page it can be on, whether or not a page draws it today.
+  mustFire++;
+  const badRow = { ...rows[0], routes: [{ kind: 'link', href: () => appLink(address('docs')) }] };
+  if (run(D, '', undefined, { rows: [badRow] }).hits.filter((h) => h.rule === 'install-link').length !== 2) {
+    fails.push('install-link must fire on a row whose link ignores the page it is on');
+  }
+  for (const evidence of [undefined, []]) {
+    mustFire++;
+    const got = run(D, '', undefined, { rows: [...rows, { key: 'bare', displayName: 'Bare', evidence, evidenceExempt: ' ' }] }).hits;
+    if (got.length !== 1 || got[0].rule !== 'no-evidence' || got[0].what !== 'bare') fails.push('no-evidence must fire on a row nothing re-reads');
   }
 
-  // CHECK 1, must-fire
-  for (const f of ['/fx/stale-entity.html', '/fx/stale-arrow.md', '/fx/stale-numeric.html',
-                   '/fx/stale-conn-entity.html', '/fx/stale-conn-arrow.md', '/fx/stale-conn-em.html',
-                   '/fx/stale-conn-hex.html', '/fx/stale-zcode-em.html', '/fx/stale-zcode-md.md']) {
+  // Exemptions: the exact words, on the exact path; a rows file covers every page; one that lets nothing through is reported.
+  const allow = (path, text, rule = 'menu-step') => ({ path, rule, text, reason: 'x' });
+  const twoSteps = '<p>In WebCo, choose Sign in later. Then click Save.</p>';
+  for (const [what, x, src, hits, unused] of [
+    ['the exact words', allow(D, 'choose Sign in later'), '<p>In WebCo, choose Sign in later.</p>', 0, 0],
+    ['a row\'s words on a page', allow(ROWS_FILE, 'choose Sign in later'), '<p>In WebCo, choose Sign in later.</p>', 0, 0],
+    ['only those words', allow(D, 'choose Sign in later'), twoSteps, 1, 0],
+    ['another path', allow('landing/faq.html', 'choose Sign in later'), '<p>In WebCo, choose Sign in later.</p>', 1, 1],
+    ['another rule', allow(D, 'choose Sign in later', 'old-name'), '<p>In WebCo, choose Sign in later.</p>', 1, 1],
+    ['words that are gone', allow(D, 'choose Sign in later'), '<p>Paste the URL.</p>', 0, 1],
+    ['words that need no exemption', allow(D, 'Paste the URL'), '<p>Paste the URL.</p>', 0, 1],
+  ]) {
+    hits ? mustFire++ : mustNotFire++;
+    const got = run(D, src, undefined, { exemptions: [x] });
+    if (got.hits.length !== hits || got.unused.length !== unused) {
+      fails.push(`exemption for ${what}: expected ${hits} hit(s) and ${unused} unused, got ${got.hits.length} and ${got.unused.length}`);
+    }
+  }
+  for (const [what, doc] of [
+    ['no list', {}], ['no reason', { exemptions: [{ path: D, rule: 'menu-step', text: 'x' }] }],
+    ['a blank reason', { exemptions: [{ path: D, rule: 'menu-step', text: 'x', reason: ' ' }] }],
+    ['an unknown rule', { exemptions: [{ path: D, rule: 'menus', text: 'x', reason: 'x' }] }],
+    ['a wildcard path', { exemptions: [{ path: 'landing/*.html', rule: 'menu-step', text: 'x', reason: 'x' }] }],
+  ]) {
     mustFire++;
-    if (checkRetiredPaths([f], readFixture).length !== 1) fails.push(`check1 must fire on ${f}`);
+    if (!readExemptions(doc).problem) fails.push(`an exemption file with ${what} must be INDETERMINATE`);
   }
-  // CHECK 1, must-NOT-fire (incl. the comment/blockquote carve-outs)
-  for (const f of ['/fx/clean.html', '/fx/comment-only.html', '/fx/blockquote-only.md', '/fx/other-settings.html',
-                   '/fx/zcode-form-title.md']) {
-    mustNotFire++;
-    if (checkRetiredPaths([f], readFixture).length !== 0) fails.push(`check1 must NOT fire on ${f}`);
-  }
-  // The replacement hint is the CURRENT path, not a retired one (it is printed to whoever fixes the copy).
-  const hint = checkRetiredPaths(['/fx/stale-conn-arrow.md'], readFixture)[0];
-  if (!hint || hint.replacement !== 'Customize → Connectors → + → Add custom connector') {
-    fails.push('check1 replacement hint must name Customize → Connectors → + → Add custom connector');
+  mustNotFire++;
+  if (readExemptions({ exemptions: [allow(D, 'x')] }).problem) fails.push('a complete exemption must load');
+
+  // --fix: every lone former name a reader sees, nothing else, and a second run finds nothing.
+  const names = clientNames(rows);
+  for (const [path, before, after] of [
+    [D, '<!-- OldCo --><p title="OldCo">OldCo&rsquo;s guide, <code>~/.oldco</code>, NewCo Build (formerly <b>OldCo</b>)</p><a class="ev=OldCo" href="/OldCo">OldCo</a><script>t("OldCo")</script>',
+      '<!-- OldCo --><p title="NewCo Build">NewCo Build&rsquo;s guide, <code>~/.oldco</code>, NewCo Build (formerly <b>OldCo</b>)</p><a class="ev=OldCo" href="/OldCo">NewCo Build</a><script>t("OldCo")</script>'],
+    ['README.md', '| **NewCo Build** (formerly OldCo) | OldCo [guide](https://x.example/OldCo) |', '| **NewCo Build** (formerly OldCo) | NewCo Build [guide](https://x.example/OldCo) |'],
+    ['src/a.ts', "// OldCo\nconst r = { formerNames: ['OldCo'], expect: ['OldCo'], vendorName: { text: 'OldCo' }, text: 'OldCo, still uses OldCo files' };",
+      "// OldCo\nconst r = { formerNames: ['OldCo'], expect: ['OldCo'], vendorName: { text: 'NewCo Build' }, text: 'NewCo Build, still uses OldCo files' };"],
+  ]) {
+    mustFire++;
+    const once = renameClients(before, path, names, ['still uses OldCo files']);
+    if (once.text !== after) fails.push(`--fix on ${path} wrote: ${once.text}`);
+    if (renameClients(once.text, path, names, ['still uses OldCo files']).count !== 0) fails.push(`--fix on ${path} is not done after one run`);
   }
 
   // ── CHECK 9 (C-SHELL-GLOB). Fixtures are written as a reader copies them.
@@ -868,7 +1243,7 @@ function selfTest() {
   if (checkByoModelCopy([{ slug: 'y', kind: 'native' }]).rows !== 0) fails.push('check2 row count wrong');
 
   // ── CHECKS 4-6 (tutorial copy). Fixtures are BLOCKQUOTES on purpose: that is the
-  // shape the real defects take, and it is the shape stripComments() would erase.
+  // shape the real defects take, and it is the shape a blockquote-dropping stripper would erase.
   const tut = {
     '/fx/tg-support.md':
       'Message [@algovaultofficialbot](https://t.me/algovaultofficialbot) for support, or [verify](…).',
@@ -916,13 +1291,8 @@ function selfTest() {
     fails.push('check6 must NOT fire on "Config verified … against …" alone');
   }
 
-  // The blockquote-stripping trap, pinned: if a future edit points these checks at
-  // stripComments(), every fixture above becomes invisible and the gate passes over
-  // nothing. Assert the two strippers actually differ on a blockquote.
+  // A stripper that also drops markdown blockquotes would leave checks 4-6 passing over nothing.
   const bq = '> *Screenshot placeholder — x.*';
-  if (/Screenshot placeholder/.test(stripComments(bq, '/fx/x.md'))) {
-    fails.push('stripComments() no longer strips md blockquotes — check1 carve-out broken');
-  }
   if (!/Screenshot placeholder/.test(stripCodeCommentsOnly(bq, '/fx/x.md'))) {
     fails.push('stripCodeCommentsOnly() strips md blockquotes — checks 4-6 would be VACUOUS');
   }
@@ -1083,7 +1453,7 @@ function selfTest() {
 // Test-importable entrypoint (CLAUDE.md). Importing this module for its exported
 // check functions must NOT run the scan or call process.exit — only a direct
 // `node scripts/check-mcp-client-copy.mjs` does. Found the hard way: importing it
-// to probe stripComments() executed the whole gate and exited 3.
+// to probe one function executed the whole gate and exited 3.
 const INVOKED_DIRECTLY =
   process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
@@ -1094,22 +1464,17 @@ if (!INVOKED_DIRECTLY) {
 if (argv.includes('--self-test')) {
   verdictAndExit(selfTest());
 }
+if (argv.includes('--fix')) {
+  if (fixNames() !== 0) verdictAndExit('INDETERMINATE');
+  // The fix recompiled the rows; drop the copies this process already loaded.
+  for (const file of Object.keys(require.cache)) if (file.startsWith(join(ROOT, 'dist'))) delete require.cache[file];
+}
 
 // A broken detector must never certify the tree.
 const st = selfTest();
 if (st !== 'PASS') {
   console.error('✗ detector self-test did not pass — refusing to certify the working tree.');
   verdictAndExit(st === 'FAIL' ? 'FAIL' : 'INDETERMINATE');
-}
-
-const files = corpusFiles();
-if (!files) {
-  console.error('✗ corpus unreadable (landing/ or README.md missing) — cannot verify.');
-  verdictAndExit('INDETERMINATE');
-}
-if (files.length === 0) {
-  console.error('✗ corpus resolved to ZERO files — cannot verify.');
-  verdictAndExit('INDETERMINATE');
 }
 
 const registry = loadRegistry();
@@ -1122,22 +1487,33 @@ if (!registry) {
 
 let failed = false;
 
-// CHECK 1 — assert POSITIVE per-check output. A check skipped by a load error
-// must not be indistinguishable from a check that passed.
-let hits;
-try {
-  hits = checkRetiredPaths(files, (f) => readFileSync(f, 'utf8'));
-} catch (e) {
-  console.error(`✗ check 1 could not read a corpus file: ${e && e.message}`);
+// CHECKS 1, 12, 13, 14. Each prints a positive line of its own: a check that a load error skipped must
+// not look like one that passed.
+const copy = loadClientCopy();
+if (copy.problem) {
+  console.error(`✗ checks 1, 12, 13, 14: ${copy.problem}`);
   verdictAndExit('INDETERMINATE');
 }
-if (hits.length) {
+const found = checkClientCopy(copy.files, copy.by);
+const RULE_REPORT = {
+  'menu-step': [1, 'C-MENU-STEP', `no menu step for a client's app in ${copy.files.length} texts`, 'say it as a link, a command or a config file on the client\'s row, then `npm run clients:build`'],
+  'old-name': [12, 'C-OLD-NAME', `no former client name on its own in ${copy.files.length} texts`, '`node scripts/check-mcp-client-copy.mjs --fix` puts today\'s name there'],
+  'install-link': [13, 'C-INSTALL-LINK', `${found.links} install link(s) carry their page's address and no key, and so does every row's`, 'build it with installHref() in client-routes.ts'],
+  'no-evidence': [14, 'C-NO-EVIDENCE', `all ${copy.by.rows.length} rows carry evidence or a written reason`, 'type the vendor page and words on the row'],
+};
+for (const [rule, [n, id, ok, remedy]] of Object.entries(RULE_REPORT)) {
+  const mine = found.hits.filter((h) => h.rule === rule);
+  if (!mine.length) { console.log(`✓ check ${n} (${id}): ${ok}.`); continue; }
   failed = true;
-  for (const h of hits) {
-    console.error(`  ✗ ${h.file.replace(ROOT + '/', '')}: ${h.count}× "${h.label}" → use "${h.replacement}"`);
-  }
+  console.error(`  ✗ check ${n} (${id}): ${mine.length} — ${remedy}:`);
+  for (const h of mine) console.error(`      ${h.path}: "${h.what}" in "${h.text.slice(0, 140)}"`);
+}
+if (found.unused.length) {
+  failed = true;
+  console.error(`  ✗ ${EXEMPTIONS_FILE}: ${found.unused.length} entries let nothing through any more — delete them:`);
+  for (const x of found.unused) console.error(`      ${x.path} (${x.rule}): "${x.text}"`);
 } else {
-  console.log(`✓ check 1: no retired vendor UI path across ${files.length} rendered surface(s).`);
+  console.log(`✓ ${EXEMPTIONS_FILE}: all ${copy.by.exemptions.length} entries are in use.`);
 }
 
 // CHECK 2

@@ -35,7 +35,7 @@ missing four genuine `stripComments` implementations. The registry below is the 
 The shared module declares **language-aware + offset-preserving** in its docblock precisely because
 these disagree, and a gate that reports line numbers cannot use an offset-losing stripper.
 
-## `scripts/` — 16 files, 17 functions
+## `scripts/` — 16 files, 16 functions
 
 | # | Location | Shape |
 |---|---|---|
@@ -49,8 +49,7 @@ these disagree, and a gate that reports line numbers cannot use an offset-losing
 | 8 | `scripts/check-iphash-keyed.mjs:35` | regex |
 | 9 | `scripts/check-jq-truthiness.mjs:58` | whole-line, **offset-preserving** (the other reuse target) |
 | 10 | `scripts/check-live-numeric-claims.mjs:126` | regex (HTML flavour) |
-| 11 | `scripts/check-mcp-client-copy.mjs:118` | language-aware |
-| 12 | `scripts/check-mcp-client-copy.mjs:149` | language-aware (`stripCodeCommentsOnly`, 2nd in the same file) |
+| 11 | `scripts/check-mcp-client-copy.mjs:85` | language-aware (`stripCodeCommentsOnly`; row 12, a second one that also dropped markdown blockquotes, went with the check that used it in LANDING-CLIENT-SETUP-ROUTES-W1) |
 | 13 | `scripts/check-new-dark-exports.mjs:51` | regex |
 | 14 | `scripts/check-paid-route-validation.mjs:44` | character-walker |
 | 15 | `scripts/check-secret-log-redaction.mjs:59` | character-walker |

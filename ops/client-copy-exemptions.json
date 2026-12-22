@@ -1,0 +1,89 @@
+{
+  "_comment": "What check-mcp-client-copy.mjs checks 1, 12, 13 and 14 let through. path = one exact file (a rows file covers that text on every page that renders the row); rule = menu-step | old-name | install-link | no-evidence; text = the exact words as a reader sees them; reason = why they may stay. No reason → INDETERMINATE. An entry that lets nothing through any more → FAIL.",
+  "exemptions": [
+    {
+      "path": "src/lib/integrations-data/mcp-clients.ts",
+      "rule": "menu-step",
+      "text": "choose Sign in when needed",
+      "reason": "Claude's sign-in label, read back from Claude on 2026-10-28. It goes when Claude's row switches to its install link (version A)."
+    },
+    {
+      "path": "src/lib/integrations-data/mcp-clients.ts",
+      "rule": "old-name",
+      "text": "Grok Build still uses the Cursor file names.",
+      "reason": "It explains why Grok Build's config file is still called ~/.cursor/mcp.json; the vendor renamed the app, not the file."
+    },
+    {
+      "path": "landing/integrations/alpaca.html",
+      "rule": "old-name",
+      "text": "VS Code, Cursor, or Claude Code",
+      "reason": "Alpaca's own words, quoted with their source."
+    },
+    {
+      "path": "docs/INTEROP-SPEC-v1.md",
+      "rule": "old-name",
+      "text": "(Claude Code, Cursor, Codex, etc.)",
+      "reason": "A dated statement about 2026-Q2, when the app still had that name."
+    },
+    {
+      "path": "landing/integrations/kraken.html",
+      "rule": "menu-step",
+      "text": "at kraken.com under Settings → API",
+      "reason": "Where a reader makes an exchange key: kraken.com has no link that opens that page, and no client's setup is involved."
+    },
+    {
+      "path": "docs/PLAUSIBLE_EVENTS.md",
+      "rule": "menu-step",
+      "text": "Plausible dashboard config: Settings → Goals",
+      "reason": "An internal runbook for our own operators: the steps are in Plausible's dashboard, not in a client's app."
+    },
+    {
+      "path": "docs/PLAUSIBLE_GEO_GOALS.md",
+      "rule": "menu-step",
+      "text": "Settings → Goals",
+      "reason": "An internal runbook for our own operators: the steps are in Plausible's dashboard, not in a client's app."
+    },
+    {
+      "path": "docs/RUNBOOK-PLAUSIBLE-CE.md",
+      "rule": "menu-step",
+      "text": "Settings → Goals → + Add goal → Custom event",
+      "reason": "An internal runbook for our own operators: the steps are in Plausible's dashboard, not in a client's app."
+    },
+    {
+      "path": "docs/RUNBOOK-PLAUSIBLE-CE.md",
+      "rule": "menu-step",
+      "text": "dashboard → + Add a website → domain",
+      "reason": "An internal runbook for our own operators: the steps are in Plausible's dashboard, not in a client's app."
+    },
+    {
+      "path": "docs/RUNBOOK-PLAUSIBLE-CE.md",
+      "rule": "menu-step",
+      "text": "Dashboard → + Add a website → new domain → copy its exact snippet from the Installation tab",
+      "reason": "An internal runbook for our own operators: the steps are in Plausible's dashboard, not in a client's app."
+    },
+    {
+      "path": "docs/RUNBOOK-VIRTUALS-ACP-ONBOARDING.md",
+      "rule": "menu-step",
+      "text": "open the Signers tab → + Add Signer → Copy Key",
+      "reason": "An internal runbook for our own operators: the steps are in the Virtuals ACP dashboard, not in a client's app."
+    },
+    {
+      "path": "docs/RUNBOOK-VIRTUALS-ACP-GRADUATION.md",
+      "rule": "menu-step",
+      "text": "Signers → + Add Signer → Copy Key",
+      "reason": "An internal runbook for our own operators: the steps are in the Virtuals ACP dashboard, not in a client's app."
+    },
+    {
+      "path": "docs/SUBMIT_CRUNCHBASE.md",
+      "rule": "menu-step",
+      "text": "profile menu → Manage My Company",
+      "reason": "An internal runbook for our own operators: the steps are in Crunchbase, not in a client's app."
+    },
+    {
+      "path": "docs/SUBMIT_STRIPE_WEBHOOK_EVENTS.md",
+      "rule": "menu-step",
+      "text": "Dashboard → Developers → Webhooks",
+      "reason": "An internal runbook for our own operators: the steps are in Stripe's dashboard, not in a client's app."
+    }
+  ]
+}

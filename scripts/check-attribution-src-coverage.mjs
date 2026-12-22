@@ -27,6 +27,8 @@
  * Any `https://api.algovault.com/mcp…` token in a connect/config position: the JSON `"url":`
  * field, the `mcp-remote …/mcp…` arg/CLI form, the `claude mcp add … …/mcp…` CLI form, the
  * UI "URL: `…/mcp…`" paste line, and the URL string/template literals in mcp-clients.ts.
+ * An install link (`cursor://…&config=<base64>`, `https://claude.ai/…&connectorUrl=<percent-encoded>`)
+ * holds the same URL encoded, so every link's values are decoded and read too.
  * Each MUST carry a non-empty `?src=<slug>` whose slug is a member of ATTRIBUTION_SOURCES
  * (extracted live from src/lib/attribution-sources.ts at probe time — never hard-coded —
  * so a typo'd slug fails the gate here instead of silently resolving `unknown` at runtime).
@@ -99,6 +101,32 @@ export function scanTargets() {
   return targets.sort();
 }
 
+/** What a link carries: each value after its `?`, with the percent-encoding and the base64 undone. */
+export function linkValues(url) {
+  const at = url.indexOf('?');
+  if (at < 0) return [];
+  const undo = (v) => { try { return decodeURIComponent(v); } catch { return v; } };
+  return url.slice(at + 1).split(/[&#]/).map((pair) => {
+    const value = undo(undo(pair.slice(pair.indexOf('=') + 1)));
+    if (!/^[A-Za-z0-9+/_-]{12,}={0,2}$/.test(value)) return value;
+    const text = Buffer.from(value, 'base64').toString('utf8');
+    return /^[\x20-\x7e\s]+$/.test(text) ? undo(text) : value;
+  });
+}
+
+/** A link with a query, up to the same delimiters as CONNECT_URL_RE. */
+const LINK_RE = /\b[a-z][a-z0-9+.-]*:[^\s"'`\\<>)?]*\?[^\s"'`\\<>)]+/gi;
+
+/** Every connect URL in a text: the plain ones, and the ones a link holds encoded. `at` = where to look. */
+export function connectUrls(txt) {
+  const plain = [...txt.matchAll(CONNECT_URL_RE)].map((m) => ({ url: m[0], at: m.index }));
+  const encoded = [...txt.matchAll(LINK_RE)].flatMap((m) => linkValues(m[0])
+    .filter((value) => !m[0].includes(value))
+    .flatMap((value) => value.match(CONNECT_URL_RE) ?? [])
+    .map((url) => ({ url, at: m.index })));
+  return [...plain, ...encoded];
+}
+
 /**
  * Audit every in-repo connection URL for a valid `?src=` slug.
  * Returns { untagged: [{file, snippet}], invalidSlug: [{file, slug, snippet}], scanned }
@@ -111,15 +139,15 @@ export function auditAttributionSrcCoverage() {
   let scanned = 0;
   for (const rel of scanTargets()) {
     const txt = readFileSync(join(ROOT, rel), 'utf8');
-    for (const m of txt.matchAll(CONNECT_URL_RE)) {
-      const lineStart = txt.lastIndexOf('\n', m.index) + 1;
-      const prefix = txt.slice(lineStart, m.index);
+    for (const { url, at } of connectUrls(txt)) {
+      const lineStart = txt.lastIndexOf('\n', at) + 1;
+      const prefix = txt.slice(lineStart, at);
       if (/\bcurl\b/.test(prefix)) continue; // FP: raw-curl troubleshooting example, not a connect listing
       scanned++;
-      const lineEnd = txt.indexOf('\n', m.index);
+      const lineEnd = txt.indexOf('\n', at);
       const line = txt.slice(lineStart, lineEnd === -1 ? txt.length : lineEnd).trim();
       const snippet = line.length > 160 ? line.slice(0, 157) + '…' : line;
-      const src = m[0].match(SRC_RE);
+      const src = url.match(SRC_RE);
       if (!src || !src[1]) {
         untagged.push({ file: rel, snippet });
       } else if (!enumSlugs.has(src[1].toLowerCase())) {
