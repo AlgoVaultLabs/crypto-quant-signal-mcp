@@ -245,6 +245,15 @@ describe('AC 2.1 — each row of the gate\'s table', () => {
     expect(e?.message).toBe('RIVN is not listed on KUCOIN as of 2026-12-21. Supported venues for RIVN: BINANCE, GATE.');
   });
 
+  it('the day in a refusal is that of the refusing exchange\'s own list, not of the lists it suggests', async () => {
+    world({ BINANCE: ['RIVN'] });
+    vi.setSystemTime(Date.parse('2026-12-21T23:58:00Z'));
+    await read('KUCOIN');
+    vi.setSystemTime(Date.parse('2026-12-22T00:03:00Z'));
+    await read('BINANCE');
+    expect(refusal('RIVN', 'KUCOIN')).toMatchObject({ suggestedVenues: ['BINANCE'], probedAt: '2026-12-21' });
+  });
+
   it('absent, and no other exchange trades it now: the call goes through', async () => {
     world({ BINANCE: ['RIVN'], OKX: ['RIVN'] });
     serve('BINANCE', rowOn('BINANCE', 'RIVN', { status: 'PENDING_TRADING' }));
@@ -321,9 +330,12 @@ describe('AC 2.1 — each row of the gate\'s table', () => {
       BINANCE: 'XAUUSDT', BYBIT: 'XAUUSDT', OKX: 'XAU-USDT-SWAP', BITGET: 'XAUUSDT', ASTER: 'GOLDUSDT', BINGX: 'XAUT-USDT', GATE: 'XAU_USDT',
       HTX: 'XAU-USDT', KUCOIN: 'XAUTUSDTM', MEXC: 'XAUT_USDT', PHEMEX: 'XAUUSDT', WHITEBIT: 'XAU_PERP', XT: 'gold_usdt', WEEX: 'GOLDUSDT',
     };
+    const platinum = { XT: 'xpt_usdt', WEEX: 'XPTUSDT' }; // these two call gold as we do, and platinum by their own name
     for (const exchange of LISTED) serve(exchange, SERVED[exchange].open(gold[exchange]));
+    for (const exchange of ['XT', 'WEEX'] as const) serve(exchange, ...[gold, platinum].map((names) => SERVED[exchange].open(names[exchange])));
     await read();
     for (const exchange of PROMOTED_VENUE_IDS) expect([exchange, readListing('GOLD', exchange).state]).toEqual([exchange, 'trading']);
+    for (const exchange of ['XT', 'WEEX'] as const) expect([exchange, readListing('PLATINUM', exchange).state]).toEqual([exchange, 'trading']);
   });
 
   it('an error of our own never refuses a call: it goes through and is logged', async () => {
