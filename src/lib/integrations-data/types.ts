@@ -160,6 +160,12 @@ export interface EvidencedEntry extends IntegrationEntry {
    * scripts/build_readme_mcp_clients.mjs; rule R9 binds the cell to the row's evidence.
    */
   readme?: { client: string; cell: string };
+  /**
+   * What the vendor calls this product, and a live page whose <title> or <h1> says so. The host
+   * canary re-reads it daily, so a renamed product pages as renamed while its setup steps still
+   * hold. Rule R16 requires it, or a reasoned exemption, and binds `displayName` to it.
+   */
+  vendorName?: { readonly text: string; readonly source: string };
   evidence: readonly [LiveClaimEvidence, ...LiveClaimEvidence[]];
 }
 

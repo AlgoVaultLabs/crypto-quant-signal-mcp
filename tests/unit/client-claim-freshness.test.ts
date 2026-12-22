@@ -20,6 +20,14 @@
  * a HAND-MAINTAINED list containing no Python canaries and asks each one to assert the property
  * itself (`OPS-ALERT-WAVE-GATE-PY-COVERAGE-W{NEXT}` would close it centrally).
  *
+ * OPS-CLIENT-CLAIM-CHECKER-TRUTH-W1 adds three facts measured on 2026-12-22 and one owed read:
+ *   · a code path broken up by `<wbr>` is one word to a reader, so it must be one word to the checker;
+ *   · a product can be renamed while every path and flag on its page stays true, so a row's name is
+ *     judged against the page's title and main heading and nothing else on the page;
+ *   · a PASS clears the alert whatever the night before said (FAIL, INDETERMINATE, PASS left it up);
+ *   · `owed-read-client-claim-first-night.py` judges the first nightly run after the install. Its tests
+ *     live here because its input is this canary's log: the last one feeds it a log the canary wrote.
+ *
  * SPAWN BUDGET DECLARED — every block here shells out to `python3`, and
  * `scripts/check-test-budget.mjs` blocks a spawning block that declares none. The budget sits in
  * the OPTIONS ARG, never as a trailing number: the gate reads `timeout:` from the text BEFORE
@@ -50,10 +58,12 @@ function tokenLines(stdout: string): string[] {
 /**
  * Drive the SHIPPED `main()` with its effects stubbed. The self-test never calls main(), so the
  * token print and the exit-code mapping are only ever exercised here. `statePath` is a file the
- * run may READ (confirmations); writes are stubbed so no run can leak state into the next.
+ * run may READ (confirmations); writes are stubbed so no run can leak state into the next — unless
+ * the caller passes its own `statePath`, which asks for the real write_state across several runs.
+ * A page is printed as `PAGE| <line>` and a clear as `CLEARED| <reason>`.
  */
-function runMain(fetchPy: string, opts: { state?: object } = {}) {
-  const statePath = path.join(TMP, `state-${Math.random().toString(36).slice(2)}.json`);
+function runMain(fetchPy: string, opts: { state?: object; statePath?: string; extra?: string; log?: string } = {}) {
+  const statePath = opts.statePath ?? path.join(TMP, `state-${Math.random().toString(36).slice(2)}.json`);
   if (opts.state) writeFileSync(statePath, JSON.stringify(opts.state));
   const code = [
     'import importlib.util, sys, json',
@@ -61,9 +71,10 @@ function runMain(fetchPy: string, opts: { state?: object } = {}) {
     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
     fetchPy,
     'm.scope_packages = lambda scope: ({}, True)',
-    'm.fire = lambda body: None',
-    'm.clear = lambda reason: None',
-    'm.write_state = lambda *a: None',
+    'm.fire = lambda body: print("\\n".join("PAGE| " + l for l in body.split("\\n")))',
+    'm.clear = lambda reason: print("CLEARED| " + reason)',
+    opts.statePath ? '' : 'm.write_state = lambda *a: None',
+    opts.extra ?? '',
     'sys.exit(m.main())',
   ].join('\n');
   return spawnSync('python3', ['-c', code], {
@@ -72,7 +83,7 @@ function runMain(fetchPy: string, opts: { state?: object } = {}) {
       ...process.env,
       CLIENT_CLAIM_TODAY: '2026-09-29',
       CLIENT_CLAIM_STATE: statePath,
-      CLIENT_CLAIM_LOG: path.join(TMP, 'run.log'),
+      CLIENT_CLAIM_LOG: opts.log ?? path.join(TMP, 'run.log'),
     },
   });
 }
@@ -96,9 +107,9 @@ function fakeCorpus(n: number, stamp: string, overrides: Record<string, unknown>
 
 /**
  * Stub `fetch` (v2 returns a 4-tuple: http, body, note, final_url). The raw-SoT URL yields
- * `corpus`; `pages` maps a URL fragment to [status, body]; everything else evidences the anchor.
+ * `corpus`; `pages` maps a URL fragment to [status, body, final URL?]; everything else evidences the anchor.
  */
-function fetcher(corpus: string, pages: Record<string, [number, string]> = {}): string {
+function fetcher(corpus: string, pages: Record<string, [number, string, string?]> = {}): string {
   return [
     `SOT = ${JSON.stringify(corpus)}`,
     `PAGES = ${JSON.stringify(pages)}`,
@@ -107,7 +118,7 @@ function fetcher(corpus: string, pages: Record<string, [number, string]> = {}): 
     '        return 200, SOT, "", url',
     '    for frag, resp in PAGES.items():',
     '        if frag in url:',
-    '            return resp[0], resp[1], "", url',
+    '            return resp[0], resp[1], "", (resp[2] if len(resp) > 2 else url)',
     '    return 200, "<p>fixture add --flag</p>", "", url',
     'm.fetch = _f',
   ].join('\n');
@@ -261,5 +272,208 @@ describe('client-claim-freshness — declarations the rest of the estate reads',
     const clearFn = SRC.split('def clear(')[1].split('\ndef ')[0];
     expect(clearFn).toContain('os.devnull');
     expect(clearFn).toContain('--clear');
+  });
+});
+
+// ── OPS-CLIENT-CLAIM-CHECKER-TRUTH-W1 ────────────────────────────────────────────────────────────
+
+/** `fakeCorpus` with row 0 replaced. */
+function corpusWith(row: Record<string, unknown>): string {
+  const doc = JSON.parse(fakeCorpus(12, '2026-09-01'));
+  doc.rows[0] = { kind: 'native', verifiedAt: '2026-09-01', ...row };
+  return JSON.stringify(doc);
+}
+
+/** The code span, title and heading of https://cursor.com/docs/mcp as signal-1 was served them on 2026-12-22. */
+const WBR = '<wbr class="docs-weak-seam hidden"/>';
+const MEASURED = {
+  final: 'https://docs.grok.com/build/agents-window/mcp',
+  body: [
+    '<title>Model context protocol (MCP) | SpaceXSI Docs</title>',
+    '<h1 id="model-context-protocol-mcp" class="scroll-mt-24 text-primary"><a class="not-prose" ' +
+      'href="#model-context-protocol-mcp">Model context protocol (MCP)</a></h1>',
+    `<p>Create <span class="not-prose"><code class="font-mono">~/${WBR}.${WBR}cursor/${WBR}mcp.${WBR}json</code></span> ` +
+      'in your home directory. Register servers with vscode.cursor.mcp.registerServer(). Cursor settings carry over.</p>',
+  ].join('\n'),
+};
+const CURSOR_ROW = {
+  slug: 'cursor',
+  source: 'https://cursor.com/docs/mcp',
+  vendorName: { text: 'Cursor', source: 'https://cursor.com/docs/mcp' },
+  evidence: [{ claim: '~/.cursor/mcp.json', source: 'https://cursor.com/docs/mcp', expect: ['~/.cursor/mcp.json', '.cursor/mcp.json'] }],
+};
+
+describe('client-claim-freshness — a soft break is not a character, and a rename is a finding', () => {
+  it('the measured Cursor page confirms the config path and contradicts the name', { timeout: 30_000 }, () => {
+    const r = runMain(fetcher(corpusWith(CURSOR_ROW), { 'cursor.com/docs/mcp': [200, MEASURED.body, MEASURED.final] }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/ {4}a1 confirmed: "~\/\.cursor\/mcp\.json" — /);
+    expect(r.stdout).toMatch(/ {4}name contradicted: "Cursor" — /);
+    expect(r.stdout).toMatch(/slug=cursor .*state=contradicted .*anchors=1\/2 a1=confirmed name=contradicted/);
+    expect(tokenLines(r.stdout)).toEqual([`${TOKEN}=FAIL`]);
+    const page = r.stdout.split('\n').filter((l) => l.startsWith('PAGE| '));
+    expect(page).toContain(
+      `PAGE|     name: "Cursor" is in neither the title nor the main heading of https://cursor.com/docs/mcp (moved → ${MEASURED.final}). Renamed?`,
+    );
+    // The path is true, so the page must not mention it as a finding.
+    expect(page.join('\n')).not.toContain('missing on source');
+    expect(page).toContain('PAGE| 1 public integration claim contradicted by its live source.');
+  });
+
+  const windsurf = (body: string) => runMain(fetcher(corpusWith({
+    slug: 'windsurf',
+    source: 'https://docs.windsurf.com/windsurf/cascade/mcp',
+    vendorName: { text: 'Windsurf', source: 'https://docs.windsurf.com/windsurf/cascade/mcp' },
+    evidence: [{ claim: 'fixture add --flag', source: 'https://example.test/page/row0', expect: ['fixture add'] }],
+  }), { 'docs.windsurf.com': [200, body, 'https://docs.devin.ai/desktop/devin-local/customizations'] }));
+
+  it('a name left only in the body does not confirm it (the measured Windsurf docs page)', { timeout: 30_000 }, () => {
+    const r = windsurf('<title>Devin Local Customizations</title><h1 id="page-title">Devin Local Customizations</h1>' +
+      '<nav>Windsurf Plugins</nav><p>They are unrelated to Windsurf Plugins, which bring Devin to JetBrains.</p>');
+    expect(r.stdout).toMatch(/ {4}name contradicted: "Windsurf" — /);
+    expect(tokenLines(r.stdout)).toEqual([`${TOKEN}=FAIL`]);
+  });
+
+  it('a name in an h1 alone confirms it, soft breaks and all', { timeout: 30_000 }, () => {
+    const r = windsurf('<title>MCP | Docs</title><h1 class="x">Wind<wbr>surf&nbsp;<span>MCP</span></h1>');
+    expect(r.stdout).toMatch(/ {4}name confirmed: "Windsurf" — /);
+    expect(tokenLines(r.stdout)).toEqual([`${TOKEN}=PASS`]);
+  });
+
+  it('a 200 with no title and no h1 verified nothing about the name', { timeout: 30_000 }, () => {
+    const r = windsurf('<div id="root">Windsurf</div>');
+    expect(r.stdout).toMatch(/ {4}name indeterminate: "Windsurf" — /);
+    expect(tokenLines(r.stdout)).toEqual([`${TOKEN}=INDETERMINATE`]);
+  });
+});
+
+describe('client-claim-freshness — a PASS always clears the alert', () => {
+  it('FAIL, INDETERMINATE, PASS clears on the PASS and only there, through the real state file', { timeout: 60_000 }, () => {
+    const statePath = path.join(TMP, 'three-nights.json');
+    const night = (pages: Record<string, [number, string]>) =>
+      runMain(fetcher(fakeCorpus(12, '2026-09-01'), pages), { statePath });
+    const nights = [night({ 'page/row3': [200, '<p>gone</p>'] }), night({ 'page/row3': [503, ''] }), night({})];
+    expect(nights.flatMap((r) => tokenLines(r.stdout))).toEqual([`${TOKEN}=FAIL`, `${TOKEN}=INDETERMINATE`, `${TOKEN}=PASS`]);
+    expect(nights.map((r) => r.stdout.split('\n').filter((l) => l.startsWith('CLEARED| ')).length)).toEqual([0, 0, 1]);
+  });
+});
+
+describe('client-claim-freshness — the self-test can fail', () => {
+  // Each mutation removes one rule from a copy of the script. A suite that stays green without the
+  // rule does not test it. The anchor text must occur exactly once, or the mutation proves nothing.
+  const mutations: Array<[string, string, string]> = [
+    ['R1: soft breaks are deleted', 'return _SOFT_BREAK_RE.sub("", s)', 'return s'],
+    ['R3: only the title and the h1 count', 'if not present(name["text"], page["headings"]):', 'if not present(name["text"], page["spaces"]):'],
+    ['R5: every PASS clears', 'elif token == "PASS":', 'elif token == "PASS" and (prev_state or {}).get("verdict") == "FAIL":'],
+  ];
+  it.each(mutations)('turns red without %s', { timeout: 60_000 }, (_rule, from, to) => {
+    expect(SRC.split(from).length - 1, `anchor text not unique: ${from}`).toBe(1);
+    const copy = path.join(TMP, `mutant-${Math.random().toString(36).slice(2)}.py`);
+    writeFileSync(copy, SRC.replace(from, () => to));
+    const r = spawnSync('python3', ['-B', copy, '--self-test'], { encoding: 'utf8' });
+    expect(tokenLines(r.stdout), r.stderr).toEqual([`${TOKEN}=FAIL`]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/^SELF-TEST: FAIL \(\d+ check\(s\) ran, floor \d+, [1-9]\d* failure\(s\)\)$/m);
+  });
+});
+
+describe('owed-read-client-claim-first-night — the first nightly run after the install', () => {
+  const READ = path.join(REPO, 'ops/monitoring/owed-read-client-claim-first-night.py');
+  const INSTALL_AT = '2026-12-22T09:00:00Z';
+  const NOW = Date.UTC(2026, 11, 23, 2, 27, 0) / 1000;
+
+  function read(logText: string | null, over: { now?: number; anchors?: unknown } = {}) {
+    const log = path.join(TMP, `night-${Math.random().toString(36).slice(2)}.log`);
+    if (logText !== null) writeFileSync(log, logText);
+    const r = spawnSync('python3', ['-B', READ, '--run', '--now', String(over.now ?? NOW)], {
+      input: JSON.stringify(over.anchors ?? { install_at: INSTALL_AT }),
+      encoding: 'utf8',
+      env: { ...process.env, CLIENT_CLAIM_LOG: log },
+    });
+    const lines = (r.stdout ?? '').trim().split('\n');
+    expect(lines, `${r.stdout}\n${r.stderr}`).toHaveLength(2);
+    expect(lines[0].startsWith('OWED_READ_METRICS=')).toBe(true);
+    expect(lines[1].startsWith('OWED_READ_VERDICT=')).toBe(true);
+    return {
+      verdict: lines[1].slice('OWED_READ_VERDICT='.length),
+      metrics: JSON.parse(lines[0].slice('OWED_READ_METRICS='.length)),
+      status: r.status,
+    };
+  }
+
+  /** One nightly run in the canary's own log format. */
+  function night(day: string, over: { names?: number; path?: string; token?: string | null } = {}): string {
+    const at = `[${day}T02:17:07Z]`;
+    const names = over.names ?? 10;
+    return [
+      `${at} START corpus=1 module(s) rows=11 anchors=27 names=10 threshold=150d state=/x`,
+      `${at}     a1 ${over.path ?? 'confirmed'}: "~/.cursor/mcp.json" — every expect string present, no reject present (https://cursor.com/docs/mcp)`,
+      ...Array.from({ length: names }, (_, i) => `${at}     name ${i ? 'confirmed' : 'contradicted'}: "P${i}" — x (https://v.example/${i})`),
+      `${at} AGGREGATE: FAIL — 2 contradicted row(s)`,
+      ...(over.token === null ? [] : [over.token ?? `${TOKEN}=FAIL`]),
+      '',
+    ].join('\n');
+  }
+
+  it('its self-test passes, and its count is its own floor', { timeout: 60_000 }, () => {
+    const floor = Number(/^_SELF_TEST_MIN_CHECKS = (\d+)$/m.exec(readFileSync(READ, 'utf8'))?.[1]);
+    expect(floor).toBeGreaterThan(0);
+    const r = spawnSync('python3', ['-B', READ, '--self-test'], { encoding: 'utf8' });
+    const tokens = (r.stdout ?? '').split('\n').filter((l) => l.startsWith('SELF_TEST_VERDICT='));
+    expect(tokens, `${r.stdout}\n${r.stderr}`.slice(-3000)).toEqual([`SELF_TEST_VERDICT=PASS — ${floor} checks`]);
+    expect(r.status).toBe(0);
+  });
+
+  it('PASS (exit 0) on a whole run after the install, whatever its token says', { timeout: 60_000 }, () => {
+    for (const token of ['PASS', 'FAIL']) {
+      const r = read(night('2026-12-22') + night('2026-12-23', { token: `${TOKEN}=${token}` }));
+      expect([r.verdict, r.status], JSON.stringify(r.metrics)).toEqual(['PASS', 0]);
+      expect(r.metrics).toMatchObject({ install_at: INSTALL_AT, run_started_at: '2026-12-23T02:17:07Z', name_lines: 10, token });
+    }
+  });
+
+  it('FAIL (exit 1) when that run lacks a token, a name line or the confirmed path', { timeout: 60_000 }, () => {
+    const later = NOW + 3600;
+    for (const [why, bad] of [
+      ['token', night('2026-12-23', { token: null })],
+      ['token', night('2026-12-23') + `${TOKEN}=FAIL\n`],
+      ['name', night('2026-12-23', { names: 9 })],
+      ['path', night('2026-12-23', { path: 'contradicted' })],
+    ]) {
+      const r = read(bad, { now: later });
+      expect([r.verdict, r.status], why).toEqual(['FAIL', 1]);
+      expect(r.metrics.reason, why).toContain(why);
+    }
+  });
+
+  it('with no run yet: INDETERMINATE (exit 3) until 26 h after the install, FAIL from then on', { timeout: 60_000 }, () => {
+    const old = night('2026-12-22');
+    const install = Date.UTC(2026, 11, 22, 9, 0, 0) / 1000;
+    expect([read(old).verdict, read(old).status]).toEqual(['INDETERMINATE', 3]);
+    expect(read(old, { now: install + 26 * 3600 - 1 }).verdict).toBe('INDETERMINATE');
+    expect(read(old, { now: install + 26 * 3600 }).verdict).toBe('FAIL');
+    // A log it cannot open is not a missing run.
+    expect(read(null, { now: install + 26 * 3600 }).verdict).toBe('INDETERMINATE');
+  });
+
+  it('a registry row cannot retune it', { timeout: 60_000 }, () => {
+    const r = read(night('2026-12-23'), { anchors: { install_at: INSTALL_AT, names_min: 0 } });
+    expect([r.verdict, r.status]).toEqual(['INDETERMINATE', 3]);
+    expect(r.metrics.reason).toContain('anchor');
+  });
+
+  it('reads a log the shipped canary wrote: one format, both sides', { timeout: 60_000 }, () => {
+    const doc = JSON.parse(corpusWith(CURSOR_ROW));
+    for (const [i, row] of doc.rows.slice(1, 10).entries()) row.vendorName = { text: `Product ${i}`, source: `https://example.test/name/${i}.` };
+    const pages: Record<string, [number, string, string?]> = { 'cursor.com/docs/mcp': [200, MEASURED.body, MEASURED.final] };
+    for (let i = 0; i < 9; i++) pages[`/name/${i}.`] = [200, `<title>Product ${i} | Docs</title>`];
+    const log = path.join(TMP, 'written-by-the-canary.log');
+    const clock = 'import types, time as _t\nm.time = types.SimpleNamespace(time=_t.time, gmtime=_t.gmtime, strftime=lambda f, t=None: "2026-12-23T02:17:07Z")';
+    const r = runMain(fetcher(JSON.stringify(doc), pages), { extra: clock, log });
+    expect(tokenLines(r.stdout)).toEqual([`${TOKEN}=FAIL`]);
+    // cron appends stdout to the log, which is how the token line gets there.
+    const got = read(readFileSync(log, 'utf8') + tokenLines(r.stdout)[0] + '\n');
+    expect([got.verdict, got.status], JSON.stringify(got.metrics)).toEqual(['PASS', 0]);
+    expect(got.metrics).toMatchObject({ names_declared: 10, name_lines: 10, token: 'FAIL' });
   });
 });

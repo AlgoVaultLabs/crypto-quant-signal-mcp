@@ -94,7 +94,7 @@ export function anchorTokenProblem(token: string): string | null {
 
 export interface EvidenceProblem {
   slug: string;
-  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R8' | 'R9' | 'R14' | 'R15';
+  rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R8' | 'R9' | 'R14' | 'R15' | 'R16';
   detail: string;
 }
 
@@ -216,6 +216,53 @@ export function sourceEvidenceProblems(
   }
   for (const slug of Object.keys(exempt)) {
     if (!slugs.has(slug)) out.push({ slug, rule: 'R8', detail: 'SOURCE_EVIDENCE_EXEMPT names a row that does not exist' });
+  }
+  return out;
+}
+
+/**
+ * R16 exemptions: rows with no vendor product that could be renamed, each with the reason. Same
+ * discipline as SOURCE_EVIDENCE_EXEMPT — a stale exemption is itself a problem.
+ */
+export const VENDOR_NAME_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
+  'plain-http': 'our own endpoint over plain HTTP: a transport, with no vendor product to be renamed',
+});
+
+/**
+ * R16. Every row names its product as the vendor does: a `vendorName` whose page the canary reads
+ * daily, or a reasoned VENDOR_NAME_EXEMPT entry. `displayName` must contain that text (ignoring
+ * case), so the name we print and the name the canary checks cannot part ways.
+ */
+export function vendorNameProblems(
+  entries: readonly EvidencedEntry[],
+  exempt: Readonly<Record<string, string>> = VENDOR_NAME_EXEMPT,
+): EvidenceProblem[] {
+  const out: EvidenceProblem[] = [];
+  const slugs = new Set(entries.map((e) => e.slug));
+  for (const e of entries) {
+    const reason = exempt[e.slug];
+    const name = e.vendorName;
+    if (!name) {
+      if (!(typeof reason === 'string' && reason.trim())) {
+        out.push({ slug: e.slug, rule: 'R16', detail: 'row carries no vendorName, and VENDOR_NAME_EXEMPT carries no reason for it' });
+      }
+      continue;
+    }
+    if (reason !== undefined) {
+      out.push({ slug: e.slug, rule: 'R16', detail: 'VENDOR_NAME_EXEMPT entry is stale: the row carries a vendorName now — delete the exemption' });
+    }
+    if (!name.text || name.text !== collapseWhitespace(name.text)) {
+      out.push({ slug: e.slug, rule: 'R16', detail: `vendorName text "${name.text}" is empty or not whitespace-collapsed, so it can never match a page heading` });
+    }
+    if (!e.displayName.toLowerCase().includes(name.text.toLowerCase())) {
+      out.push({ slug: e.slug, rule: 'R16', detail: `displayName "${e.displayName}" does not contain the vendor's name "${name.text}"` });
+    }
+    if (!isAbsoluteHttpsUrl(name.source)) {
+      out.push({ slug: e.slug, rule: 'R16', detail: `vendorName source "${name.source}" is not an absolute https URL` });
+    }
+  }
+  for (const slug of Object.keys(exempt)) {
+    if (!slugs.has(slug)) out.push({ slug, rule: 'R16', detail: 'VENDOR_NAME_EXEMPT names a row that does not exist' });
   }
   return out;
 }
@@ -357,6 +404,8 @@ export interface ClaimEvidenceRow {
   kind: string;
   verifiedAt: string;
   source: string;
+  /** The object the canary judges as the row's `name` anchor. The document has no key called `name`. */
+  vendorName?: { text: string; source: string };
   evidence: ClaimEvidenceAnchor[];
 }
 
@@ -388,6 +437,7 @@ export function buildClaimEvidenceDoc(surface: SurfaceModule<EvidencedEntry>): C
       kind: e.kind,
       verifiedAt: e.verifiedAt,
       source: e.source,
+      ...(e.vendorName ? { vendorName: { text: e.vendorName.text, source: e.vendorName.source } } : {}),
       evidence: e.evidence.map(anchorOf),
     })),
   };

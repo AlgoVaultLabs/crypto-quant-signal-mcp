@@ -29,6 +29,10 @@
  * every anchor daily through the generated claim-evidence.json. An anchor that
  * is false today is still declared: it is the canary's proof of life, and the
  * fix is the copy, never a softer anchor.
+ *
+ * `vendorName`, just before it, is the product's name as its vendor writes it
+ * and the live page whose title or main heading says so. The canary reads it
+ * daily: a rename pages even while every setup step still holds (rule R16).
  */
 
 import type { EvidencedEntry, SurfaceModule } from './types.js';
@@ -130,6 +134,7 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       sourceLabel: 'Claude custom connectors',
       configSnippet: SETUP_CONFIG_SNIPPETS['claude-desktop'],
       readme: README_CELLS['claude-desktop'],
+      vendorName: { text: 'Claude Desktop', source: 'https://support.claude.com/en/articles/10065433-install-claude-desktop' },
       evidence: [
         {
           claim: 'Customize → Connectors → + → Add custom connector',
@@ -182,6 +187,7 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       sourceLabel: 'Cursor MCP docs',
       configSnippet: SETUP_CONFIG_SNIPPETS.cursor,
       readme: README_CELLS['cursor'],
+      vendorName: { text: 'Cursor', source: 'https://cursor.com/docs/mcp' },
       evidence: [
         {
           claim: '~/.cursor/mcp.json',
@@ -227,6 +233,7 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       verifiedAt: '2026-10-01',
       sourceLabel: 'Cline MCP docs',
       readme: README_CELLS['cline'],
+      vendorName: { text: 'Cline', source: 'https://docs.cline.bot/mcp/mcp-overview' },
       evidence: [
         {
           claim: 'Remote Servers tab',
@@ -288,6 +295,7 @@ const MCP_CLIENTS: SurfaceModule<EvidencedEntry> = {
       sourceLabel: 'Claude Code MCP docs',
       configSnippet: SETUP_CONFIG_SNIPPETS['claude-code'],
       readme: README_CELLS['claude-code'],
+      vendorName: { text: 'Claude Code', source: 'https://code.claude.com/docs/en/mcp' },
       evidence: [
         {
           claim: 'claude mcp add --transport http --scope project',
@@ -376,6 +384,7 @@ bearer_token_env_var = "AV_API_KEY"
       verifiedAt: '2026-10-01',
       sourceLabel: 'Codex MCP docs',
       readme: README_CELLS['codex'],
+      vendorName: { text: 'Codex', source: 'https://openai.com/codex/' },
       evidence: [
         {
           claim: 'bearer_token_env_var',
@@ -427,6 +436,7 @@ bearer_token_env_var = "AV_API_KEY"
       source: 'https://moonshotai.github.io/kimi-code/en/customization/mcp.html',
       verifiedAt: '2026-08-05',
       sourceLabel: 'Kimi Code MCP docs',
+      vendorName: { text: 'Kimi Code', source: 'https://moonshotai.github.io/kimi-code/en/customization/mcp.html' },
       evidence: [
         {
           claim: 'bearerTokenEnvVar',
@@ -456,6 +466,7 @@ bearer_token_env_var = "AV_API_KEY"
       source: 'https://zcode.z.ai/en/docs/mcp-services',
       verifiedAt: '2026-11-30',
       sourceLabel: 'ZCode MCP docs',
+      vendorName: { text: 'ZCode', source: 'https://zcode.z.ai/en/docs/mcp-services' },
       evidence: [
         // LANDING-MCP-CLIENTS-CLAIMS-W2: ZCode renamed the list button "New MCP Server" to "New"
         // (contradicted 2026-11-30). The claim is NOT a prefix of the retired text, so a tutorial
@@ -511,6 +522,7 @@ bearer_token_env_var = "AV_API_KEY"
       source: 'https://github.com/deepseek-ai/deepseek-harness',
       verifiedAt: '2026-08-29',
       sourceLabel: 'DeepSeek Harness',
+      vendorName: { text: 'DeepSeek Harness', source: 'https://github.com/deepseek-ai/deepseek-harness' },
       evidence: [
         {
           // github.com HTML is not reliably fetchable headless; the raw README on the default
@@ -552,6 +564,7 @@ bearer_token_env_var = "AV_API_KEY"
       source: 'https://docs.z.ai/guides/capabilities/mcp-call',
       verifiedAt: '2026-08-05',
       sourceLabel: 'Z.ai MCP-call docs',
+      vendorName: { text: 'Z.AI', source: 'https://docs.z.ai/guides/capabilities/mcp-call' },
       evidence: [
         {
           claim: 'server_label',
@@ -586,6 +599,7 @@ claude mcp add --transport http --scope project algovault \\
       source: 'https://api-docs.deepseek.com/guides/anthropic_api',
       verifiedAt: '2026-10-01',
       sourceLabel: 'DeepSeek Anthropic API',
+      vendorName: { text: 'DeepSeek', source: 'https://api-docs.deepseek.com/guides/anthropic_api' },
       evidence: [
         {
           // Evidence is per CLAIM: this one lives on a different DeepSeek page than the row's source.

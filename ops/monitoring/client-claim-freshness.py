@@ -22,15 +22,25 @@ Every row carries evidence entries: {claim, source, expect[], reject[]?, npmScop
     every `expect` string is present and no `reject` string is present in the page's MATCH SPACE:
         whitespace-collapsed raw body
       ∪ whitespace-collapsed html.unescape(body with every tag replaced by a SPACE)
-      ∪ (when the body parses as JSON) each whitespace-collapsed string leaf.
+      ∪ (when the body parses as JSON) each whitespace-collapsed string leaf,
+    each with its SOFT BREAKS deleted: `<wbr>`, the soft hyphen and the zero-width characters say
+    where a line MAY wrap and are not text. Measured 2026-12-22: Cursor's docs render the path as
+    `~/<wbr/>.<wbr/>cursor/<wbr/>mcp.<wbr/>json`, and with `<wbr>` read as a space a true claim paged.
     Case-SENSITIVE — measured: the Claude support page carries "Organization settings > Connectors",
-    so a case-insensitive match would CONFIRM the false "Settings > Connectors". Tags become
+    so a case-insensitive match would CONFIRM the false "Settings > Connectors". Other tags become
     SPACES — measured: "mcp_servers Ignored" exists only across a </td><td> boundary.
     HTTP 404 or 410 grades `contradicted`: the page is gone, a definite finding that pages on that
     run. Any other non-200 (403, 429, 5xx, a timeout) is `unreachable`. A final URL on a different host + path (ignoring a trailing `/`,
     the query and the fragment) is a `moved` NOTE — reported, never a finding on its own.
     Row evidence: any contradicted -> contradicted; else any unreachable -> unreachable; else
     confirmed. A row is confirmed only when EVERY one of its anchors confirms.
+
+  NAME — one more anchor of a row that declares `vendorName` {text, source}, logged as `name`. A
+    product can be renamed while every path and flag on its page stays true, which no EVIDENCE anchor
+    can see. The text must stand in the page's <title> or in an <h1>, within ONE of them, and never
+    merely in the body: Windsurf's docs page was renamed "Devin Local Customizations" and still says
+    "Windsurf Plugins" in its text. In neither -> contradicted. A 200 with no title and no h1 ->
+    indeterminate: there was nothing to judge. Every other status grades as in the EVIDENCE arm.
 
   VENDOR — re-keyed from the row's `kind` to the CLAIM. It runs only for an anchor that declares
     `npmScopeAbsence` (the claim asserts the vendor ships NO first-party MCP client in that npm
@@ -43,8 +53,8 @@ Every row carries evidence entries: {claim, source, expect[], reject[]?, npmScop
     `verifiedAt` is the last HUMAN review. A row confirmed today is age 0 and can never be stale. A
     row whose sources go unreachable ages from its last confirmation and turns stale after the
     threshold — an unreachable source fails toward NOISE, never toward silence. Editing a row's
-    evidence changes its evidence_sha, so a confirmation of the OLD anchors is never credited to
-    the new ones.
+    evidence or its vendorName changes its evidence_sha, so a confirmation of the OLD anchors is
+    never credited to the new ones.
 
 ── AGE THRESHOLD: 150 DAYS, AND WHY NOT THE SPEC'S 120 ──────────────────────────────────────
 Derived by v1 from the measured stamp distribution on 2026-08-28 (n=11, max 120 d): 120 would have
@@ -69,7 +79,8 @@ have raised INDETERMINATE for the WHOLE run the day the 4-row ai-agents module j
 Verdict token: exactly one terminal `CLIENT_CLAIM_FRESHNESS_VERDICT=PASS|FAIL|INDETERMINATE`.
 Exit: 0 = evaluated (PASS, or FAIL with the alert dispatched) · 3 = INDETERMINATE (verified
 NOTHING it could stand behind). Callers gate on the TOKEN — FAIL exits 0 because the alert IS the
-action.
+action. EVERY PASS clears the alert, not only one that follows a FAIL: the last run's token is not
+the alert's state, and FAIL -> INDETERMINATE -> PASS once left it raised over a clean corpus.
 
 The page states only what was measured: "contradicted" appears only when an anchor was
 contradicted; an age finding says "not confirmed … for more than 150 days", never "no longer
@@ -127,7 +138,7 @@ AGE_THRESHOLD_DAYS = max(1, int(os.environ.get("CLIENT_CLAIM_AGE_DAYS", "150")))
 
 # A corpus that moves by more than this between runs is a parser or refactor event, not a content
 # change, and an aggregate over it would be an aggregate over a truncated collection.
-ROW_COUNT_TOLERANCE = 2
+ROW_COUNT_TOLERANCE = 2  # threshold-exempt: a row count between two runs, not a clock or a rate
 
 RAW_HOST = "https://raw.githubusercontent.com"
 RAW_REPO = "AlgoVaultLabs/crypto-quant-signal-mcp"
@@ -175,6 +186,13 @@ MCP_CLIENT_RE = re.compile(r"\bclient\b|\bbridge\b|\bconnector\b", re.I)
 
 _WS_RE = re.compile(r"\s+")
 _TAG_RE = re.compile(r"<[^>]+>")
+# Where a line MAY wrap. A reader sees one unbroken word, so these are deleted, never spaced.
+_SOFT_BREAK_RE = re.compile(r"</?wbr(?=[\s/>])[^>]*>|&shy;|&#8203;|"
+                            r"[\u00ad\u200b-\u200d\u2060\ufeff]", re.I)
+# Markup whose own <title> or <h1> is not the page's: an SVG logo carries a <title> of its own.
+_NOT_A_HEADING_RE = re.compile(r"<!--.*?-->|<svg(?=[\s/>])[^>]*/>|"
+                               r"<(script|style|svg|template)(?=[\s/>]).*?</\1\s*>", re.S | re.I)
+_HEADING_RE = re.compile(r"<(title|h1)(?=[\s/>])[^>]*>(.*?)</\1\s*>", re.S | re.I)
 
 
 class Indeterminate(Exception):
@@ -284,14 +302,35 @@ def parse_corpus(text, mod):
                     or not all(isinstance(t, str) and t for t in a["expect"])
                     or not all(isinstance(t, str) and t for t in (a.get("reject") or []))):
                 raise Indeterminate("%s row %r carries a malformed anchor" % (mod["name"], r.get("slug")))
+        name = r.get("vendorName")
+        if "vendorName" in r and not (isinstance(name, dict)
+                                      and all(isinstance(name.get(k), str) and name[k].strip()
+                                              for k in ("text", "source"))):
+            raise Indeterminate("%s row %r carries a malformed vendorName" % (mod["name"], r.get("slug")))
         rows.append({"module": mod["name"], "slug": r["slug"], "kind": r.get("kind"),
                      "verifiedAt": r.get("verifiedAt"), "source": r.get("source"),
-                     "evidence": ev})
+                     "vendorName": name, "evidence": ev})
     return rows
 
 
 def collapse(s):
     return _WS_RE.sub(" ", s).strip()
+
+
+def soft(s):
+    """`s` without its soft breaks (see the module docstring)."""
+    return _SOFT_BREAK_RE.sub("", s)
+
+
+def rendering(s):
+    """The ONE normaliser: every string an anchor or a name may match in has passed through it."""
+    return collapse(soft(s))
+
+
+def visible_text(markup):
+    """Markup as a reader sees it. Soft breaks go FIRST, while `<wbr>` is still a tag; the second pass
+    in rendering() takes the ones html.unescape() has just decoded."""
+    return rendering(html.unescape(_TAG_RE.sub(" ", soft(markup))))
 
 
 def _json_strings(obj):
@@ -307,14 +346,28 @@ def _json_strings(obj):
 
 def match_space(body):
     """Every rendering of the page an anchor may match in (see the module docstring)."""
-    spaces = [collapse(body), collapse(html.unescape(_TAG_RE.sub(" ", body)))]
+    spaces = [rendering(body), visible_text(body)]
     try:
         doc = json.loads(body)
     except ValueError:
         doc = None
     if doc is not None:
-        spaces.extend(collapse(s) for s in _json_strings(doc))
+        spaces.extend(rendering(s) for s in _json_strings(doc))
     return spaces
+
+
+def headings(body):
+    """The page's <title> and every <h1>, each as its own string and as a reader sees it. Empty ones
+    are dropped: they name nothing."""
+    markup = _NOT_A_HEADING_RE.sub(lambda m: "" if m.group(0).startswith("<!--") else " ", body)
+    return [t for t in (visible_text(m.group(2)) for m in _HEADING_RE.finditer(markup)) if t]
+
+
+def read_page(http, body, note="", final=None):
+    """One fetched source as the anchors read it. Nothing is matched on a page that did not answer 200."""
+    ok = http == 200
+    return {"http": http, "note": note, "final": final,
+            "spaces": match_space(body) if ok else [], "headings": headings(body) if ok else []}
 
 
 def present(token, spaces):
@@ -352,9 +405,11 @@ def scope_hits(packages, scope):
     return out
 
 
-def evidence_sha(evidence):
-    """sha256 of the row's canonical evidence JSON — what a confirmation is a confirmation OF."""
-    canon = json.dumps(evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def evidence_sha(evidence, name=None):
+    """sha256 of the row's canonical evidence JSON, with its vendorName when it declares one — what a
+    confirmation is a confirmation OF."""
+    of = {"evidence": evidence, "vendorName": name} if name else evidence
+    canon = json.dumps(of, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
@@ -366,18 +421,43 @@ def strongest(values, precedence):
     return precedence[-1]
 
 
-def evaluate_anchor(anchor, page, scope_fn):
-    """One anchor -> {verdict, …}. `page` = {http, spaces, note, final} for anchor["source"]."""
-    out = {"claim": anchor.get("claim", ""), "source": anchor["source"], "note": page.get("note", ""),
-           "moved": moved_to(anchor["source"], page.get("final")) if page["http"] == 200 else None}
-    parts = []
+def judge_source(claim, source, page):
+    """(anchor dict, verdict or None). The status half of a judgement, shared by the evidence and the
+    name arm: a page that did not answer 200 decides the verdict before anything is matched on it."""
+    out = {"claim": claim, "source": source, "note": page.get("note", ""),
+           "moved": moved_to(source, page.get("final")) if page["http"] == 200 else None}
+    if page["http"] == 200:
+        return out, None
+    out["why"] = "source http=%s%s" % (page["http"], "; " + page["note"] if page.get("note") else "")
     if page["http"] in SOURCE_GONE_HTTP:
-        parts.append(AN_CONTRADICTED)
         out["source_gone"] = True
-        out["why"] = "source http=%s%s" % (page["http"], "; " + page["note"] if page.get("note") else "")
-    elif page["http"] != 200:
-        parts.append(AN_UNREACHABLE)
-        out["why"] = "source http=%s%s" % (page["http"], "; " + page["note"] if page.get("note") else "")
+        return out, AN_CONTRADICTED
+    return out, AN_UNREACHABLE
+
+
+def evaluate_name(name, page):
+    """The row's vendorName -> one more anchor of that row, labelled `name`."""
+    out, verdict = judge_source(name["text"], name["source"], page)
+    out["label"] = "name"
+    if verdict is None:
+        if not page["headings"]:
+            verdict = AN_INDETERMINATE
+            out["why"] = "the page has no title and no main heading to read a name from"
+        elif not present(name["text"], page["headings"]):
+            verdict = AN_CONTRADICTED
+            out["renamed"] = page["headings"]
+        else:
+            verdict = AN_CONFIRMED
+    out["verdict"] = verdict
+    return out
+
+
+def evaluate_anchor(anchor, page, scope_fn):
+    """One anchor -> {verdict, …}. `page` = read_page() of anchor["source"]."""
+    out, status = judge_source(anchor.get("claim", ""), anchor["source"], page)
+    parts = []
+    if status is not None:
+        parts.append(status)
     else:
         missing = next((t for t in anchor["expect"] if not present(t, page["spaces"])), None)
         rejected = next((t for t in (anchor.get("reject") or []) if present(t, page["spaces"])), None)
@@ -424,10 +504,13 @@ def evaluate_row(row, pages, ref_day, prior, scope_fn, threshold=None):
     """One row -> (verdict dict, confirmation record to persist or None)."""
     limit = AGE_THRESHOLD_DAYS if threshold is None else threshold
     anchors = [evaluate_anchor(a, pages[a["source"]], scope_fn) for a in row["evidence"]]
+    name = row.get("vendorName")
+    if name:
+        anchors.append(evaluate_name(name, pages[name["source"]]))
     ev_state = {AN_CONTRADICTED: ST_CONTRADICTED, AN_INDETERMINATE: ST_INDETERMINATE,
                 AN_UNREACHABLE: ST_UNREACHABLE, AN_CONFIRMED: ST_CONFIRMED}[
         strongest([a["verdict"] for a in anchors], ANCHOR_PRECEDENCE)]
-    sha = evidence_sha(row["evidence"])
+    sha = evidence_sha(row["evidence"], name)
     prior_ok = (isinstance(prior, dict) and prior.get("evidence_sha") == sha
                 and isinstance(prior.get("date"), str))
     confirmed_on = None
@@ -490,7 +573,11 @@ def _plural(n, one, many):
 
 
 def _anchor_lines(a):
-    lines = ['    claim: "%s"' % a["claim"]]
+    moved = " (moved → %s)" % a["moved"] if a.get("moved") else ""
+    if a.get("renamed"):
+        return ['    name: "%s" is in neither the title nor the main heading of %s%s. Renamed?'
+                % (a["claim"], a["source"], moved)]
+    lines = ['    %s: "%s"' % (a.get("label", "claim"), a["claim"])]
     if a.get("missing") is not None:
         lines.append('    missing on source: "%s"' % a["missing"])
     if a.get("rejected") is not None:
@@ -499,7 +586,7 @@ def _anchor_lines(a):
         lines.append("    vendor ships a first-party MCP client: %s" % ", ".join(a["vendor"]))
     if a.get("why"):
         lines.append("    %s: %s" % ("source gone" if a.get("source_gone") else "unverifiable today", a["why"]))
-    lines.append("    source: %s%s" % (a["source"], " (moved → %s)" % a["moved"] if a.get("moved") else ""))
+    lines.append("    source: %s%s" % (a["source"], moved))
     return lines
 
 
@@ -563,11 +650,15 @@ def clear_reason(verdicts):
             "their live sources" % (n, len(verdicts)))
 
 
+def _anchor_id(i, a):
+    return a.get("label") or "a%d" % (i + 1)
+
+
 def render_row_line(v):
     """The POSITIVE per-row line — every row evaluated appears, healthy or not."""
     age = "n/a" if v["age_days"] is None else "%dd" % v["age_days"]
     ok = sum(1 for a in v["anchors"] if a["verdict"] == AN_CONFIRMED)
-    per = " ".join("a%d=%s" % (i + 1, a["verdict"]) for i, a in enumerate(v["anchors"]))
+    per = " ".join("%s=%s" % (_anchor_id(i, a), a["verdict"]) for i, a in enumerate(v["anchors"]))
     return ("EVAL module=%s slug=%s kind=%s verifiedAt=%s confirmed=%s age=%s state=%s evidence=%s "
             "anchors=%d/%d %s" % (v["module"], v["slug"], v["kind"], v["verifiedAt"],
                                   v["confirmed"] or "never", age, v["state"], v["evidence_state"],
@@ -578,7 +669,11 @@ def render_evidence_lines(v):
     out = []
     for i, a in enumerate(v["anchors"]):
         if a["verdict"] == AN_CONFIRMED:
-            detail = "every expect string present, no reject present"
+            detail = ("in the title or the main heading" if a.get("label") == "name"
+                      else "every expect string present, no reject present")
+        elif a.get("renamed"):
+            detail = ("in neither the title nor the main heading, which read: %s"
+                      % " | ".join('"%s"' % h[:80] for h in a["renamed"][:4]))
         elif a.get("missing") is not None:
             detail = 'missing on source: "%s"' % a["missing"]
         elif a.get("rejected") is not None:
@@ -589,7 +684,7 @@ def render_evidence_lines(v):
             detail = a.get("why") or a["verdict"]
         extra = "".join(["; moved → %s" % a["moved"] if a.get("moved") else "",
                          "; %s" % a["note"] if a.get("note") else ""])
-        out.append('    a%d %s: "%s" — %s (%s%s)' % (i + 1, a["verdict"], a["claim"], detail,
+        out.append('    %s %s: "%s" — %s (%s%s)' % (_anchor_id(i, a), a["verdict"], a["claim"], detail,
                                                     a["source"], extra))
     return out
 
@@ -622,7 +717,8 @@ def fire(body):
 
 
 def clear(reason):
-    """FIRING -> CLEAR. The wrapper decides whether the resolution is ANNOUNCED, from
+    """Called on EVERY PASS. The wrapper owns the alert's state: with nothing raised it logs
+    CLEAR_NOOP and posts nothing. It also decides whether a resolution is ANNOUNCED, from
     alert-registry.json's `announce_resolution` (unset/false = SILENT, which is this alert's
     setting: its resolution is a copy edit the operator already knows about).
 
@@ -730,11 +826,10 @@ def evaluate(rows, ref_day, fetch_fn, scope_fn, prior):
     Returns (verdicts, confirmations to persist)."""
     pages = {}
     for row in rows:
-        for a in row["evidence"]:
-            if a["source"] not in pages:
-                http, body, note, final = fetch_fn(a["source"])
-                pages[a["source"]] = {"http": http, "note": note, "final": final,
-                                      "spaces": match_space(body) if http == 200 else []}
+        named = [row["vendorName"]] if row.get("vendorName") else []
+        for source in [a["source"] for a in row["evidence"] + named]:
+            if source not in pages:
+                pages[source] = read_page(*fetch_fn(source))
     verdicts, confirmations = [], {}
     for row in rows:
         key = "%s/%s" % (row["module"], row["slug"])
@@ -764,7 +859,7 @@ def run(rows, ref_day, fetch_fn, scope_fn, prev_state):
 
     if token == "FAIL":
         fire(build_body(verdicts))
-    elif token == "PASS" and (prev_state or {}).get("verdict") == "FAIL":
+    elif token == "PASS":
         clear(clear_reason(verdicts))
     return verdicts, token, confirmations
 
@@ -781,8 +876,9 @@ def main():
             if http != 200:
                 raise Indeterminate("SoT unreadable: %s -> http=%s %s" % (url, http, note))
             rows.extend(parse_corpus(body, mod))
-        log("START corpus=%d module(s) rows=%d anchors=%d threshold=%dd state=%s"
-            % (len(CORPUS), len(rows), sum(len(r["evidence"]) for r in rows), AGE_THRESHOLD_DAYS, STATE))
+        log("START corpus=%d module(s) rows=%d anchors=%d names=%d threshold=%dd state=%s"
+            % (len(CORPUS), len(rows), sum(len(r["evidence"]) for r in rows),
+               sum(1 for r in rows if r["vendorName"]), AGE_THRESHOLD_DAYS, STATE))
         verdicts, token, confirmations = run(rows, today(), fetch, scope_packages, prev)
         write_state(token, len(verdicts), confirmations)
         print("CLIENT_CLAIM_FRESHNESS_VERDICT=%s" % token)
@@ -844,9 +940,9 @@ def self_test():
             a["npmScopeAbsence"] = scope
         return a
 
-    def row(slug="s1", verified="2026-08-05", evidence=None, kind="native"):
+    def row(slug="s1", verified="2026-08-05", evidence=None, kind="native", name=None):
         return {"module": "mcp-clients", "slug": slug, "kind": kind, "verifiedAt": verified,
-                "source": "https://v.example/%s" % slug,
+                "source": "https://v.example/%s" % slug, "vendorName": name,
                 "evidence": evidence or [anchor(src="https://v.example/%s" % slug)]}
 
     def corpus(n=12, **kw):
@@ -870,7 +966,7 @@ def self_test():
         return s
 
     def page(body, http=200, final=None):
-        return {"http": http, "note": "", "final": final, "spaces": match_space(body) if http == 200 else []}
+        return read_page(http, body, final=final)
 
     def tok(rows_, fetch_fn=None, scope_fn=None, prev=None, ref=DAY):
         LAST_FIRE.clear(); LAST_CLEAR.clear()
@@ -940,6 +1036,15 @@ def self_test():
     check("a row missing a declared field -> INDETERMINATE (the fields column has a consumer)",
           lambda: _raises(Indeterminate, lambda: parse_corpus(json.dumps(d_missing), MOD)))
 
+    d_name = json.loads(doc()); d_name["rows"][1]["vendorName"] = {"text": "Acme", "source": "https://v.example/n"}
+    check("a row's vendorName reaches the evaluator, and a row without one parses as before",
+          lambda: [r["vendorName"] for r in parse_corpus(json.dumps(d_name), MOD)][:2]
+          == [None, {"text": "Acme", "source": "https://v.example/n"}])
+    for bad in (None, "Acme", {"text": "Acme"}, {"text": " ", "source": "https://v.example/n"}):
+        d_bad_name = json.loads(doc()); d_bad_name["rows"][1]["vendorName"] = bad
+        check("a malformed vendorName (%s) -> INDETERMINATE, never a skipped name" % json.dumps(bad),
+              lambda d=d_bad_name: _raises(Indeterminate, lambda: parse_corpus(json.dumps(d), MOD)))
+
     # ── the match space ─────────────────────────────────────────────────────────────────────
     check("raw-body match", lambda: present("fixture add", match_space("<p>fixture add</p>")))
     check("entity-unescaped match: &gt; in HTML confirms '>' in an anchor",
@@ -947,6 +1052,18 @@ def self_test():
     check("tags become SPACES: a table cell boundary still reads as one phrase",
           lambda: present("mcp_servers Ignored",
                           match_space("<td><code>mcp_servers</code></td><td>Ignored</td>")))
+    wbr = '<wbr class="docs-weak-seam hidden"/>'
+    check("a path broken by <wbr> is one word: Cursor's config path, in the markup measured 2026-12-22",
+          lambda: present("~/.cursor/mcp.json",
+                          match_space("<code>~/%s.%scursor/%smcp.%sjson</code>" % ((wbr,) * 4))))
+    for spelled in ("<wbr>", "</wbr>", "<WBR />", "&shy;", "&#8203;", "&#x200b;", "\u00ad", "\u200b",
+                    "\u200c", "\u200d", "\u2060", "\ufeff"):
+        check("a soft break is deleted, never a space: %s" % ascii(spelled),
+              lambda b=spelled: present("bearerToken", match_space("<p>bearer%sToken</p>" % b)))
+    check("…in a JSON string leaf too",
+          lambda: present("bearerToken", match_space(json.dumps({"readme": "bearer<wbr>\u200bToken"}))[2:]))
+    check("a tag that only starts like <wbr> is still a space",
+          lambda: not present("bearerToken", match_space("<p>bearer<wbrx>Token</p>")))
     check("JSON string leaves are matched decoded (an escaped quote does not hide the claim)",
           lambda: present('"hi" --header', match_space(json.dumps({"readme": 'say "hi" --header'})))
           and not present('"hi" --header', [collapse(json.dumps({"readme": 'say "hi" --header'}))]))
@@ -989,6 +1106,44 @@ def self_test():
           lambda: moved_to("https://v.example/a/b", "https://v.example/a/b/") is None
           and moved_to("https://v.example/a/b", "https://v.example/a/b?x=1#y") is None
           and moved_to("https://www.npmjs.com/package/@s/cli", "https://registry.npmjs.org/%40s%2Fcli") is None)
+
+    # ── the name arm ────────────────────────────────────────────────────────────────────────
+    NAME = {"text": "Windsurf", "source": "https://v.example/windsurf"}
+
+    def named(body, http=200, final=None):
+        return evaluate_name(NAME, page(body, http=http, final=final))
+
+    renamed = named("<title>Devin Local Customizations</title><h1 id=\"page-title\">Devin Local Customizations</h1>"
+                    "<p>They are unrelated to Windsurf Plugins.</p>", final="https://w.example/devin")
+    check("a name left only in the body is contradicted (Windsurf's docs page, measured 2026-12-22)",
+          lambda: renamed["verdict"] == AN_CONTRADICTED and renamed["renamed"] == ["Devin Local Customizations"] * 2)
+    check("the page line says where the name is missing, where the page moved, and asks",
+          lambda: _anchor_lines(renamed)
+          == ['    name: "Windsurf" is in neither the title nor the main heading of https://v.example/windsurf '
+              '(moved → https://w.example/devin). Renamed?'])
+    check("a name in the title alone, or in an h1 alone, is confirmed",
+          lambda: named("<title>MCP | Windsurf Docs</title><h1>MCP</h1>")["verdict"] == AN_CONFIRMED
+          and named("<title>MCP</title><h1 class='x'><a href='#w'>Windsurf</a></h1>")["verdict"] == AN_CONFIRMED)
+    check("a name broken by a soft break, a tag boundary or an entity still reads as one heading",
+          lambda: evaluate_name({"text": "Claude & Code", "source": "https://v.example/c"},
+                                page("<h1>Cla<wbr>ude\n<b>&amp;</b>&nbsp;Co\u00adde</h1>"))["verdict"] == AN_CONFIRMED)
+    check("a name split between the title and the h1 is in neither",
+          lambda: evaluate_name({"text": "Grok Build", "source": "https://v.example/g"},
+                                page("<title>Grok</title><h1>Build</h1>"))["verdict"] == AN_CONTRADICTED)
+    check("an SVG logo's title, a comment and a script are not the page's title",
+          lambda: named("<title>Devin</title><svg><title>Windsurf</title></svg><!-- <h1>Windsurf</h1> -->"
+                        "<script>var t='<title>Windsurf</title>'</script>")["verdict"] == AN_CONTRADICTED
+          and headings("<svg class='i'/><h1>Windsurf</h1><svg></svg>") == ["Windsurf"])
+    bare = named("<title> </title><h1><img src='logo.png'></h1><p>Windsurf</p>")
+    check("a 200 with no title and no h1 text -> indeterminate, and it says why",
+          lambda: bare["verdict"] == AN_INDETERMINATE and "no title and no main heading" in bare["why"])
+    check("other statuses grade a name as they grade a claim: 404 is gone, 403 and 503 are unreachable",
+          lambda: [named("", http=c)["verdict"] for c in (404, 410, 403, 503, 0)]
+          == [AN_CONTRADICTED] * 2 + [AN_UNREACHABLE] * 3)
+    gone_name = _anchor_lines(named("", http=404))
+    check("a name whose page is gone reads as `name:` + `source gone`, never as a rename",
+          lambda: gone_name[0] == '    name: "Windsurf"' and "source gone: source http=404" in gone_name[1]
+          and "Renamed" not in "\n".join(gone_name))
 
     # ── the re-keyed vendor arm ─────────────────────────────────────────────────────────────
     hit = evaluate_anchor(anchor(scope="@selftest"), page("<p>fixture add</p>"),
@@ -1039,6 +1194,25 @@ def self_test():
                                     "https://v.example/b": page("<p>fixture add</p>")}, DAY, None, scoper())
     check("a row is confirmed only when EVERY anchor confirms (one contradicted -> row contradicted)",
           lambda: vtwo["state"] == ST_CONTRADICTED and rtwo is None)
+    r_named = row(slug="s1", verified="2020-01-01", name=NAME)
+    pages_named = dict(pages_ok, **{NAME["source"]: page("<title>Devin</title><p>fixture add</p>")})
+    v_named, rec_named = evaluate_row(r_named, pages_named, DAY, None, scoper())
+    check("a renamed product contradicts its row even though every evidence anchor confirms",
+          lambda: v_named["state"] == ST_CONTRADICTED and rec_named is None
+          and [a["verdict"] for a in v_named["anchors"]] == [AN_CONFIRMED, AN_CONTRADICTED])
+    check("the name is logged as `name` in the row line and in its own evidence line, with what it found",
+          lambda: "anchors=1/2 a1=confirmed name=contradicted" in render_row_line(v_named)
+          and render_evidence_lines(v_named)[1].startswith('    name contradicted: "Windsurf" — ')
+          and 'which read: "Devin"' in render_evidence_lines(v_named)[1])
+    check("a confirmation covers the name: adding or changing it voids the old one; no name, same hash as before",
+          lambda: len({evidence_sha(r_old["evidence"]), evidence_sha(r_old["evidence"], NAME),
+                       evidence_sha(r_old["evidence"], dict(NAME, text="Devin")),
+                       evidence_sha(r_old["evidence"], dict(NAME, source="https://v.example/2"))}) == 4
+          and evidence_sha(r_old["evidence"], None) == sha_old)
+    v_void, _ = evaluate_row(r_named, dict(pages_dead, **{NAME["source"]: page("", http=503)}), DAY,
+                             {"date": "2026-09-19", "evidence_sha": sha_old}, scoper())
+    check("…so a row that gained a name is not vouched for by a confirmation that never read it",
+          lambda: v_void["confirmed"] is None and v_void["state"] == ST_STALE)
     check("a v1 state (no confirmations key) and a malformed one read as NO confirmations",
           lambda: prior_confirmations({"verdict": "FAIL", "row_count": 12}) == {}
           and prior_confirmations({"confirmations": ["x"]}) == {})
@@ -1067,6 +1241,11 @@ def self_test():
     check("each distinct evidence URL is fetched ONCE per run",
           lambda: _count_fetches([row(slug="a", evidence=[anchor(src="https://v.example/same")] * 3),
                                   row(slug="b", evidence=[anchor(src="https://v.example/same")])]) == 1)
+    check("…and a name read from an evidence page costs no second fetch, one from its own page costs one",
+          lambda: _count_fetches([row(slug="a", name={"text": "x", "source": "https://v.example/a"})]) == 1
+          and _count_fetches([row(slug="a", name={"text": "x", "source": "https://v.example/n"})]) == 2)
+    check("a name nobody could judge does NOT silently PASS the aggregate",
+          lambda: tok(corpus(11) + [row(slug="bare", name=NAME)])[1] == "INDETERMINATE")
 
     # ── rendered artifacts ──────────────────────────────────────────────────────────────────
     tok(corpus(11) + [row(slug="stale-row", verified="2020-01-01")], fetcher(per_url={"stale-row": (503, "")}))
@@ -1118,9 +1297,13 @@ def self_test():
     tok(corpus(), prev={"verdict": "FAIL", "row_count": 12})
     check("FAIL -> PASS clears the alert exactly once",
           lambda: list(LAST_CLEAR) == [ALERT_ID] and "confirmed" in LAST_CLEAR[ALERT_ID])
-    LAST_CLEAR.clear()
-    tok(corpus(), prev={"verdict": "PASS", "row_count": 12})
-    check("PASS -> PASS clears NOTHING (recovery chatter stays silent)", lambda: not LAST_CLEAR)
+    for before in ("INDETERMINATE", "PASS", None):
+        tok(corpus(), prev={"verdict": before, "row_count": 12} if before else {})
+        check("%s -> PASS clears too: the last token is not the alert's state (the wrapper makes it a "
+              "no-op when nothing is raised)" % before, lambda cleared=dict(LAST_CLEAR): list(cleared) == [ALERT_ID])
+    tok(corpus(11) + [row(slug="dead")], fetcher(per_url={"dead": (503, "")}),
+        prev={"verdict": "FAIL", "row_count": 12})
+    check("FAIL -> INDETERMINATE clears NOTHING: it verified nothing", lambda: not LAST_CLEAR)
 
     # ── the log is written once ─────────────────────────────────────────────────────────────
     probe_a, probe_b = os.path.join(tmp, "a.log"), os.path.join(tmp, "b.log")
@@ -1178,7 +1361,7 @@ def _raises(exc, fn):
 # Floor, not a target — set to the ACTUAL check count so removing any scenario trips it. Raise it
 # when scenarios are added; it exists so a suite that stops running its scenarios cannot report a
 # confident pass over nothing.
-_SELF_TEST_MIN_CHECKS = 67
+_SELF_TEST_MIN_CHECKS = 114  # threshold-exempt: how many scenarios ran, not a clock or a rate
 
 
 if __name__ == "__main__":

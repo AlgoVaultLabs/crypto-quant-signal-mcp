@@ -8,6 +8,10 @@
       "kind": "native",
       "verifiedAt": "2026-10-01",
       "source": "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+      "vendorName": {
+        "text": "Claude Desktop",
+        "source": "https://support.claude.com/en/articles/10065433-install-claude-desktop"
+      },
       "evidence": [
         {
           "claim": "Customize → Connectors → + → Add custom connector",
@@ -53,6 +57,10 @@
       "kind": "native",
       "verifiedAt": "2026-10-01",
       "source": "https://cursor.com/docs/mcp",
+      "vendorName": {
+        "text": "Cursor",
+        "source": "https://cursor.com/docs/mcp"
+      },
       "evidence": [
         {
           "claim": "~/.cursor/mcp.json",
@@ -77,6 +85,10 @@
       "kind": "native",
       "verifiedAt": "2026-10-01",
       "source": "https://docs.cline.bot/mcp/mcp-overview",
+      "vendorName": {
+        "text": "Cline",
+        "source": "https://docs.cline.bot/mcp/mcp-overview"
+      },
       "evidence": [
         {
           "claim": "Remote Servers tab",
@@ -115,6 +127,10 @@
       "kind": "native",
       "verifiedAt": "2026-10-01",
       "source": "https://code.claude.com/docs/en/mcp",
+      "vendorName": {
+        "text": "Claude Code",
+        "source": "https://code.claude.com/docs/en/mcp"
+      },
       "evidence": [
         {
           "claim": "claude mcp add --transport http --scope project",
@@ -169,6 +185,10 @@
       "kind": "native",
       "verifiedAt": "2026-10-01",
       "source": "https://learn.chatgpt.com/docs/extend/mcp",
+      "vendorName": {
+        "text": "Codex",
+        "source": "https://openai.com/codex/"
+      },
       "evidence": [
         {
           "claim": "bearer_token_env_var",
@@ -201,6 +221,10 @@
       "kind": "native",
       "verifiedAt": "2026-08-05",
       "source": "https://moonshotai.github.io/kimi-code/en/customization/mcp.html",
+      "vendorName": {
+        "text": "Kimi Code",
+        "source": "https://moonshotai.github.io/kimi-code/en/customization/mcp.html"
+      },
       "evidence": [
         {
           "claim": "bearerTokenEnvVar",
@@ -218,6 +242,10 @@
       "kind": "native",
       "verifiedAt": "2026-11-30",
       "source": "https://zcode.z.ai/en/docs/mcp-services",
+      "vendorName": {
+        "text": "ZCode",
+        "source": "https://zcode.z.ai/en/docs/mcp-services"
+      },
       "evidence": [
         {
           "claim": "click New and choose HTTP",
@@ -249,6 +277,10 @@
       "kind": "native",
       "verifiedAt": "2026-08-29",
       "source": "https://github.com/deepseek-ai/deepseek-harness",
+      "vendorName": {
+        "text": "DeepSeek Harness",
+        "source": "https://github.com/deepseek-ai/deepseek-harness"
+      },
       "evidence": [
         {
           "claim": "@deepseek-ai/dsh-mcp-client",
@@ -265,6 +297,10 @@
       "kind": "api-level",
       "verifiedAt": "2026-08-05",
       "source": "https://docs.z.ai/guides/capabilities/mcp-call",
+      "vendorName": {
+        "text": "Z.AI",
+        "source": "https://docs.z.ai/guides/capabilities/mcp-call"
+      },
       "evidence": [
         {
           "claim": "server_label",
@@ -283,6 +319,10 @@
       "kind": "byo-model",
       "verifiedAt": "2026-10-01",
       "source": "https://api-docs.deepseek.com/guides/anthropic_api",
+      "vendorName": {
+        "text": "DeepSeek",
+        "source": "https://api-docs.deepseek.com/guides/anthropic_api"
+      },
       "evidence": [
         {
           "claim": "ANTHROPIC_AUTH_TOKEN",

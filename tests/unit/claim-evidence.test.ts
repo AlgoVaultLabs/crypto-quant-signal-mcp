@@ -25,6 +25,9 @@
  *   R14 every absolute off-site href in a row's HTML is one of that row's evidence sources
  *   R15 every evidence claim of a row with a tutorial is also in that tutorial's reader-visible
  *       text — the second producer of the same claims (LANDING-MCP-CLIENTS-CLAIMS-W2)
+ *   R16 every row names its product as the vendor does (`vendorName`: the text and the live page whose
+ *       title or main heading carries it), or carries a reasoned VENDOR_NAME_EXEMPT entry, and the
+ *       row's `displayName` contains that text (OPS-CLIENT-CLAIM-CHECKER-TRUTH-W1)
  *
  * Every rule is asserted TWO-WAY: once over the real SoT (must be clean) and once over a
  * synthetic broken fixture (must fire). A rule proven only on the clean side is a rule nobody
@@ -46,6 +49,7 @@ import {
   EXPECT_STOPLIST,
   MIN_ANCHOR_TOKEN_LENGTH,
   UNCOVERED_CLAIM_MODULES,
+  VENDOR_NAME_EXEMPT,
   VERIFIED_TWIN_RE,
   anchorTokenProblem,
   buildClaimEvidenceDoc,
@@ -59,6 +63,7 @@ import {
   sourceEvidenceProblems,
   tutorialClaimProblems,
   tutorialExemptKey,
+  vendorNameProblems,
   verifiedTwinProblems,
 } from '../../src/lib/integrations-data/claim-evidence.js';
 // The ONE derivation of reader-visible row text. Imported, never re-implemented: a second copy
@@ -247,6 +252,18 @@ describe('R5 — the committed JSON is the emitter output of the SoT (lockstep)'
     expect(Object.keys(doc.rows[0].evidence[0])).toEqual(['claim', 'source', 'expect']);
     expect(Object.keys(doc.rows[0].evidence[1])).toEqual(['claim', 'source', 'expect', 'reject', 'npmScopeAbsence']);
     expect(serializeClaimEvidenceDoc(doc).endsWith('}\n')).toBe(true);
+  });
+
+  it('vendorName is emitted only when present, right before evidence, and never under a key `name`', () => {
+    const vendorName = { text: 'Fixture', source: 'https://vendor.example/product' };
+    const doc = buildClaimEvidenceDoc({ meta: MCP_CLIENTS.meta, entries: [fixtureRow({ vendorName }), fixtureRow()] });
+    expect(Object.keys(doc.rows[0])).toEqual(['slug', 'kind', 'verifiedAt', 'source', 'vendorName', 'evidence']);
+    expect(doc.rows[0].vendorName).toEqual(vendorName);
+    expect(Object.keys(doc.rows[0].vendorName!)).toEqual(['text', 'source']);
+    expect(Object.keys(doc.rows[1])).toEqual(['slug', 'kind', 'verifiedAt', 'source', 'evidence']);
+    // The system-map gate reads a `"name":` line as an edge, and an additive key needs no new schema.
+    expect(serializeClaimEvidenceDoc(doc)).not.toMatch(/"name":/);
+    expect(doc.schema_version).toBe(1);
   });
 });
 
@@ -455,6 +472,56 @@ describe('R14 — a link we send a reader to is an evidence anchor', () => {
       walkthroughHtml: '<a href="https://d.example/4?a=1&amp;b=2">d</a>',
     });
     expect(offSiteHrefs(row)).toEqual(['https://a.example/1', 'https://b.example/2', 'https://c.example/3', 'https://d.example/4?a=1&b=2']);
+  });
+});
+
+describe('R16 — a row names its product as its vendor does', () => {
+  const NAME = { text: 'Fixture', source: 'https://vendor.example/product' };
+  const r16 = (entries: EvidencedEntry[], exempt: Record<string, string> = {}) =>
+    vendorNameProblems(entries, exempt).map((p) => `${p.rule} ${p.slug}: ${p.detail}`);
+
+  it('the real SoT satisfies R16: ten named rows and one exemption', () => {
+    const problems = vendorNameProblems(ENTRIES);
+    expect(problems, problems.map((p) => `${p.slug}: ${p.detail}`).join('\n')).toEqual([]);
+    expect(ENTRIES.filter((e) => !e.vendorName).map((e) => e.slug)).toEqual(['plain-http']);
+    expect(Object.keys(VENDOR_NAME_EXEMPT)).toEqual(['plain-http']);
+    for (const [slug, why] of Object.entries(VENDOR_NAME_EXEMPT)) expect(why.trim().length, slug).toBeGreaterThan(20);
+  });
+
+  it('the emitted document carries every name the SoT declares, and only those', () => {
+    const doc = JSON.parse(readFileSync(join(REPO, CLAIM_EVIDENCE_JSON), 'utf8'));
+    const emitted = doc.rows.filter((r: { vendorName?: unknown }) => r.vendorName !== undefined);
+    expect(emitted.map((r: { slug: string }) => r.slug)).toEqual(ENTRIES.filter((e) => e.vendorName).map((e) => e.slug));
+    expect(emitted.length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('passes a named row, comparing displayName with the text ignoring case', () => {
+    expect(r16([fixtureRow({ vendorName: NAME })])).toEqual([]);
+    expect(r16([fixtureRow({ displayName: 'Z.ai API', vendorName: { ...NAME, text: 'Z.AI' } })])).toEqual([]);
+  });
+
+  it('fires on a row with no vendorName and no exemption, and on an exemption with an empty reason', () => {
+    expect(r16([fixtureRow()])).toHaveLength(1);
+    expect(r16([fixtureRow()], { fixture: '  ' })).toHaveLength(1);
+    expect(r16([fixtureRow()], { fixture: 'our own endpoint, not a product' })).toEqual([]);
+  });
+
+  it('fires when displayName does not contain the text: a rename cannot land on one side only', () => {
+    const renamed = fixtureRow({ displayName: 'Cursor', vendorName: { ...NAME, text: 'Grok Build' } });
+    expect(r16([renamed])).toHaveLength(1);
+    expect(r16([renamed])[0]).toContain('Grok Build');
+    expect(r16([fixtureRow({ displayName: 'Grok Build (formerly Cursor)', vendorName: { ...NAME, text: 'Grok Build' } })])).toEqual([]);
+  });
+
+  it('fires on an empty text, on text the checker could never match, and on a source that is not https', () => {
+    expect(r16([fixtureRow({ vendorName: { ...NAME, text: '' } })]).length).toBeGreaterThan(0);
+    expect(r16([fixtureRow({ displayName: 'Fixture  App', vendorName: { ...NAME, text: 'Fixture  App' } })])).toHaveLength(1);
+    expect(r16([fixtureRow({ vendorName: { ...NAME, source: 'http://vendor.example/product' } })])).toHaveLength(1);
+  });
+
+  it('fires on a stale exemption and on one that names no row', () => {
+    expect(r16([fixtureRow({ vendorName: NAME })], { fixture: 'no longer needed' })).toHaveLength(1);
+    expect(r16([fixtureRow({ vendorName: NAME })], { ghost: 'a reason' })).toHaveLength(1);
   });
 });
 
