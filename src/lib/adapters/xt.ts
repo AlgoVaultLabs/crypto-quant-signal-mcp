@@ -11,8 +11,7 @@
  *     `/future/api/v1/public/...` which returns placeholder `{result:
  *     {openapiDocs: "https://doc.xt.com"}}`).**
  *   - 2ND venue after Phemex with REAL S&P 500 perp (`sp500_usdt` = $7400.11
- *     live-verified). venue-coverage.ts SP500 row extended in same commit:
- *     `['HL', 'PHEMEX']` → `['HL', 'PHEMEX', 'XT']`.
+ *     live-verified).
  *   - Agg-ticker `/q/agg-ticker` bundles mark + index + last + bid + ask in
  *     single call (`{t,s,c,h,l,a,v,o,r, i (index), m (mark), bp, ap}`).
  *   - Funding `/q/funding-rate?symbol=` returns `{symbol, fundingRate,

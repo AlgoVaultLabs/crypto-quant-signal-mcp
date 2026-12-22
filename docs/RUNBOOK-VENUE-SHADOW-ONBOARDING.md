@@ -428,8 +428,9 @@ mode. All 3 share Binance-family architecture (custom REST envelope; auth-
 free public read paths; 8h funding cadence × 1095 annualization). The
 divergence is on candle response shape + symbol naming + TradFi catalog
 coverage. Per Mr.1 "integrate all in one batch" directive 2026-05-19, the
-3 chapters shipped full TRADFI_ALIASES maps + venue-coverage.ts extensions
-in lockstep.
+3 chapters shipped full TRADFI_ALIASES maps, each with its rows in the typed
+coverage table of the time (replaced since: "A new exchange declares its
+contract list" below).
 
 ### Archetype D: Custom-envelope CEX with all-in-one ticker (Gate.io pattern)
 
@@ -549,40 +550,37 @@ ships**. Run the bash one-liner from the cross-archetype probe checklist
 in the W1 appendix above. Fail-loud if mark-price is >2× off
 expected order of magnitude.
 
-### venue-coverage.ts full-stack alignment lesson
+### A new exchange declares its contract list
 
-C1 (Gate.io) initially shipped with adapter `TRADFI_ALIASES` but no
-corresponding `src/lib/venue-coverage.ts` extension. Live MCP probe
-caught the failure immediately:
-
-```
-get_trade_call({coin:"GOLD", exchange:"GATE"})
-→ TRADFI_SYMBOL_UNSUPPORTED_ON_VENUE (gate fires before adapter)
-```
-
-The venue-coverage gate at `src/tools/get-trade-call.ts:111` checks
-`getVenuesSupporting(coin).includes(exchange)` BEFORE calling the
-adapter. Without the matrix extension, the adapter's TRADFI_ALIASES map
-is functionally dead.
-
-**Rule: per `feedback_full_stack_alignment` memory** — adapter
-TRADFI_ALIASES and `venue-coverage.ts` matrix are a coupled pair. Every
-W2 chapter touches BOTH in lockstep. The C1-FF hotfix commit (~30 min
-after C1's initial deploy) added the missing matrix entries; C2 + C3
-included them in the initial commit.
+`get_trade_call` and `get_market_regime` refuse a stock, metal, index or
+currency the asked exchange doesn't trade while another one does
+(`TRADFI_SYMBOL_UNSUPPORTED_ON_VENUE`). Since OPS-ASSET-CLASS-TOTALITY-W2 the
+exchange's own contract list decides that (`src/lib/venue-listing.ts`). Before,
+a table typed in by hand did, and on 2026-12-22 it refused 700 pairs that
+exchanges had open. A new exchange, or a new listing on an old one, needs no
+coverage row any more.
 
 When onboarding venue N+1:
-1. Probe venue's TradFi catalog against `TRADFI_FALLBACK` 60-symbol set.
-2. Build `TRADFI_ALIASES` map per the per-venue native conventions.
-3. **In the same commit**, extend `src/lib/venue-coverage.ts`:
-   - Add the new venue to existing PARTIAL_COVERAGE rows where it has
-     that TradFi listing.
-   - Move HL_ONLY entries OUT to PARTIAL_COVERAGE when the new venue
-     unlocks them (e.g. C2 MEXC moved EUR/JPY/JP225/BRENTOIL out).
-   - Add NEW PARTIAL_COVERAGE rows for TradFi symbols that previously
-     defaulted to ALL_5 but the new venue adds coverage for.
-4. Live MCP probe a NON-CRYPTO TradFi call against the new venue to
-   confirm the matrix extension is correct end-to-end.
+1. Declare its list in `ADMISSION_SOURCES` (`src/lib/universe-admission.ts`):
+   the address, how to read it (`parse`), which contracts trade
+   (`isTradeable`) and which are gone for good (`isDelisted`). tsc refuses an
+   exchange without an entry.
+   - The list must be whole, or the gate refuses what is missing from it. If
+     the answer comes in pages, say how to tell (`isWhole`). If the exchange
+     keeps contracts that trade at a second address, add it (`alsoAt`; Bybit
+     does this with its pre-market contracts).
+   - Take the status values from the exchange's documentation and check them
+     against a live answer. `isDelisted` names only the final ones: a paused,
+     closed or not yet started contract stays listed.
+2. Give the asset-class engine its name mapper and its detector
+   (`VENUE_KEYING` and `DETECTORS` in `src/lib/asset-class-detection.ts`; tsc
+   checks both).
+3. Build the adapter's `TRADFI_ALIASES` from the exchange's own names, with the
+   price probe above for each.
+4. Once the exchange is promoted, read the server's `[venue-listing]` log line:
+   it counts the lists read and must end in `0 trading contracts refused`.
+5. Live MCP probe a NON-CRYPTO TradFi call against the new exchange, end to
+   end.
 
 ---
 
@@ -590,9 +588,8 @@ When onboarding venue N+1:
 
 Three Tier-A established CEX adapters shipped sequentially into shadow:
 Phemex (C1) + BingX (C2) + HTX (C3). Each lands an `ExchangeAdapter`
-implementation + Zod widening + dispatch + venue-coverage extension +
-unit tests + venue insert via the one-shot `seed-shadow-venues-w3a.ts`
-script. Below are the lessons unique to W3A's batch.
+implementation + Zod widening + dispatch + unit tests + venue insert via
+the one-shot `seed-shadow-venues-w3a.ts` script. Below are the lessons unique to W3A's batch.
 
 ### Per-venue symbol convention
 
@@ -821,9 +818,6 @@ OI endpoint NOT FOUND at `/q/open-interest` (404). Adapter uses 0.
 
 XT is the **2nd venue (after Phemex) with the REAL S&P 500 perp** —
 `sp500_usdt` = $7400.11 live-verified via semantic-fingerprint probe.
-venue-coverage.ts SP500 row extended to `['HL', 'PHEMEX', 'XT']` in
-same-commit per `adapter-tradfi-aliases-and-venue-coverage-matrix-are-
-coupled-pair` rule.
 
 ### WhiteBIT v1 kline endpoint (NOT v4)
 

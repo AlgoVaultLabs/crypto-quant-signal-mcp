@@ -18,8 +18,9 @@
  *        Each assertion was broken deliberately (the four AC2 breaks + a site re-passing a market) and seen red.
  *
  * OPS-ASSET-CLASS-TOTALITY-W2 CH1 added the second half of the same derivation: HL lists `STX` twice (the coin, and a
- * stock on dex xyz since 2026-12-09), and one name must mean one contract. The naming rules and their four readers
- * (the scan universe, the seeder's coin list, the asset-class detector, the funding label) are pinned at the end.
+ * stock on dex xyz since 2026-12-09), and one name must mean one contract. The naming rules and their readers
+ * (the scan universe, the open-interest ranking, the seeder's coin list, the asset-class detector, the funding label)
+ * are pinned at the end.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
@@ -38,6 +39,8 @@ const { hl } = vi.hoisted(() => {
     standard: [] as string[],
     xyz: [] as string[],
     delisted: new Set<string>(),
+    /** Prices that differ from `PX`. Every market has 1,000 contracts open, so the price orders them by open interest. */
+    price: {} as Record<string, string>,
     /** When set, every metaAndAssetCtxs read throws what it returns (HL refusing, or our own budget). */
     metaFailure: null as null | (() => Error),
     /** A market's first daily bar: its open time, or what HL answers instead (a throw, no rows, a read that hangs). */
@@ -47,6 +50,7 @@ const { hl } = vi.hoisted(() => {
       state.standard = ['BTC', 'SPX', 'kPEPE', 'MATIC'];
       state.xyz = ['xyz:SPCX', 'xyz:GOLD'];
       state.delisted = new Set(['MATIC']);
+      state.price = {};
       state.metaFailure = null;
       state.firstBar = {};
       state.requests = [];
@@ -70,10 +74,10 @@ const { hl } = vi.hoisted(() => {
         const names = body.dex === 'xyz' ? state.xyz : state.standard;
         return [
           { universe: names.map((name) => ({ name, ...(state.delisted.has(name) ? { isDelisted: true } : {}) })) },
-          names.map((name) => ({
-            funding: FUNDING[name] ?? '0.0001', openInterest: '1000', prevDayPx: PX[name] ?? '1',
-            dayNtlVlm: '1000000', oraclePx: PX[name] ?? '1', markPx: PX[name] ?? '1',
-          })),
+          names.map((name) => {
+            const px = state.price[name] ?? PX[name] ?? '1';
+            return { funding: FUNDING[name] ?? '0.0001', openInterest: '1000', prevDayPx: px, dayNtlVlm: '1000000', oraclePx: px, markPx: px };
+          }),
         ];
       }
       if (body.type === 'allPerpMetas') { // every dex in one answer; the dexes this product does not trade come too
@@ -122,14 +126,24 @@ import {
   HL_MARKET_TTL_MS,
   _resetHyperliquidMetaCache,
 } from '../../src/lib/adapters/hyperliquid.js';
-import { isKnownTradFi } from '../../src/lib/asset-tiers.js';
+import { _resetOiRankingCache, getTopAssetsByOI } from '../../src/lib/oi-ranking.js';
+import { warmTierCaches } from '../../src/lib/asset-tiers.js';
 import { WeightBudgetSkipError } from '../../src/lib/upstream-weight-budget.js';
 import { UpstreamRateLimitError } from '../../src/lib/errors.js';
 import { marketUnserved } from '../../src/scripts/backfill-directional-labels.js';
 import { fetchTradFiFundingByVenue, _clearTradFiFundingCache } from '../../src/lib/tradfi-funding.js';
 import { fetchVenueUniverse } from '../../src/lib/exchange-universe.js';
 import { UNIVERSE_FETCHERS } from '../../src/scripts/seed-signals.js';
-import { buildAssetClassSnapshot, collectVenueRecords, FIELD_VENUES } from '../../src/lib/asset-class-detection.js';
+import {
+  buildAssetClassSnapshot,
+  collectVenueRecords,
+  FIELD_VENUES,
+  getAssetClass,
+  warmAssetClasses,
+  _clearAssetClassCache,
+  _detectorForTest,
+  _setDetectorsForTest,
+} from '../../src/lib/asset-class-detection.js';
 import type { DexType } from '../../src/types.js';
 
 const START = 1_780_000_000_000;
@@ -151,10 +165,9 @@ afterEach(() => {
 });
 
 describe('AC1 — a COLD process names the market from HL\'s own listing', () => {
-  it('the process is cold: asset-tiers never loaded HL\'s live xyz list, and SPCX is absent from its static seed', () => {
+  it('the process is cold: HL\'s listing was never loaded', () => {
     // This is the state every fill and label script was in. The retired router answered `standard` for SPCX here.
-    expect(isKnownTradFi('SPCX')).toBe(false);
-    expect(isKnownTradFi('SPX')).toBe(true); // the seed lists SPX, which HL lists only in the standard universe
+    expect(readHlMarketListing()).toBeNull();
   });
 
   it('getCandles names xyz:SPCX / SPX / BTC whatever `dex` the caller passes', async () => {
@@ -329,7 +342,7 @@ describe('AC1 — every HL call site hands the adapter the coin, never a market'
       // An object key (`xyz: {…}`, the tag table's) is followed by a space; a prefix never is.
       if (/\bxyz:(?!\s)/.test(src) && !file.startsWith(ADAPTERS)) hits.push(`${rel}: adds or strips the xyz: prefix`);
     }
-    expect(hits).toEqual(['src/lib/oi-ranking.ts: adds or strips the xyz: prefix']); // goes with its two helpers in CH3
+    expect(hits).toEqual([]);
     expect(fs.existsSync(path.join(ADAPTERS, 'hyperliquid.ts'))).toBe(true);
   });
 
@@ -577,7 +590,7 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     expect(['xyz:STX', 'XYZ:STX', 'STX', 'flx:NVDA'].map(hlClaimedName)).toEqual(['STX', 'STX', 'STX', 'flx:NVDA']);
   });
 
-  describe('its four readers take the names from the listing', () => {
+  describe('its readers take the names from the listing', () => {
     const hlRecords = async () => (await collectVenueRecords(new Set(FIELD_VENUES.filter((v) => v !== 'HL')))).records.HL!;
     const bares = async (): Promise<string[]> => (await hlRecords()).map((r) => `${r.bare}=${r.native}`);
 
@@ -591,6 +604,27 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
       const seeds = await UNIVERSE_FETCHERS.HL!(0);
       expect(seeds).toEqual(expect.arrayContaining(['STX', 'STXSTOCK', 'BB']));
       expect(new Set(seeds).size).toBe(seeds.length); // BB once: the stock
+    });
+
+    it('the open-interest ranking leaves an unnamed contract out, and gives its place to the next one', async () => {
+      listBb();
+      hl.price = { BB: '90000' }; // second by open interest
+      _resetOiRankingCache();
+      const top2 = async (): Promise<string[]> => (await getTopAssetsByOI(2)).map((a) => a.coin);
+      expect(await top2()).toEqual(['BTC', 'BB']); // HL's listing isn't read yet: its own standard names, as before
+      await listHlMarkets();
+      expect(await top2()).toEqual(['BTC', 'SPX']);
+      _resetOiRankingCache();
+    });
+
+    it('the seeder tells a stock by its dex: the 20 largest are seeded, and SPX, a coin on HL, takes none of their places', async () => {
+      hl.standard = ['BTC', 'SPX'];
+      hl.xyz = Array.from({ length: 22 }, (_, i) => `xyz:S${i}`);
+      hl.price = { SPX: '490.5', ...Object.fromEntries(hl.xyz.map((market, i) => [market, String(500 - i)])) };
+      const stocks = Array.from({ length: 20 }, (_, i) => `S${i}`);
+      expect(await UNIVERSE_FETCHERS.HL!(0)).toEqual(['BTC', ...stocks.slice(0, 10), 'SPX', ...stocks.slice(10)]);
+      // Cut at 5: a stock below the cut is still seeded, and SPX below it is not, like any coin.
+      expect(await UNIVERSE_FETCHERS.HL!(5)).toEqual(['BTC', ...stocks]);
     });
 
     it('without a listing the scan universe keeps HL\'s own standard names, as before', async () => {
@@ -608,6 +642,72 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
       const { ledger } = buildAssetClassSnapshot({ HL: await hlRecords() }, []);
       expect([ledger.collisions, ledger.lost]).toEqual([[], []]);
       expect((await fetchHlMarketListing()).names.get('xyz:STX')).toBe('STXSTOCK');
+    });
+
+    it('classes read before a shared name was settled are read once more after it, and no caller waits for that', async () => {
+      const reads = (): number => hl.of('allPerpMetas').length;
+      const classes = (): unknown[] => [getAssetClass('STX', 'HL'), getAssetClass('STXSTOCK', 'HL')];
+      listStx();
+      _setDetectorsForTest({ HL: _detectorForTest('HL') });
+      await warmAssetClasses(); // at boot, whichever warmer comes first
+      expect(classes()).toEqual([null, null]);
+      await warmAssetClasses(); // nothing new to read
+      expect(reads()).toBe(1);
+      await listHlMarkets(); // the first trading days are read
+      await warmAssetClasses();
+      expect(classes()).toEqual([null, null]); // the caller had the classes in hand, not the new read
+      await vi.waitFor(() => expect(classes()).toEqual(['CRYPTO', 'EQUITY']));
+      await warmAssetClasses();
+      expect(reads()).toBe(2);
+      _clearAssetClassCache();
+    });
+
+    it('a stock HL listed after the names in hand were read costs one more read, not one per call', async () => {
+      const reads = (): number => hl.of('allPerpMetas').length;
+      const sixCalls = async (): Promise<void> => {
+        for (let i = 0; i < 6; i++) { await warmAssetClasses(); await new Promise((r) => setTimeout(r, 0)); }
+      };
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(START);
+      list(['STX'], []);
+      await listHlMarkets(); // the coin alone has the name, for as long as this listing stands
+      list([], ['xyz:STX'], { STX: day('2023-02-21'), 'xyz:STX': day('2026-12-09') });
+      _setDetectorsForTest({ HL: _detectorForTest('HL') });
+      await sixCalls();
+      expect(reads()).toBe(2);
+      vi.setSystemTime(START + HL_MARKET_TTL_MS + 1_000);
+      await listHlMarkets(); // the next listing settles both
+      await sixCalls();
+      expect(reads()).toBe(3);
+      expect([getAssetClass('STX', 'HL'), getAssetClass('STXSTOCK', 'HL')]).toEqual(['CRYPTO', 'EQUITY']);
+      _clearAssetClassCache();
+    });
+
+    it('one read serves every caller, and none follows while every contract in it has its name', async () => {
+      _setDetectorsForTest({ HL: _detectorForTest('HL') });
+      await Promise.all([warmAssetClasses(), warmAssetClasses()]);
+      await listHlMarkets();
+      await warmAssetClasses();
+      expect(hl.of('allPerpMetas')).toHaveLength(1);
+      _clearAssetClassCache();
+    });
+
+    it('a script warms once and has every name: HL\'s names are settled before the classes are read', async () => {
+      listStx();
+      _setDetectorsForTest({ HL: _detectorForTest('HL') });
+      await warmTierCaches();
+      expect([getAssetClass('STX', 'HL'), getAssetClass('STXSTOCK', 'HL')]).toEqual(['CRYPTO', 'EQUITY']);
+      expect(hl.of('allPerpMetas')).toHaveLength(1);
+      _clearAssetClassCache();
+    });
+
+    it('HL down when a script warms: the other exchanges\' classes are read all the same', async () => {
+      hl.metaFailure = () => new Error('HL API 500: Internal Server Error');
+      const binance = vi.fn(async () => []);
+      _setDetectorsForTest({ BINANCE: binance });
+      await warmTierCaches();
+      expect(binance).toHaveBeenCalledTimes(1);
+      _clearAssetClassCache();
     });
 
     it('the funding label names the contract behind the coin', async () => {

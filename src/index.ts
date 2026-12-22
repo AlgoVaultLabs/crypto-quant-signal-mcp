@@ -4405,7 +4405,7 @@ async function startHttp() {
     // GROWTH-METER-PRINCIPAL-W1 R1.5 — the resolved METER_PRINCIPAL mode and the pinned ChatGPT egress
     // snapshot, printed ONCE beside it: the read-back every mode flip and snapshot refresh is checked against.
     void meterPrincipalBootLine().then((line) => console.log(line));
-    // Warm tier caches in background (xyz symbols, OI rankings, liquid memes)
+    // Warm tier caches in background (HL's names and the asset classes, the OI ranking, liquid memes)
     warmTierCaches().catch(() => {});
 
     // ACTIVATION-NUDGE-W1: start the track-record warmer (the live PFE-WR + call

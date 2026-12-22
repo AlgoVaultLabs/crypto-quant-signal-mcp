@@ -14,6 +14,7 @@ import { getExchangeTopAssetsWithVolume } from './exchange-universe.js';
 import { coalescedCache } from './coalesced-cache.js';
 import { isShortLivedScript } from './runtime.js';
 import { getTradFiClass, warmAssetClasses } from './asset-class-detection.js';
+import { listHlMarkets } from './adapters/hyperliquid.js';
 
 export type AssetTier = 1 | 2 | 3 | 4;
 
@@ -41,57 +42,13 @@ const MEME_KNOWN: Set<string> = new Set([
   'FARTCOIN', 'AI16Z', 'VIRTUAL', 'GRIFFAIN', 'ZEREBRO',
 ]);
 
-// ── xyz (TradFi) symbol management ──
-
-// Hardcoded fallback set of known TradFi xyz symbols (used before API fetch completes).
-// Also includes SPX which exists on both standard and xyz dex.
-const TRADFI_FALLBACK: Set<string> = new Set([
-  'SPX', 'SP500', 'XYZ100', 'GOLD', 'SILVER', 'CL', 'BRENTOIL',
-  'COPPER', 'NATGAS', 'PLATINUM', 'PALLADIUM', 'URANIUM', 'ALUMINIUM', 'TTF',
-  'TSLA', 'NVDA', 'AAPL', 'AMZN', 'GOOGL', 'META', 'MSFT', 'AMD',
-  'ORCL', 'NFLX', 'PLTR', 'COIN', 'HOOD', 'INTC', 'MU', 'MSTR',
-  'BABA', 'LLY', 'COST', 'RIVN', 'TSM', 'CRCL', 'SNDK', 'CRWV',
-  'HIMS', 'DKNG', 'BX', 'GME', 'SMSN', 'SOFTBANK', 'HYUNDAI', 'KIOXIA',
-  'JP225', 'KR200', 'DXY', 'VIX', 'USAR', 'URNM', 'XLE', 'EWY', 'EWJ',
-  'CORN', 'WHEAT', 'LITE', 'PURRDAT', 'SKHX',
-  'JPY', 'EUR',
-]);
-
-// Dynamically populated from xyz API (more accurate than fallback)
-let dynamicXyzSymbols: { coins: Set<string>; fetchedAt: number } | null = null;
-const XYZ_CACHE_TTL = 3_600_000; // 1 hour
-
-async function getXyzSymbols(): Promise<Set<string>> {
-  if (dynamicXyzSymbols && Date.now() - dynamicXyzSymbols.fetchedAt < XYZ_CACHE_TTL) {
-    return dynamicXyzSymbols.coins;
-  }
-  try {
-    const { getXyzSymbolSet } = await import('./oi-ranking.js');
-    const symbols = await getXyzSymbolSet();
-    if (symbols.size > 0) {
-      // Merge with SPX from standard perps
-      symbols.add('SPX');
-      dynamicXyzSymbols = { coins: symbols, fetchedAt: Date.now() };
-      return symbols;
-    }
-  } catch { /* fall through */ }
-  return TRADFI_FALLBACK;
-}
-
-export function isKnownTradFi(symbol: string): boolean {
-  if (TRADFI_FALLBACK.has(symbol)) return true;
-  if (dynamicXyzSymbols) return dynamicXyzSymbols.coins.has(symbol);
-  return false;
-}
-
 // ── Classification ──
 
 /**
  * Classify a coin into a display tier ON THE VENUE IT WAS CALLED ON. The venue is required
  * (OPS-ASSET-CLASS-TOTALITY-W1): one ticker is a stock on one venue and a token on another —
  * BB is an OKX stock and a Binance token — so Tier 3 follows the venue's own record. `null` is
- * the venue-less rule (a holds-only coin): exact crypto evidence on any venue wins. The
- * venue-blind `isKnownTradFi` seed (incl. SPX) is no longer read here (Q2). Stays SYNCHRONOUS:
+ * the venue-less rule (a holds-only coin): exact crypto evidence on any venue wins. Stays SYNCHRONOUS:
  * `getTradFiClass` reads the PRE-WARMED snapshot, so the performance-db rollups + get-trade-call
  * never go async (Q8 ratified).
  */
@@ -175,7 +132,7 @@ const top20Cache = coalescedCache<Set<string>>({
     return new Set(
       assets
         .map((a: { coin: string }) => a.coin.toUpperCase())
-        .filter((c: string) => !TIER_1.has(c) && !MEME_KNOWN.has(c) && !isKnownTradFi(c))
+        .filter((c: string) => !TIER_1.has(c) && !MEME_KNOWN.has(c) && getTradFiClass(c, 'HL') === null)
     );
   },
   ttlMs: CACHE_TTL_MS,
@@ -330,9 +287,10 @@ export function _setLiquidCoinsForTest(exchange: ExchangeId, coins: Iterable<str
  */
 export async function warmTierCaches(): Promise<void> {
   await Promise.allSettled([
-    getXyzSymbols(),
     getTop20ByOI(),
-    warmAssetClasses(), // cross-venue TradFi snapshot → sync getTradFiClass in classifyAsset (OPS-TIER-CLASSIFIER-XVENUE-W1)
+    // HL's names first, so that the one snapshot a script takes has its shared names too; a failure stops nothing.
+    listHlMarkets().catch(() => null)
+      .then(() => warmAssetClasses()), // cross-venue TradFi snapshot → sync getTradFiClass in classifyAsset (OPS-TIER-CLASSIFIER-XVENUE-W1)
     ...PROMOTED_VENUES.map((venue) => isMemeCoinLiquid('BTC', venue)),
   ]);
 }

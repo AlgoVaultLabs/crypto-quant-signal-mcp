@@ -15,9 +15,9 @@ import { buildFactorLedger, renderVerdictReasoning } from '../lib/verdict-factor
 import { hashSignal } from '../lib/merkle.js';
 import { FUNDING_ADJUST, HURST_ADJUST, SQUEEZE_ADJUST, toScorerParts, deriveRawDecisionInputs } from '../lib/scorer-input-codes.js';
 import { recordScorerInputCapture } from '../lib/scorer-input-capture.js';
-import { classifyAsset, isMemeCoinLiquid, isKnownTradFi, getTop20ByOI } from '../lib/asset-tiers.js';
-import { getVenuesSupporting, COVERAGE_PROBED_AT } from '../lib/venue-coverage.js';
-import { TradFiSymbolUnsupportedOnVenueError, TierLimitReachedError, InsufficientCandlesError, TimeframeUnservedError } from '../lib/errors.js';
+import { classifyAsset, isMemeCoinLiquid, getTop20ByOI } from '../lib/asset-tiers.js';
+import { assertListed } from '../lib/venue-listing.js';
+import { TierLimitReachedError, InsufficientCandlesError, TimeframeUnservedError } from '../lib/errors.js';
 import { isTimeframeServed, servedTimeframes, servedCandleStepMs } from '../lib/tf-support.js';
 import { livePriceOf } from '../lib/live-price.js';
 import { referralCodeForKey } from '../lib/referral-store.js'; // REFERRAL-INPRODUCT-NUDGE-W1: keyed→code, keyless→null
@@ -984,19 +984,11 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
     throw new TimeframeUnservedError({ exchange, timeframe, servedTimeframes: servedTimeframes(exchange) });
   }
 
-  // Venue-coverage gate (TRADFI-SYMBOL-ALIAS-W1 / v1.11.1): if the coin is a
-  // known TradFi symbol AND the requested venue does NOT carry it (per the
-  // static coverage matrix derived from live CEX exchangeInfo probes), throw
-  // a structured `TRADFI_SYMBOL_UNSUPPORTED_ON_VENUE` error with
-  // `suggested_venues` so LLM agents can self-retry instead of seeing a raw
-  // `400 Bad Request` from the upstream API. Crypto majors / alts / memes
-  // fall through unchanged — adapter-level errors still bubble up generically.
-  if (isKnownTradFi(coin)) {
-    const supported = getVenuesSupporting(coin);
-    if (!supported.includes(exchange)) {
-      throw new TradFiSymbolUnsupportedOnVenueError(coin, exchange, supported, COVERAGE_PROBED_AT);
-    }
-  }
+  // Listing gate (OPS-ASSET-CLASS-TOTALITY-W2): the exchange's own contract list decides. A stock it doesn't list, which
+  // another exchange trades now, is refused here as `TRADFI_SYMBOL_UNSUPPORTED_ON_VENUE` with those exchanges in
+  // `suggested_venues`, before any upstream request and before anything is charged. Every other call goes on, and none
+  // waits: the lists are read from memory (venue-listing.ts).
+  assertListed(coin, exchange);
 
   // Meme coin liquidity gate — reject illiquid micro-caps before wasting API calls.
   // OPS-3M-EXPAND-W1 (2026-05-22): outer `if (exchange === 'HL')` guard REMOVED;

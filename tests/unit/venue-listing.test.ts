@@ -1,5 +1,5 @@
 /**
- * venue-listing.test.ts — OPS-ASSET-CLASS-TOTALITY-W2 CH2.
+ * venue-listing.test.ts — OPS-ASSET-CLASS-TOTALITY-W2 CH2 and CH3.
  *
  * WHY THIS EXISTS. A table typed in on 2026-06-04 decided which exchange lists which stock. On 2026-12-22 it refused
  * 700 pairs that the exchanges' own lists showed as open. The answer now comes from those lists (`venue-listing.ts`),
@@ -9,7 +9,8 @@
  *   AC 2.1  each row of the gate's table, each exchange's own "delisted" status, a Bybit cursor and a failed refresh;
  *   AC 2.2  a list read that never answers delays no call;
  *   and what keeps the lists there: what counts as a whole list, the server's refresh, the refresh a call starts where
- *   no server runs one, and the census that would show the gate refusing a contract that trades.
+ *   no server runs one, and the census that would show the gate refusing a contract that trades;
+ *   AC 3.5  the pairs this gate opens on four exchanges wait for a dated moment before our own seeding takes them up.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -80,6 +81,19 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (orig) => ({
   }),
 }));
 
+// The seeding test alone uses these four: it asks which coins the seeder calls, not what a call returns or stores.
+vi.mock('../../src/tools/get-trade-call.js', () => ({ getTradeSignal: vi.fn() }));
+vi.mock('../../src/lib/performance-db.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/lib/performance-db.js')>()),
+  hasRecentSignalAsync: vi.fn(async () => false),
+  bulkWarmFundingCache: vi.fn(async () => {}),
+}));
+vi.mock('../../src/lib/seed-heartbeats.js', () => ({ recordSeedHeartbeat: vi.fn(async () => {}) }));
+vi.mock('../../src/lib/venue-store.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/lib/venue-store.js')>()),
+  stampSeedingStarted: vi.fn(async () => {}),
+}));
+
 import { _resetHyperliquidMetaCache, listHlMarkets } from '../../src/lib/adapters/hyperliquid.js';
 import { _clearAssetClassCache, _loadVenueRecordsForTest, venueNativeName } from '../../src/lib/asset-class-detection.js';
 import { PROMOTED_VENUE_IDS } from '../../src/lib/capabilities.js';
@@ -92,6 +106,8 @@ import { currentWeightClass } from '../../src/lib/upstream-weight-budget.js';
 import {
   _resetVenueListingForTest, assertListed, listingCensus, readListing, startVenueListingWarmer,
 } from '../../src/lib/venue-listing.js';
+import { UNIVERSE_FETCHERS, runVenueSeed } from '../../src/scripts/seed-signals.js';
+import { getTradeSignal } from '../../src/tools/get-trade-call.js';
 import type { ExchangeId } from '../../src/types.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
@@ -662,5 +678,53 @@ describe('the census: is any contract refused that its exchange trades?', () => 
     await vi.advanceTimersByTimeAsync(180 * 60_000);
     expect(logged()).toHaveLength(2);
     expect(warned().filter((l) => l.includes('1 trading contract refused: KUCOIN GOLD (GOLDUSDTM)'))).toHaveLength(1);
+  });
+});
+
+describe('AC 3.5 — our own seeding of the pairs the gate opens waits', () => {
+  const UNTIL = Date.parse('2027-01-10T10:00:00Z'); // the registered test on these four exchanges counts rows up to here
+  /** Every pair the typed table refused there although the exchange lists it (2026-12-22). None has a row yet. */
+  const OPENED: Partial<Record<ExchangeId, string>> = {
+    BINANCE: 'RIVN HIMS DKNG URNM XLE BX',
+    BYBIT: 'NFLX COST HIMS USAR BX XLE RIVN NATGAS DKNG URNM',
+    OKX: 'SOFTBANK KIOXIA HYUNDAI XLE JP225 RIVN URNM BX DKNG KR200',
+    BITGET: 'SP500 KIOXIA JP225 SOFTBANK BX URNM DXY KR200 DKNG RIVN',
+  };
+  /** The coins the seeder asks for when it is given `coins` at `at`. */
+  async function seededAt(at: number, exchange: ExchangeId, coins: string[], lane: 'restricted' | 'universe' = 'restricted'): Promise<string[]> {
+    vi.setSystemTime(at);
+    vi.mocked(getTradeSignal).mockReset();
+    vi.mocked(getTradeSignal).mockResolvedValue({ call: 'HOLD', confidence: 50, price: 1 } as Awaited<ReturnType<typeof getTradeSignal>>);
+    vi.spyOn(UNIVERSE_FETCHERS, exchange).mockResolvedValue(coins);
+    const run = runVenueSeed(exchange, { timeframe: '1h', top: 0, idempotencyWindow: 0, restrictedCoins: lane === 'restricted' ? coins : null });
+    await vi.runAllTimersAsync();
+    const asked = vi.mocked(getTradeSignal).mock.calls.map(([input]) => input.coin);
+    expect(await run).toMatchObject({ failed: false, errors: 0, seeded: asked.length });
+    return asked;
+  }
+  const heldLines = (): string[] => log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes(' held until '));
+
+  it.each(Object.entries(OPENED) as [ExchangeId, string][])('%s: not one of them before the date, all of them from it on', async (exchange, list) => {
+    const coins = ['BTC', ...list.split(' '), 'TSLA'];
+    expect(await seededAt(NOW, exchange, coins)).toEqual(['BTC', 'TSLA']);
+    expect(await seededAt(UNTIL - 60_000, exchange, coins, 'universe')).toEqual(['BTC', 'TSLA']);
+    expect(await seededAt(UNTIL, exchange, coins)).toEqual(coins);
+    expect(await seededAt(UNTIL, exchange, coins, 'universe')).toEqual(coins);
+  });
+
+  it('a pair is held, not a coin: RIVN is seeded on GATE, HYUNDAI on BINANCE and NFLX on OKX', async () => {
+    expect(await seededAt(NOW, 'GATE', ['RIVN', 'HYUNDAI', 'NFLX'])).toEqual(['RIVN', 'HYUNDAI', 'NFLX']);
+    expect(await seededAt(NOW, 'BINANCE', ['HYUNDAI', 'NFLX'])).toEqual(['HYUNDAI', 'NFLX']);
+    expect(await seededAt(NOW, 'OKX', ['NFLX'])).toEqual(['NFLX']);
+  });
+
+  it('the run\'s log names what it held, and says nothing when it held nothing', async () => {
+    await seededAt(NOW, 'BINANCE', ['BTC', 'RIVN', 'XLE']);
+    expect(heldLines()).toHaveLength(1);
+    expect(heldLines()[0]).toContain('[BINANCE] 2 pairs held until 2027-01-10T10:00:00.000Z: RIVN, XLE');
+    log.mockClear();
+    await seededAt(NOW, 'BINANCE', ['BTC', 'TSLA']);
+    await seededAt(UNTIL, 'BINANCE', ['BTC', 'RIVN', 'XLE']);
+    expect(heldLines()).toEqual([]);
   });
 });

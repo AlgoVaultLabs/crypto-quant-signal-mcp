@@ -2,26 +2,59 @@
  * TRADFI-SYMBOL-ALIAS-W1 canary suite (v1.11.1).
  *
  * Locks the alias-resolution invariants for TIER_3 (TradFi) symbols across all
- * 4 CEX adapters + the venue-coverage helper + the forbidden-phrase canary
- * (carries over from CHANGE-DEFAULT-EXCHANGE-W1's "no HL-only TradFi" rule).
+ * 4 CEX adapters + the forbidden-phrase canary (carries over from
+ * CHANGE-DEFAULT-EXCHANGE-W1's "no HL-only TradFi" rule).
  *
- * Refresh procedure if these tests start failing on a future CEX listing change:
+ * Refresh procedure if the alias tests start failing on a future CEX listing change:
  *   1. Re-run the Plan-Mode coverage probe per
  *      `audits/TRADFI-SYMBOL-ALIAS-W1-endpoint-truth.md` §2.
- *   2. Update the adapter's `TRADFI_ALIASES` map + `venue-coverage.ts`
- *      `HL_ONLY` / `PARTIAL_COVERAGE` constants in lockstep.
- *   3. Bump `COVERAGE_PROBED_AT` in venue-coverage.ts.
+ *   2. Update the adapter's `TRADFI_ALIASES` map.
+ *
+ * Which exchange lists a coin is not typed in here or anywhere else: OPS-ASSET-CLASS-TOTALITY-W2 CH3 took the table
+ * out, and both tools ask the exchange's own list (`venue-listing.ts`). Its rules are pinned in
+ * `venue-listing.test.ts`; the tools' side of it is pinned below.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/** Address → what that exchange answers. Everything else is refused, so nothing reaches the network. */
+const { net } = vi.hoisted(() => ({ net: new Map<string, (body: string) => unknown>() }));
+vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/lib/adapters/_upstream-fetch.js')>()),
+  upstreamFetch: vi.fn(async (_cfg: unknown, req: { url: string; body?: string }) => {
+    const answer = net.get(req.url);
+    if (!answer) throw new Error(`tradfi-symbol-alias: address not modelled (${req.url})`);
+    return answer(req.body ?? '');
+  }),
+}));
+vi.mock('../../src/lib/exchange-adapter.js', () => ({ getAdapter: vi.fn() }));
+vi.mock('../../src/lib/performance-db.js', () => ({
+  recordSignal: vi.fn(), recordFunding: vi.fn(), recordHoldCount: vi.fn(), getFundingZScore: vi.fn().mockResolvedValue(null),
+  getDb: vi.fn(), isShortLivedScript: () => false, dbQuery: vi.fn().mockResolvedValue([]), dbExec: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('../../src/lib/license.js', async (orig) => {
+  const m = await orig<typeof import('../../src/lib/license.js')>();
+  return { ...m, trackCall: vi.fn(m.trackCall) };
+});
+
 import { toBinanceSymbol, fromBinanceSymbol } from '../../src/lib/adapters/binance.js';
+import { _resetHyperliquidMetaCache, listHlMarkets } from '../../src/lib/adapters/hyperliquid.js';
 import { toBybitSymbol, fromBybitSymbol } from '../../src/lib/adapters/bybit.js';
 import { toBitgetSymbol, fromBitgetSymbol } from '../../src/lib/adapters/bitget.js';
 import { toOKXInstId, fromOKXInstId } from '../../src/lib/adapters/okx.js';
-import { getVenuesSupporting, isVenueSupportedFor } from '../../src/lib/venue-coverage.js';
+import { _clearAssetClassCache, _loadVenueRecordsForTest } from '../../src/lib/asset-class-detection.js';
+import { _clearCache, _setScorerOverride, _setSnapshotForTest } from '../../src/lib/cross-asset-grid.js';
+import { TradFiSymbolUnsupportedOnVenueError } from '../../src/lib/errors.js';
+import { getAdapter } from '../../src/lib/exchange-adapter.js';
+import { _resetAdmissionStatusCacheForTest, refreshVenueList } from '../../src/lib/exchange-universe.js';
+import { resetLicenseCache, trackCall } from '../../src/lib/license.js';
+import { _clearTradFiFundingCache } from '../../src/lib/tradfi-funding.js';
+import { _resetVenueListingForTest } from '../../src/lib/venue-listing.js';
+import { getMarketRegime } from '../../src/tools/get-market-regime.js';
+import { getTradeSignal } from '../../src/tools/get-trade-call.js';
+import type { ExchangeId } from '../../src/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = join(dirname(__filename), '..', '..');
@@ -111,117 +144,124 @@ describe('TRADFI_ALIASES — reverse resolution (CEX-native → canonical)', () 
   });
 });
 
-describe('getVenuesSupporting — venue-coverage matrix', () => {
-  it('GOLD: supported on all 5 venues (HL + 4 CEXs via XAU alias)', () => {
-    const venues = getVenuesSupporting('GOLD');
-    expect(venues).toContain('HL');
-    expect(venues).toContain('BINANCE');
-    expect(venues).toContain('BYBIT');
-    expect(venues).toContain('BITGET');
-    expect(venues).toContain('OKX');
+/** Three exchanges' own lists: contract names as they serve them, and the tag each files the contract under. */
+const LISTS = {
+  BINANCE: { url: 'https://fapi.binance.com/fapi/v1/exchangeInfo',
+    wrap: (names: string[]) => ({ symbols: names.map((symbol) => ({ symbol, status: 'TRADING' })) }) },
+  GATE: { url: 'https://api.gateio.ws/api/v4/futures/usdt/contracts',
+    wrap: (names: string[]) => names.map((name) => ({ name, status: 'trading', in_delisting: false })) },
+  KUCOIN: { url: 'https://api-futures.kucoin.com/api/v1/contracts/active',
+    wrap: (names: string[]) => ({ data: names.map((symbol) => ({ symbol, status: 'Open' })) }) },
+};
+type Listed = keyof typeof LISTS;
+/** RIVN and AAPL are stocks; STX and QNT are tokens here, and stocks of the same name trade elsewhere. */
+const RECORDS: Record<Listed, [contract: string, tag: string][]> = {
+  BINANCE: [['BTCUSDT', 'PERPETUAL'], ['RIVNUSDT', 'EQUITY'], ['STXUSDT', 'EQUITY'], ['QNTUSDT', 'EQUITY']],
+  GATE: [['BTC_USDT', ''], ['AAPL_USDT', 'stocks'], ['RIVN_USDT', 'stocks'], ['STX_USDT', '']],
+  KUCOIN: [['XBTUSDTM', 'CRYPTO'], ['QNTUSDTM', 'CRYPTO']],
+};
+const LISTS_READ_AT = Date.parse('2026-12-22T10:00:00Z');
+const VALID_FOR = 600_000;
+
+const TOOLS: { tool: string; ask: (coin: string, exchange: ExchangeId) => Promise<unknown>; chargedWhenRefused: number }[] = [
+  { tool: 'get_trade_call', ask: (coin, exchange) => getTradeSignal({ coin, exchange, timeframe: '1h' }), chargedWhenRefused: 0 },
+  { tool: 'get_market_regime', ask: (coin, exchange) => getMarketRegime({ coin, exchange, timeframe: '1h' }), chargedWhenRefused: 1 },
+];
+
+/** A market with data, so a call that gets past the gate is answered. */
+function stubAdapter(): ReturnType<typeof getAdapter> {
+  const bars = Array.from({ length: 120 }, (_, i) => {
+    const close = 100 + Math.sin(i * 0.4) * 4;
+    return { open: close - 0.5, high: close + 1, low: close - 1, close, volume: 1000, time: Date.now() - (120 - i) * 3_600_000 };
+  });
+  const context = { coin: 'X', funding: 0.0001, fundingAnnualized: 0.1, openInterest: 1e6, prevDayPx: 99, volume24h: 1e8, oraclePx: 100, markPx: 100 };
+  return {
+    getName: () => 'stub', getCandles: async () => bars, getAssetContext: async () => context, getCurrentPrice: async () => 100,
+    getPredictedFundings: async () => [], getFundingHistory: async () => [],
+  } as unknown as ReturnType<typeof getAdapter>;
+}
+
+describe.each(TOOLS)('$tool answers for what the exchange trades (OPS-ASSET-CLASS-TOTALITY-W2 CH3)', ({ ask, chargedWhenRefused }) => {
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: LISTS_READ_AT });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.CQS_API_KEY = 'test-key';
+    resetLicenseCache();
+    _clearCache();
+    _setScorerOverride(null);
+    _setSnapshotForTest([]);
+    vi.mocked(trackCall).mockClear();
+    vi.mocked(getAdapter).mockReset();
+    vi.mocked(getAdapter).mockReturnValue(stubAdapter());
+    _resetVenueListingForTest();
+    _resetAdmissionStatusCacheForTest();
+    _loadVenueRecordsForTest(RECORDS);
+    for (const exchange of Object.keys(LISTS) as Listed[]) {
+      net.set(LISTS[exchange].url, () => LISTS[exchange].wrap(RECORDS[exchange].map(([contract]) => contract)));
+      await refreshVenueList(exchange);
+    }
+  });
+  afterEach(() => {
+    net.clear();
+    _resetVenueListingForTest();
+    _resetAdmissionStatusCacheForTest();
+    _clearAssetClassCache();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
-  it('SILVER: supported on 5 promoted venues (XAG alias) plus GATE shadow', () => {
-    // PILOT-ADAPTERS-W2 / C1 (2026-05-19): Gate.io added to SILVER coverage
-    // (Gate has XAG_USDT). Test widened from strict `length == 5` (5 promoted
-    // venues only) to "all 5 promoted PLUS shadow extensions". C2/C3 may
-    // extend further with MEXC/KuCoin XAG entries.
-    const venues = getVenuesSupporting('SILVER');
-    expect(venues).toContain('HL');
-    expect(venues).toContain('BINANCE');
-    expect(venues).toContain('BYBIT');
-    expect(venues).toContain('BITGET');
-    expect(venues).toContain('OKX');
-    expect(venues).toContain('GATE');
+  it.each([
+    ['RIVN', 'BINANCE'], // the typed table had RIVN on Hyperliquid only
+    ['AAPL', 'GATE'], // and AAPL on nine exchanges, GATE not among them
+    ['STX', 'GATE'], // the token: BINANCE's STX is a stock
+    ['QNT', 'KUCOIN'],
+  ] as [string, ExchangeId][])('%s trades on %s: the call is answered and charged once', async (coin, exchange) => {
+    await expect(ask(coin, exchange)).resolves.toMatchObject({ coin });
+    expect(vi.mocked(getAdapter).mock.calls.map(([e]) => e)).toContain(exchange);
+    expect(trackCall).toHaveBeenCalledTimes(1);
   });
 
-  it('SPX (memecoin): all 5 venues — present on every CEX + HL standard perp', () => {
-    const venues = getVenuesSupporting('SPX');
-    expect(venues.length).toBeGreaterThan(0);
-    expect(venues).toContain('HL');
+  it('a stock the exchange does not list is refused before anything is asked, naming who trades it now and the day of the list', async () => {
+    const e = await ask('RIVN', 'KUCOIN').then(() => null, (err: unknown) => err);
+    expect(e).toBeInstanceOf(TradFiSymbolUnsupportedOnVenueError);
+    expect(e).toMatchObject({
+      coin: 'RIVN', requestedExchange: 'KUCOIN', suggestedVenues: ['BINANCE', 'GATE'], probedAt: '2026-12-22',
+      message: 'RIVN is not listed on KUCOIN as of 2026-12-22. Supported venues for RIVN: BINANCE, GATE.',
+    });
+    expect(getAdapter).not.toHaveBeenCalled();
+    expect(trackCall).toHaveBeenCalledTimes(chargedWhenRefused);
   });
 
-  it('SP500 (S&P 500 index): HL + PHEMEX + XT — Phemex + XT both list the real S&P 500 perp ($7400)', () => {
-    // The CEX `SPX` ticker is the SPX6900 memecoin (~$0.40), NOT the S&P 500 index
-    // (~$7400 on HL). See audits/TRADFI-SYMBOL-ALIAS-W1-endpoint-truth.md §3.b.
-    //
-    // PILOT-ADAPTERS-W3A / C1 (2026-05-20): Phemex uniquely lists the REAL S&P 500
-    // as `SP500USDT` ($7338 mark, verified live via semantic-fingerprint probe)
-    // alongside the SPX6900 memecoin `SPXUSDT` ($0.36 mark). SP500 moved OUT of
-    // HL_ONLY into PARTIAL_COVERAGE row `['HL', 'PHEMEX']` — Phemex is the ONLY
-    // shadow CEX with the real S&P 500 perp. Per `audits/PILOT-ADAPTERS-W3A-
-    // endpoint-truth.md` §TradFi alias probe.
-    const venues = getVenuesSupporting('SP500');
-    expect(venues).toEqual(['HL', 'PHEMEX', 'XT']);
+  it('a list that is too old, or could not be read, refuses nobody', async () => {
+    vi.setSystemTime(LISTS_READ_AT + VALID_FOR);
+    await expect(ask('RIVN', 'KUCOIN')).resolves.toMatchObject({ coin: 'RIVN' });
+    await refreshVenueList('BINANCE');
+    net.set(LISTS.KUCOIN.url, () => { throw new Error('KuCoin is down'); });
+    await expect(refreshVenueList('KUCOIN')).rejects.toThrow('KuCoin is down');
+    await expect(ask('RIVN', 'KUCOIN')).resolves.toMatchObject({ coin: 'RIVN' });
   });
 
-  it('TTF (Dutch natural gas): HL-only', () => {
-    expect(getVenuesSupporting('TTF')).toEqual(['HL']);
-  });
-
-  it('JPY: HL-only among PROMOTED venues + MEXC shadow (FX TradFi pair on JPY_USDT)', () => {
-    // PILOT-ADAPTERS-W2 / C2 (2026-05-19): MEXC added to JPY coverage
-    // (MEXC has JPY_USDT — 1/USDJPY reciprocal). Test widened from strict
-    // ['HL'] to membership check.
-    const venues = getVenuesSupporting('JPY');
-    expect(venues).toContain('HL');
-    expect(venues).toContain('MEXC');
-    expect(venues).not.toContain('BINANCE');  // still HL-only among PROMOTED
-    expect(venues).not.toContain('BYBIT');
-  });
-
-  it('HIMS: partial coverage — HL+BITGET+OKX (OKX added per OPS-TRADFI-XVENUE-FUNDING-W1 drift probe 2026-06-04)', () => {
-    const venues = getVenuesSupporting('HIMS');
-    expect(venues).toContain('HL');
-    expect(venues).toContain('BITGET');
-    expect(venues).toContain('OKX');   // +OKX: live drift probe 2026-06-04 (fingerprint PASS)
-    expect(venues).not.toContain('BINANCE');
-    expect(venues).not.toContain('BYBIT');
-  });
-
-  it('NATGAS: 4 venues (Bybit missing per probe)', () => {
-    const venues = getVenuesSupporting('NATGAS');
-    expect(venues).toContain('HL');
-    expect(venues).toContain('BINANCE');
-    expect(venues).toContain('BITGET');
-    expect(venues).toContain('OKX');
-    expect(venues).not.toContain('BYBIT');
-  });
-
-  it('TSLA: 5 promoted venues + KUCOIN shadow (direct USDT match on every CEX, no alias)', () => {
-    // PILOT-ADAPTERS-W2 / C3 (2026-05-19): KuCoin added to TSLA coverage
-    // (KuCoin has TSLAUSDTM direct). Widened from `length == 5` to
-    // membership-check.
-    const venues = getVenuesSupporting('TSLA');
-    expect(venues).toContain('HL');
-    expect(venues).toContain('BINANCE');
-    expect(venues).toContain('BYBIT');
-    expect(venues).toContain('OKX');
-    expect(venues).toContain('BITGET');
-    expect(venues).toContain('KUCOIN');
-  });
-
-  it('BTC (non-TradFi): returns all 5 venues by default (function only narrows TradFi)', () => {
-    const venues = getVenuesSupporting('BTC');
-    expect(venues.length).toBe(5);
+  it('a token missing from the exchange\'s list goes through: the exchange itself answers for it', async () => {
+    _loadVenueRecordsForTest({ ...RECORDS, BINANCE: [...RECORDS.BINANCE, ['PEPE2USDT', 'PERPETUAL']] });
+    await expect(ask('PEPE2', 'KUCOIN')).resolves.toMatchObject({ coin: 'PEPE2' });
   });
 });
 
-describe('isVenueSupportedFor convenience helper', () => {
-  it('GOLD on BINANCE → true', () => {
-    expect(isVenueSupportedFor('GOLD', 'BINANCE')).toBe(true);
-  });
-  it('SP500 on BINANCE → false (namespace-collision-fixed)', () => {
-    expect(isVenueSupportedFor('SP500', 'BINANCE')).toBe(false);
-  });
-  it('HIMS on BYBIT → false', () => {
-    expect(isVenueSupportedFor('HIMS', 'BYBIT')).toBe(false);
-  });
-  it('HIMS on BITGET → true', () => {
-    expect(isVenueSupportedFor('HIMS', 'BITGET')).toBe(true);
-  });
-  it('TTF on HL → true', () => {
-    expect(isVenueSupportedFor('TTF', 'HL')).toBe(true);
+describe('get_market_regime — a contract of Hyperliquid\'s stock dex that nothing classes', () => {
+  const reset = (): void => { net.clear(); _resetHyperliquidMetaCache(); _clearAssetClassCache(); _clearTradFiFundingCache(); };
+  beforeEach(() => { reset(); vi.mocked(getAdapter).mockReset(); vi.mocked(getAdapter).mockImplementation(() => stubAdapter()); });
+  afterEach(reset);
+
+  it('its funding is compared across the exchanges that may trade it, as a stock\'s is; a coin\'s is not', async () => {
+    net.set('https://api.hyperliquid.xyz/info', (body) => {
+      const universe = (JSON.parse(body) as { dex?: string }).dex === 'xyz' ? [{ name: 'xyz:XYZ100' }] : [{ name: 'SPX' }];
+      return [{ universe }, universe.map(() => ({ openInterest: '1', markPx: '1' }))];
+    });
+    await listHlMarkets();
+    const venuesOf = async (coin: string): Promise<string[]> =>
+      Object.keys((await getMarketRegime({ coin, exchange: 'HL', timeframe: '1h' })).metrics.funding_by_venue ?? {});
+    expect((await venuesOf('XYZ100')).sort()).toEqual(['BINANCE', 'BITGET', 'BYBIT', 'HL', 'OKX']);
+    expect(await venuesOf('SPX')).toEqual([]);
   });
 });
 
@@ -238,7 +278,7 @@ describe('Forbidden-phrase canary — no HL-only TradFi claim (carries from CHAN
     'src/index.ts',
     'src/lib/asset-tiers.ts',
     'src/lib/welcome-page.ts',
-    'src/lib/venue-coverage.ts',
+    'src/lib/venue-listing.ts',
     'src/tools/get-trade-call.ts',
     'src/tools/get-market-regime.ts',
   ];

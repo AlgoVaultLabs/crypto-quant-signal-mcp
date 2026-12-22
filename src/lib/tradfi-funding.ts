@@ -18,7 +18,8 @@ import { FUNDING_NOTE_PREIPO, FUNDING_NOTE_TRADFI, assetClassTraits } from './ma
 import type { FundingState } from './indicator-buckets.js';
 import type { ExchangeId, CrossVenueFundingSentiment } from '../types.js';
 import { getAdapter } from './exchange-adapter.js';
-import { getVenuesSupporting } from './venue-coverage.js';
+import { getAssetClass } from './asset-class-detection.js';
+import { readListing } from './venue-listing.js';
 import { toBinanceSymbol } from './adapters/binance.js';
 import { toBybitSymbol } from './adapters/bybit.js';
 import { toBitgetSymbol } from './adapters/bitget.js';
@@ -47,9 +48,8 @@ export function tradfiFundingAnnotation(assetClass: AssetClass | 'UNKNOWN'): Fun
 // ════════════════════════════════════════════════════════════════════════════
 
 /**
- * Date the per-venue TradFi funding coverage + calibration was last probed
- * live. Distinct from `venue-coverage.ts`'s `COVERAGE_PROBED_AT` (which dates
- * the venue MATRIX); this dates the funding-fetch behavior + the calibrated band.
+ * Date the funding-fetch behavior + the calibrated band were last probed live.
+ * Which exchanges are asked is read from their own lists, so it has no date.
  */
 export const TRADFI_FUNDING_PROBED_AT = '2026-06-04';
 
@@ -128,7 +128,9 @@ const fundingByVenueCache = new Map<string, FundingCacheEntry>();
 
 /**
  * Fetch the per-venue funding rates for a TradFi coin across the 5 promoted
- * venues it is listed on. Reuses each adapter's existing `getAssetContext`
+ * venues, asking each one that trades it now or whose list can't be relied on
+ * (missing or old), except where a token has that name; the price check guards
+ * the rest. Reuses each adapter's existing `getAssetContext`
  * integration (HL resolves its own market) — the generator-level reuse, so new venues /
  * listings inherit for free. Per-venue FAIL-SOFT (a venue error → that venue is
  * omitted, debug-logged); NEVER throws. 10-min TTL cached per coin; fan-out is
@@ -141,7 +143,11 @@ export async function fetchTradFiFundingByVenue(coin: string): Promise<VenueFund
     return cached.data;
   }
 
-  const venues = getVenuesSupporting(symbol).filter((v) => PROMOTED_VENUES.includes(v));
+  const venues = PROMOTED_VENUES.filter((venue) => {
+    if (getAssetClass(symbol, venue) === 'CRYPTO') return false;
+    const { state } = readListing(symbol, venue);
+    return state === 'trading' || state === 'unknown';
+  });
   const settled = await Promise.all(
     venues.map(async (venue): Promise<(VenueFunding & { price: number }) | null> => {
       try {

@@ -231,7 +231,7 @@ describe('AC4 — the gate predicate is venue- and asset-class-agnostic (Trap 5)
 
   const FORBIDDEN: Array<[RegExp, string]> = [
     [/\bASTER\b|\bBINANCE\b|\bBYBIT\b|\bKUCOIN\b|\bMEXC\b|\bOKX\b|\bBITGET\b|\bGATE\b|\bHTX\b|\bHL\b/i, 'venue name'],
-    [/classifyAsset|isKnownTradFi|resolveAssetClass|assetClass|asset-tiers/, 'asset-class classifier'],
+    [/classifyAsset|resolveAssetClass|assetClass|asset-tiers/, 'asset-class classifier'],
     [/marketSession|classifyUnderlyingSession|market-sessions|isClosedState|tradingHours|marketHours/i, 'market-hours logic'],
     [/\bQQQ\b|\bSPY\b|\bBTC\b|\bETH\b|USDT|allowlist|denylist|blocklist/i, 'symbol list'],
   ];

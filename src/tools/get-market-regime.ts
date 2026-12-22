@@ -1,8 +1,7 @@
 import { getAdapter } from '../lib/exchange-adapter.js';
 import { assertVenueNotRetired } from '../lib/venue-store.js';
-import { isKnownTradFi } from '../lib/asset-tiers.js';
-import { getVenuesSupporting, COVERAGE_PROBED_AT } from '../lib/venue-coverage.js';
-import { TradFiSymbolUnsupportedOnVenueError, TierLimitReachedError, UpstreamRateLimitError } from '../lib/errors.js';
+import { assertListed } from '../lib/venue-listing.js';
+import { TierLimitReachedError, UpstreamRateLimitError } from '../lib/errors.js';
 import { referralCodeForKey } from '../lib/referral-store.js'; // REFERRAL-INPRODUCT-NUDGE-W1: keyed→code, keyless→null
 import { resolveAssetClass } from '../lib/underlying-type.js';
 import { classifyUnderlyingSession, isClosedState } from '../lib/market-sessions.js';
@@ -94,16 +93,9 @@ export async function getMarketRegime(input: MarketRegimeInput): Promise<MarketR
   // dead adapter is touched. get_market_regime has no internal grid path, so this always enforces.
   await assertVenueNotRetired(exchange);
 
-  // Venue-coverage gate (TRADFI-SYMBOL-ALIAS-W1 / v1.11.1): see same gate in
-  // get_trade_call — block known TradFi symbols on unsupported CEX so callers
-  // get `TRADFI_SYMBOL_UNSUPPORTED_ON_VENUE` with `suggested_venues` instead
-  // of a raw upstream `400`.
-  if (isKnownTradFi(coin)) {
-    const supported = getVenuesSupporting(coin);
-    if (!supported.includes(exchange)) {
-      throw new TradFiSymbolUnsupportedOnVenueError(coin, exchange, supported, COVERAGE_PROBED_AT);
-    }
-  }
+  // Listing gate (OPS-ASSET-CLASS-TOTALITY-W2): the same as in get_trade_call, except that this tool has already
+  // counted the call above.
+  assertListed(coin, exchange);
 
   const adapter = getAdapter(exchange);
 
@@ -154,12 +146,11 @@ export async function getMarketRegime(input: MarketRegimeInput): Promise<MarketR
 
   // ── Cross-venue funding sentiment (OPS-TRADFI-XVENUE-FUNDING-W1) ──
   // The taxonomy's funding trait picks the path (OPS-ASSET-CLASS-TOTALITY-W1): TRADFI_AGGREGATE
-  // (equities, commodities — or a known-TradFi symbol the resolver couldn't class) → 5-venue
+  // (equities, commodities — and UNKNOWN, a contract on Hyperliquid's stock dex nothing classes) → 5-venue
   // per-venue aggregation via tradfi-funding.ts; FIXED_PREIPO → excluded (fixed funding);
   // CRYPTO_XVENUE → the existing HL-vs-CEX path.
   const funding = assetClassTraits(assetClass)?.funding;
-  const isTradFiAggregate =
-    funding === 'TRADFI_AGGREGATE' || (assetClass === 'UNKNOWN' && isKnownTradFi(coin));
+  const isTradFiAggregate = funding === 'TRADFI_AGGREGATE' || assetClass === 'UNKNOWN';
 
   let sentiment: CrossVenueFundingSentiment;
   let divergenceNote: string;

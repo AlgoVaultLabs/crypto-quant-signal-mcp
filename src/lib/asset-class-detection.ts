@@ -4,10 +4,9 @@
  *
  * OPS-TIER-CLASSIFIER-XVENUE-W1 built it as the ONE derivation both
  * `asset-tiers.ts::classifyAsset` (tier display) and `underlying-type.ts::resolveAssetClass`
- * (session/funding) project from (Single-Derivation-Rule). It lives in its own low-level module
- * because `underlying-type` imports `isKnownTradFi` from `asset-tiers`, and `asset-tiers` imports
- * THIS — co-locating would form an init cycle. Never import asset-tiers / underlying-type /
- * tradfi-funding here. The adapters are below this module and import none of them.
+ * (session/funding) project from (Single-Derivation-Rule). It lives in its own low-level module,
+ * below both of them: never import asset-tiers / underlying-type / tradfi-funding / venue-listing
+ * here. The adapters are below this module and import none of them.
  *
  * OPS-ASSET-CLASS-TOTALITY-W1 — every perp gets its class from its own venue's record:
  *  - RECORDS. Each field venue's detector returns one `{native, bare, flag, tag}` per listed
@@ -68,7 +67,7 @@ import { toPhemexSymbol } from './adapters/phemex.js';
 import { toAsterSymbol } from './adapters/aster.js';
 import { toKucoinSymbol } from './adapters/kucoin.js';
 import { toWeexSymbol } from './adapters/weex.js';
-import { fetchHlMarketListing, hlClaimedName } from './adapters/hyperliquid.js';
+import { fetchHlMarketListing, hlClaimedName, readHlMarketListing } from './adapters/hyperliquid.js';
 
 /**
  * Crypto tickers that collide with (or resemble) TradFi symbols — never Tier 3, whatever a venue
@@ -313,7 +312,8 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
   // ≤ 1 HL call per run) returns every dex's universe, and the adapter names each market in it: one name,
   // one contract. Only the adapter's dexes (main, xyz) are records; a contract without a name is none.
   HL: async () => {
-    const { markets } = await fetchHlMarketListing();
+    const { markets, unnamed } = await fetchHlMarketListing();
+    hlUnnamed = unnamed.map((u) => u.market);
     return [...markets].filter(([, m]) => !m.delisted)
       .map(([name, m]) => ({ ...venueRecord('HL', m.market, m.dex === 'standard' ? 'main' : m.dex), bare: name.toUpperCase() }));
   },
@@ -674,16 +674,31 @@ function classifyIn(s: AssetClassSnapshot, sym: string, venue?: ExchangeId): Ass
   return staticSeed([sym, ...forms]);
 }
 
+/** HL contracts the last read left out because they had no name yet, and the listing that last led to a new read. */
+let hlUnnamed: readonly string[] = [];
+let hlReadAgainFor = 0;
+
+/** Does HL's listing name one of them now? True once per listing: the read it leads to may leave the same ones out. */
+function hlNamedSince(): boolean {
+  const listing = readHlMarketListing();
+  if (!listing || listing.loadedAt === hlReadAgainFor || !hlUnnamed.some((market) => listing.names.has(market))) return false;
+  hlReadAgainFor = listing.loadedAt;
+  return true;
+}
+
 /**
  * Warm the asset-class snapshot (async). Called from `asset-tiers.ts::warmTierCaches` at boot and
  * on the 1h cadence. Per-venue fail-open; a build that found nothing keeps the prior (stale)
  * snapshot. NEVER hits the network under vitest unless detectors are injected.
+ *
+ * Whichever warmer runs first at boot, HL's shared names may not be settled yet. A snapshot without
+ * them is taken once more when they are, behind the callers: the one in hand answers until then.
  */
 export async function warmAssetClasses(): Promise<void> {
-  if (snapshot && Date.now() - snapshot.probedAt < SNAPSHOT_TTL_MS) return;
+  const fresh = snapshot !== null && Date.now() - snapshot.probedAt < SNAPSHOT_TTL_MS;
   if (!detectorOverride && process.env.VITEST) return;
-  if (warmInflight) return warmInflight;
-  warmInflight = (async () => {
+  if (fresh && !hlNamedSince()) return;
+  warmInflight ??= (async () => {
     try {
       const { records, failed } = await collectVenueRecords();
       const next = buildAssetClassSnapshot(records, failed);
@@ -694,7 +709,7 @@ export async function warmAssetClasses(): Promise<void> {
       warmInflight = null;
     }
   })();
-  return warmInflight;
+  return fresh ? undefined : warmInflight;
 }
 
 /**
@@ -757,9 +772,16 @@ export async function _warmForTest(): Promise<void> {
 
 /** Full reset: snapshot + inflight + detector overrides. */
 export function _clearAssetClassCache(): void {
+  hlUnnamed = [];
+  hlReadAgainFor = 0;
   snapshot = null;
   warmInflight = null;
   detectorOverride = null;
+}
+
+/** A venue's live detector, so that a test can inject one venue's and no other's. */
+export function _detectorForTest(venue: FieldVenue): VenueDetector {
+  return DETECTORS[venue];
 }
 
 /** Inject per-venue detectors (or `null` to restore the live registry); drops the current snapshot. */

@@ -3,8 +3,9 @@
  *
  * OPS-ASSET-CLASS-TOTALITY-W1: `resolveAssetClass` is a pure projection of the asset-class engine
  * on every venue — Binance included (its second exchangeInfo read is retired). These pin the
- * projection and the floor (engine silent → UNKNOWN for a known TradFi symbol, else CRYPTO),
- * offline through the engine's own record seam.
+ * projection and the floor, offline through the engine's own record seam.
+ * OPS-ASSET-CLASS-TOTALITY-W2 CH3: the floor reads the exchange's own evidence. A coin nothing classes is CRYPTO,
+ * except on Hyperliquid's stock dex, where it is UNKNOWN; no list of names typed in here decides it.
  */
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 
@@ -15,6 +16,7 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (importOriginal) => (
   upstreamFetch: vi.fn(),
 }));
 
+import { _resetHyperliquidMetaCache, listHlMarkets } from '../../src/lib/adapters/hyperliquid.js';
 import { resolveAssetClass } from '../../src/lib/underlying-type.js';
 import {
   _clearAssetClassCache,
@@ -50,14 +52,60 @@ describe('resolveAssetClass — a projection of the engine on every venue', () =
     expect(await resolveAssetClass('BTC', 'HL')).toBe('CRYPTO'); // nothing knows BTC here; not TradFi
   });
 
-  it('the engine silent: STATIC seed, else UNKNOWN for a known TradFi symbol, else CRYPTO', async () => {
+  it('the engine silent: STATIC seed, else CRYPTO', async () => {
     // No records, no warm (VITEST guard): the engine's cold STATIC floor.
     expect(await resolveAssetClass('TSLA', 'BINANCE')).toBe('EQUITY');
     expect(await resolveAssetClass('ANTHROPIC', 'BINANCE')).toBe('PREMARKET');
     expect(await resolveAssetClass('BTC', 'BINANCE')).toBe('CRYPTO');
-    // DXY is in asset-tiers TRADFI_FALLBACK (isKnownTradFi) but intentionally NOT in
-    // STATIC_ASSET_CLASS_MAP (FX, no confident session) → UNKNOWN.
-    expect(await resolveAssetClass('DXY', 'BINANCE')).toBe('UNKNOWN');
+    // DXY has no static class (an index of currencies, no session we can name), and nothing on Binance says what it is.
+    expect(await resolveAssetClass('DXY', 'BINANCE')).toBe('CRYPTO');
+  });
+});
+
+describe('OPS-ASSET-CLASS-TOTALITY-W2 CH3 — the floor is the exchange\'s own evidence', () => {
+  /** The 62 names the retired fallback list knew, by the class the static seed gives them. Six have none. */
+  const STATIC: Record<string, string> = {
+    EQUITY: 'SP500 TSLA NVDA AAPL AMZN GOOGL META MSFT AMD ORCL NFLX PLTR COIN HOOD INTC MU MSTR BABA LLY COST RIVN TSM CRCL '
+      + 'SNDK CRWV HIMS DKNG BX GME VIX USAR URNM XLE LITE',
+    COMMODITY: 'GOLD SILVER CL BRENTOIL COPPER NATGAS PLATINUM PALLADIUM URANIUM ALUMINIUM TTF CORN WHEAT',
+    KR_EQUITY: 'SMSN SOFTBANK HYUNDAI KIOXIA JP225 KR200 EWY EWJ SKHX',
+  };
+  const ON_HL_XYZ = ['DXY', 'EUR', 'JPY', 'PURRDAT', 'XYZ100']; // all five on 2026-12-22; SPX is on the standard dex
+
+  beforeEach(() => {
+    _clearAssetClassCache();
+    _resetHyperliquidMetaCache();
+    (upstreamFetch as unknown as Mock).mockReset();
+    (upstreamFetch as unknown as Mock).mockImplementation(async (_cfg: unknown, req: { url: string; body?: string }) => {
+      const { type, dex } = JSON.parse(req.body ?? '{}') as { type?: string; dex?: string };
+      if (type !== 'metaAndAssetCtxs') throw new Error(`unmocked ${req.url} ${type}`);
+      const universe = dex === 'xyz'
+        ? ON_HL_XYZ.map((coin) => ({ name: `xyz:${coin}`, ...(coin === 'DXY' ? { isDelisted: true } : {}) })) // as served
+        : [{ name: 'BTC' }, { name: 'SPX' }];
+      return [{ universe }, universe.map(() => ({ openInterest: '1', markPx: '1' }))];
+    });
+  });
+  afterEach(() => { _clearAssetClassCache(); _resetHyperliquidMetaCache(); });
+
+  it('no snapshot: the 56 names with a static class read it on every exchange', async () => {
+    const names = Object.entries(STATIC).flatMap(([cls, list]) => list.split(' ').map((name) => [name, cls] as const));
+    expect(new Set(names.map(([name]) => name)).size).toBe(56);
+    for (const exchange of ['HL', 'BINANCE', 'GATE'] as const) {
+      const read = await Promise.all(names.map(async ([name]) => [name, await resolveAssetClass(name, exchange)]));
+      expect(read, exchange).toEqual(names);
+    }
+  });
+
+  it('no snapshot: a coin nothing classes is UNKNOWN on Hyperliquid\'s stock dex, and CRYPTO everywhere else', async () => {
+    await listHlMarkets();
+    const onHl = await Promise.all([...ON_HL_XYZ, 'SPX', 'BTC'].map(async (c) => [c, await resolveAssetClass(c, 'HL')]));
+    expect(onHl).toEqual([...ON_HL_XYZ.map((c) => [c, 'UNKNOWN']), ['SPX', 'CRYPTO'], ['BTC', 'CRYPTO']]);
+    for (const coin of [...ON_HL_XYZ, 'SPX']) expect(await resolveAssetClass(coin, 'BINANCE'), coin).toBe('CRYPTO');
+  });
+
+  it('Hyperliquid not read yet: nothing says the coin is a stock, so it reads CRYPTO, and no request is made to find out', async () => {
+    expect(await resolveAssetClass('XYZ100', 'HL')).toBe('CRYPTO');
+    expect(upstreamFetch).not.toHaveBeenCalled();
   });
 });
 

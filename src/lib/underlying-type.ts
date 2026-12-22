@@ -10,11 +10,12 @@
  * equities and FX resolved UNKNOWN).
  *
  * Degradation is the engine's: live snapshot → stale snapshot → STATIC seed floor.
- * Floor: a coin the engine knows nothing about is 'UNKNOWN' when it is a known
- * TradFi symbol (renders NO caveat — never assert a class we cannot substantiate),
- * else 'CRYPTO'. `resolveAssetClass` NEVER throws.
+ * Floor (OPS-ASSET-CLASS-TOTALITY-W2: the exchange's own evidence, no typed list): a coin
+ * the engine knows nothing about is 'UNKNOWN' when Hyperliquid lists it on its stock dex
+ * (renders NO caveat — never assert a class we cannot substantiate), else 'CRYPTO'.
+ * `resolveAssetClass` NEVER throws.
  */
-import { isKnownTradFi } from './asset-tiers.js';
+import { readHlMarketListing } from './adapters/hyperliquid.js';
 import { getAssetClass, warmAssetClasses } from './asset-class-detection.js';
 import type { AssetClass } from './market-sessions-constants.js';
 import type { ExchangeId } from '../types.js';
@@ -32,5 +33,5 @@ export async function resolveAssetClass(coin: string, exchange: ExchangeId): Pro
   }
   const cls = getAssetClass(symbol, exchange);
   if (cls) return cls;
-  return isKnownTradFi(symbol) ? 'UNKNOWN' : 'CRYPTO';
+  return exchange === 'HL' && readHlMarketListing()?.markets.get(symbol)?.dex === 'xyz' ? 'UNKNOWN' : 'CRYPTO';
 }

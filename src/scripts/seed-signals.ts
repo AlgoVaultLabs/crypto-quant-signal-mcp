@@ -47,9 +47,9 @@ import { getTradeSignal } from '../tools/get-trade-call.js';
 import { InsufficientCandlesError, StaleUpstreamWindowError, VenueMarketClosedError } from '../lib/errors.js';
 import { hasRecentSignalAsync, closeDb, bulkWarmFundingCache } from '../lib/performance-db.js';
 import { runScript } from '../lib/script-lifecycle.js';
-import { classifyAsset, warmTierCaches, isKnownTradFi } from '../lib/asset-tiers.js';
+import { classifyAsset, warmTierCaches } from '../lib/asset-tiers.js';
 import { getTicker24hrFullCoalesced } from '../lib/adapters/binance.js';
-import { hlInfoPost, listHlMarkets } from '../lib/adapters/hyperliquid.js';
+import { hlInfoPost, listHlMarkets, readHlMarketListing } from '../lib/adapters/hyperliquid.js';
 import { runAsBatch, WeightBudgetSkipError } from '../lib/upstream-weight-budget.js';
 import { seedCallerTag } from '../lib/caller-tags.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS } from '../lib/adapters/_upstream-fetch.js';
@@ -448,6 +448,11 @@ interface HLAssetInfo {
   notionalOI: number; // OI in USD (openInterest * markPx)
 }
 
+/** On HL a stock is a contract of its `xyz` dex. SPX, a coin on the standard dex, follows the crypto rank. */
+function isOnHlStockDex(coin: string): boolean {
+  return readHlMarketListing()?.markets.get(coin)?.dex === 'xyz';
+}
+
 /**
  * Fetch all uppercase coin symbols from Hyperliquid (standard + xyz TradFi perps),
  * sorted by notional OI descending.
@@ -503,7 +508,7 @@ async function fetchHLCoins(topN: number): Promise<string[]> {
   if (topN > 0) {
     const limitedNames = new Set(limited.map(a => a.name));
     const tradfiMissed = filtered.filter(a =>
-      !limitedNames.has(a.name) && isKnownTradFi(a.name)
+      !limitedNames.has(a.name) && isOnHlStockDex(a.name)
     );
     if (tradfiMissed.length > 0) {
       limited = [...limited, ...tradfiMissed];
@@ -803,10 +808,10 @@ export const UNIVERSE_FETCHERS: Record<ExchangeId, (topN: number) => Promise<str
     // then limit TradFi (xyz) perps to Top-20 by OI.
     await warmTierCaches();
     let coins = await fetchHLCoins(topN);
-    const allTradFi = coins.filter(c => isKnownTradFi(c));
+    const allTradFi = coins.filter(isOnHlStockDex);
     if (allTradFi.length > 20) {
       const topTradFi = new Set(allTradFi.slice(0, 20));
-      coins = coins.filter(c => !isKnownTradFi(c) || topTradFi.has(c));
+      coins = coins.filter(c => !isOnHlStockDex(c) || topTradFi.has(c));
     }
     return coins;
   },
@@ -972,6 +977,41 @@ export function rotateVenues(venueIds: ExchangeId[], timeframe: string): Exchang
 }
 
 /**
+ * Pairs our own seeding leaves alone until the date. The listing gate (OPS-ASSET-CLASS-TOTALITY-W2) opens them on the
+ * four exchanges whose calls the registered ADS-1 test counts up to that moment; a customer is answered on them as on
+ * any other pair. Measured 2026-12-22 with the gate before it: every coin it refused there, listed that day or not.
+ * Past the date this does nothing and can be deleted.
+ */
+const SEED_HOLD: { until: number; pairs: Partial<Record<ExchangeId, readonly string[]>> } = {
+  until: Date.UTC(2027, 0, 10, 10),
+  pairs: {
+    BINANCE: (
+      'ALUMINIUM BRENTOIL BX CORN DKNG DXY EUR HIMS JP225 JPY KIOXIA KR200 PURRDAT RIVN SKHX SMSN SOFTBANK ' +
+      'SP500 TTF URANIUM URNM VIX WHEAT XLE XYZ100'
+    ).split(' '),
+    BYBIT: (
+      'ALUMINIUM AMD BRENTOIL BX COPPER CORN COST DKNG DXY EUR GME HIMS JP225 JPY KIOXIA KR200 NATGAS NFLX ' +
+      'PALLADIUM PLATINUM PURRDAT RIVN SKHX SMSN SOFTBANK SP500 TTF URANIUM URNM USAR VIX WHEAT XLE XYZ100'
+    ).split(' '),
+    OKX: (
+      'ALUMINIUM BRENTOIL BX CORN DKNG DXY EUR HYUNDAI JP225 JPY KIOXIA KR200 PURRDAT RIVN SKHX SMSN ' +
+      'SOFTBANK SP500 TTF URANIUM URNM VIX WHEAT XLE XYZ100'
+    ).split(' '),
+    BITGET: (
+      'ALUMINIUM BRENTOIL BX CORN DKNG DXY EUR JP225 JPY KIOXIA KR200 PURRDAT RIVN SKHX SMSN SOFTBANK SP500 ' +
+      'TTF URANIUM URNM VIX WHEAT XYZ100'
+    ).split(' '),
+  },
+};
+
+function withoutHeld(venueId: ExchangeId, coins: string[]): string[] {
+  const held = coins.filter((c) => SEED_HOLD.pairs[venueId]?.includes(c));
+  if (held.length === 0 || Date.now() >= SEED_HOLD.until) return coins;
+  console.log(`[${ts()}] [${venueId}] ${held.length} pairs held until ${new Date(SEED_HOLD.until).toISOString()}: ${held.join(', ')}`);
+  return coins.filter((c) => !held.includes(c));
+}
+
+/**
  * R1.2 — seed ONE venue, fail-soft. Encapsulates the per-venue block of the
  * prior main() loop (universe resolve → empty-skip → bulk-warm funding →
  * seedExchange → totals). ANY throw is caught, logged, and returned as
@@ -1020,7 +1060,8 @@ export async function runVenueSeed(
         return { venueId, seeded: 0, skipped: 0, errors: 0, durationMs: Date.now() - startedAt, failed: true };
       }
     }
-    if (!coins || coins.length === 0) {
+    coins = withoutHeld(venueId, coins ?? []);
+    if (coins.length === 0) {
       console.warn(`[${ts()}] [${venueId}] empty universe — skipping.`);
       return { venueId, seeded: 0, skipped: 0, errors: 0, durationMs: Date.now() - startedAt, failed: false };
     }

@@ -341,13 +341,13 @@ export function latestHolidayYear(): number {
  * The asset-class engine's seed floor: read when no venue snapshot is warm, when
  * no venue lists the coin at all, and as the last refinement source for a venue
  * tag that names no class (HL xyz). A symbol absent here with no venue evidence
- * resolves to `UNKNOWN` (renders NO caveat) — fail-safe: we never assert a
- * session state we can't substantiate.
+ * is a coin, except on HL's `xyz` dex, where it resolves to `UNKNOWN` (renders NO
+ * caveat) — fail-safe: we never assert a session state we can't substantiate.
  *
  * MAINTENANCE
  * - Verify quarterly against live `GET fapi.binance.com/fapi/v1/exchangeInfo`
- *   (`underlyingType` per `contractType:"TRADIFI_PERPETUAL"`) and the HL xyz
- *   TradFi universe in `asset-tiers.ts` `TRADFI_FALLBACK`.
+ *   (`underlyingType` per `contractType:"TRADIFI_PERPETUAL"`) and HL's `xyz`
+ *   universe (`allPerpMetas`).
  * - Degradation envelope: a symbol that DROPS from the live universe but stays
  *   here keeps its class until the next manual prune (acceptable — only affects
  *   the off-Binance fallback path). A NEW Binance listing is auto-detected live
