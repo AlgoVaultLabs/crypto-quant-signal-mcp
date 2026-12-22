@@ -381,9 +381,9 @@ describe('/signup (getSignupPageHtml) — the server renders the same document',
     expect(textOf(d)).toContain('Hyperliquid');
     expect(fingerprint(d)).toMatchInlineSnapshot(`
       {
-        "chars": 1757,
-        "dom": "528230653cbc399c",
-        "text": "bd852bbce1dc7eb9",
+        "chars": 1761,
+        "dom": "dd4c08540b5c5fc5",
+        "text": "e35cff6a9a04378a",
       }
     `);
   });
@@ -580,19 +580,19 @@ describe('/welcome (getWelcomePageHtml) — renders the same document', () => {
     expect(states).toMatchInlineSnapshot(`
       {
         "email": {
-          "chars": 2560,
-          "dom": "1410d3e0cf2e2109",
-          "text": "68e7655b012b0e29",
+          "chars": 2601,
+          "dom": "9f968a90d67ac534",
+          "text": "c81c8a7bf1b3ece4",
         },
         "load": {
-          "chars": 2493,
-          "dom": "1f81d3eb907d1efc",
-          "text": "ec216b83ba52656e",
+          "chars": 2534,
+          "dom": "989f2ca9f1962ca3",
+          "text": "ba9aa1017b63f78e",
         },
         "startFree": {
-          "chars": 2597,
-          "dom": "054b0ed700552280",
-          "text": "e9e7726d4ba6517a",
+          "chars": 2638,
+          "dom": "46e5a8f22739c1ce",
+          "text": "8a94ad807040b71f",
         },
       }
     `);
@@ -604,9 +604,9 @@ describe('/welcome (getWelcomePageHtml) — renders the same document', () => {
     expect(textOf(d)).toContain('Pro plan activated');
     expect(fingerprint(d)).toMatchInlineSnapshot(`
       {
-        "chars": 2108,
-        "dom": "113a083f9bd88135",
-        "text": "fca908a35c5114a5",
+        "chars": 2149,
+        "dom": "270e099d8e8ee5c5",
+        "text": "187f8cbe6508a9c4",
       }
     `);
   });
