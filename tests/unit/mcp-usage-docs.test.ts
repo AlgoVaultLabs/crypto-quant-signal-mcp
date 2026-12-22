@@ -108,7 +108,11 @@ describe('MCP_USAGE_HTML — structural invariants', () => {
     // notifications/initialized → tools/call dance. The transport has been stateless since
     // OPS-MCP-SESSION-RESILIENCE-W1, so a one-shot `tools/call` is now correct AND complete — the
     // dance is optional. What still matters is that this block does not strand the reader.
-    expect(MCP_USAGE_HTML).toMatch(/href="#testing-with-curl"/);
+    // On its safe line the row shows no curl at all, so the line itself is what must be there.
+    expect(ALL_STEPS_HTML).toMatch(/href="#testing-with-curl"/);
+    const row = MCP_CLIENTS.entries.find((e) => e.slug === 'plain-http')!;
+    if (row.routeState.state === 'ok') expect(MCP_USAGE_HTML).toMatch(/href="#testing-with-curl"/);
+    else expect(MCP_USAGE_HTML).toContain(row.setupSummary);
   });
 
   it('mentions free-tier unlock copy (all coins + all timeframes, the two allowance caps)', () => {
