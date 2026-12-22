@@ -4,9 +4,10 @@
  *  1. the rule, step by step, over a few listings written here;
  *  2. a new or renamed label on the live census (`asset-class-census.json`), lists in any order;
  *  3. the census with rows hidden and with lists missing;
- *  4. several labels on one contract, through the real detectors.
+ *  4. several labels on one contract, through the real detectors;
+ *  5. a settled label while lists are missing, from one build to the next.
  */
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach, type Mock } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,12 +23,19 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', () => ({
 import {
   assetClassIn,
   buildAssetClassSnapshot,
+  getAssetClass,
+  getTradFiClass,
   refineForms,
   settleLabels,
   venueRecord,
+  warmAssetClasses,
   _clearAssetClassCache,
   _detectorForTest,
+  _getAssetClassLedgerForTest,
+  _setDetectorsForTest,
+  _warmForTest,
   type AssetClassSnapshot,
+  type LabelDecisions,
   type LabelRows,
   type VenueRecord,
 } from '../../src/lib/asset-class-detection.js';
@@ -219,8 +227,17 @@ describe('a coin under an undecided label', () => {
     expect(['AAA', 'BBB', 'DDD', 'EEE'].map((c) => reads(lists, c, 'OKX'))).toEqual(['CRYPTO', 'CRYPTO', 'HK_EQUITY', 'CRYPTO']);
   });
 
-  it('on a tie, or unseen: its static name, else no class', () => {
-    expect(['CCC', 'FFF', 'TSLA'].map((c) => reads(lists, c, 'OKX'))).toEqual([null, null, 'EQUITY']);
+  it('on a tie, or unseen: its static name, else UNKNOWN', () => {
+    expect(['CCC', 'FFF', 'TSLA'].map((c) => reads(lists, c, 'OKX'))).toEqual(['UNKNOWN', 'UNKNOWN', 'EQUITY']);
+  });
+
+  it('is UNKNOWN on every exchange when nobody else lists it; null is a coin that nobody lists', () => {
+    const snap = buildAssetClassSnapshot(listed({ OKX: { 7: 'EEEE' } }));
+    for (const venue of ['OKX', 'GATE', 'KUCOIN', undefined] as const) {
+      expect(['EEEE', 'EEEEX', 'QQQQ'].map((c) => assetClassIn(snap, c, venue)), venue).toEqual(['UNKNOWN', 'UNKNOWN', null]);
+    }
+    const coin = buildAssetClassSnapshot(listed({ OKX: { 7: 'EEEE' }, GATE: { '': 'EEEE' } }));
+    expect(['EEEE', 'EEEEX'].map((c) => assetClassIn(coin, c, 'OKX'))).toEqual(['CRYPTO', null]); // EEEE is no riddle
   });
 
   it('takes the refined class: Gate only says SAMSUNG is a stock', () => {
@@ -232,13 +249,129 @@ describe('a coin under an undecided label', () => {
   it('is counted as in the vote: a label that a vote settled has no say, a form of the name has', () => {
     const l = { GATE: { stocks: 'AAA BBB CCC EEEE' }, BITGET: { zone9: 'AAA BBB CCC DDD' }, OKX: { 7: 'DDD EEEEX' } };
     expect(answers(listed(l))).toMatchObject({ 'BITGET zone9': 'EQUITY/0 vote', 'OKX 7': 'none' });
-    expect(['DDD', 'EEEEX'].map((c) => reads(l, c, 'OKX'))).toEqual([null, 'EQUITY']);
+    expect(['DDD', 'EEEEX'].map((c) => reads(l, c, 'OKX'))).toEqual(['UNKNOWN', 'EQUITY']);
   });
 
   it('says nothing for other exchanges', () => {
     const l = { OKX: { 7: 'AAA' }, GATE: { stocks: 'BBB' } };
     const snap = buildAssetClassSnapshot(listed(l));
     expect(snap.exactCrypto.has('AAA') || snap.exactTradFi.has('AAA')).toBe(false);
+  });
+});
+
+describe('a settled label while lists are missing', () => {
+  type Lists = Parameters<typeof listed>[0];
+  const minus = (lists: Lists, ...gone: FieldVenue[]): Lists =>
+    Object.fromEntries(Object.entries(lists).filter(([v]) => !gone.includes(v as FieldVenue)));
+
+  /** What the label reads in one build after the other, each handed what the one before decided. */
+  function builds(label: string, ...lists: Lists[]): string[] {
+    let prior: LabelDecisions | undefined;
+    return lists.map((l) => {
+      const s = settleLabels(listed(l), VENUE_TAG_CLASS, prior);
+      prior = s.decisions;
+      const x = s.labels.find((y) => `${y.venue} ${y.label}` === label);
+      if (!x) return 'not listed';
+      return x.cls === null ? x.by : `${x.cls}/${x.level} ${x.by}`;
+    });
+  }
+  // A vote needs three coins: without Gate, `zone9` has one.
+  const ZONE = { BITGET: { zone9: 'AAA BBB CCC' }, GATE: { stocks: 'AAA BBB CCC' }, OKX: { 3: 'AAA' } };
+  const zone9 = (...lists: Lists[]) => builds('BITGET zone9', ...lists);
+
+  it('keeps its answer until they are back, however many builds that takes', () => {
+    expect(zone9(minus(ZONE, 'GATE'))).toEqual(['none']);
+    expect(zone9(ZONE, minus(ZONE, 'GATE'), minus(ZONE, 'GATE'), minus(ZONE, 'GATE', 'OKX'), ZONE))
+      .toEqual(['EQUITY/0 vote', 'EQUITY/0 held', 'EQUITY/0 held', 'EQUITY/0 held', 'EQUITY/0 vote']);
+  });
+
+  it('keeps the class and the level too, where the lists at hand would say another', () => {
+    const hk = { ...ZONE, BINANCE: { HK_EQUITY: 'AAA BBB CCC' } };
+    expect(zone9(hk, ZONE)).toEqual(['HK_EQUITY/0 vote', 'HK_EQUITY/0 held']);
+    const word = { GATE: { isStock: 'AAA BBB CCC' }, BINANCE: { EQUITY: 'AAA BBB CCC' } };
+    expect(builds('GATE isStock', minus(word, 'BINANCE'))).toEqual(['INTL_EQUITY/2 word']);
+    expect(builds('GATE isStock', word, minus(word, 'BINANCE'))).toEqual(['INTL_EQUITY/0 word', 'INTL_EQUITY/0 held']);
+    const pre = { OKX: { pre_launch: 'AAA BBB CCC' }, GATE: { stocks: 'CCC' } };
+    expect(builds('OKX pre_launch', pre, minus(pre, 'GATE'))).toEqual(['PREMARKET/2 word', 'PREMARKET/2 held']);
+  });
+
+  it('gives it up when most of its coins still found are on the other side; a tie is no majority', () => {
+    const okx = (labels: Record<string, string>) => ({ BITGET: ZONE.BITGET, OKX: labels });
+    const mixed = okx({ 1: 'AAA BBB', 3: 'CCC' });
+    expect(zone9(ZONE, mixed, mixed)).toEqual(['EQUITY/0 vote', 'none', 'none']);
+    expect(zone9(ZONE, okx({ 1: 'AAA BBB CCC' }))).toEqual(['EQUITY/0 vote', 'CRYPTO/2 vote']);
+    expect(zone9(ZONE, okx({ 1: 'AAA', 3: 'BBB' }))).toEqual(['EQUITY/0 vote', 'EQUITY/0 held']);
+    const coins = { ...ZONE, GATE: { '': 'AAA BBB CCC' }, OKX: { 1: 'AAA' } };
+    expect(zone9(coins, okx({ 3: 'AAA BBB', 1: 'CCC' }))).toEqual(['CRYPTO/2 vote', 'none']);
+    expect(zone9(coins, okx({ 3: 'AAA', 1: 'BBB' }))).toEqual(['CRYPTO/2 vote', 'CRYPTO/2 held']);
+  });
+
+  it('is judged afresh once every list it was decided on is there; one that never answered is not missing', () => {
+    const fewer = { ...ZONE, GATE: { stocks: 'AAA' } };
+    expect(zone9(ZONE, fewer, minus(fewer, 'OKX'))).toEqual(['EQUITY/0 vote', 'none', 'none']);
+    expect(zone9(minus(ZONE, 'OKX'), minus(fewer, 'OKX'))).toEqual(['EQUITY/0 vote', 'none']);
+  });
+
+  it('takes an empty list for a missing one', () => {
+    expect(zone9(ZONE, { ...ZONE, GATE: {} })).toEqual(['EQUITY/0 vote', 'EQUITY/0 held']);
+    expect(zone9(ZONE, { ...ZONE, BITGET: {} }, minus(ZONE, 'GATE'))).toEqual(['EQUITY/0 vote', 'not listed', 'EQUITY/0 held']);
+  });
+
+  it('is remembered while its own exchange’s list is missing, and forgotten when that list comes without it', () => {
+    expect(zone9(ZONE, minus(ZONE, 'BITGET'), minus(ZONE, 'GATE'))).toEqual(['EQUITY/0 vote', 'not listed', 'EQUITY/0 held']);
+    expect(zone9(ZONE, { ...ZONE, BITGET: { isRwa: 'AAA' } }, minus(ZONE, 'GATE'))).toEqual(['EQUITY/0 vote', 'not listed', 'none']);
+  });
+
+  it('has the say it had: a word votes, a vote does not', () => {
+    const six = { GATE: { stocks: 'AAA BBB CCC' }, BITGET: { zone9: 'AAA BBB CCC DDD EEE FFF' }, OKX: { 7: 'DDD EEE FFF' } };
+    expect(zone9(six, minus(six, 'GATE'))).toEqual(['EQUITY/0 vote', 'EQUITY/0 held']);
+    expect(builds('OKX 7', six, minus(six, 'GATE'))).toEqual(['none', 'none']);
+    const voted = buildAssetClassSnapshot(listed(minus(six, 'GATE')), ['GATE'], 0, VENUE_TAG_CLASS, settleLabels(listed(six)).decisions);
+    expect([assetClassIn(voted, 'DDD', 'BITGET'), assetClassIn(voted, 'DDD', 'OKX')]).toEqual(['EQUITY', 'UNKNOWN']);
+
+    const before = { OKX: { pre_launch: 'AAA BBB CCC' }, GATE: { stocks: 'CCC' } };
+    const after = (coins: string) => ({ OKX: before.OKX, WEEX: { Novel: coins } });
+    expect(builds('WEEX Novel', after('AAA BBB CCC'))).toEqual(['none']);
+    expect(builds('WEEX Novel', before, after('AAA BBB CCC'))).toEqual(['not listed', 'PREMARKET/0 vote']);
+    const one = (prior?: LabelDecisions) => assetClassIn(buildAssetClassSnapshot(listed(after('AAA')), ['GATE'], 0, VENUE_TAG_CLASS, prior), 'AAA', 'WEEX');
+    expect([one(), one(settleLabels(listed(before)).decisions)]).toEqual(['UNKNOWN', 'PREMARKET']);
+  });
+
+  it('never outlives a row', () => {
+    const lists = { BITGET: { isRwa: 'AAA BBB CCC' }, GATE: { '': 'AAA BBB CCC' } };
+    const voted = settleLabels(listed(lists), { ...VENUE_TAG_CLASS, BITGET: {} });
+    expect(voted.labels.find((l) => l.venue === 'BITGET')).toMatchObject({ cls: 'CRYPTO', by: 'vote' });
+    const { labels } = settleLabels(listed(minus(lists, 'GATE')), VENUE_TAG_CLASS, voted.decisions);
+    expect(labels.find((l) => l.venue === 'BITGET')).toMatchObject({ cls: 'EQUITY', by: 'row' });
+  });
+
+  describe('in the serving process', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-22T12:00:00Z') }); });
+    afterEach(() => {
+      vi.useRealTimers();
+      _clearAssetClassCache();
+    });
+
+    it.each([['the hourly warm', warmAssetClasses], ['a forced one', _warmForTest]])('%s hands the answers on', async (_name, warm) => {
+      const records = listed({ ...ZONE, BYBIT: { '': 'BTC' } }); // with Bybit, a build without Gate and OKX still replaces the old one
+      let gone = false;
+      const inject = () => _setDetectorsForTest(Object.fromEntries((Object.keys(records) as FieldVenue[]).map((v) => [v, async () => {
+        if (gone && (v === 'GATE' || v === 'OKX')) throw new Error(`${v} 503`);
+        return records[v]!;
+      }])));
+      inject();
+      await warm();
+      expect(getAssetClass('BBB', 'BITGET')).toBe('EQUITY');
+      gone = true;
+      vi.setSystemTime(Date.parse('2026-12-22T13:01:00Z'));
+      await warm();
+      expect(_getAssetClassLedgerForTest()!.failed.sort()).toEqual(['GATE', 'OKX']);
+      expect(getAssetClass('BBB', 'BITGET')).toBe('EQUITY');
+      inject(); // drops the snapshot, and with it what was decided: a process that starts now has nothing to go by
+      await warm();
+      expect(getAssetClass('BBB', 'BITGET')).toBe('UNKNOWN');
+      expect(getTradFiClass('BBB', 'BITGET')).toBeNull(); // no Tier 3 on doubt
+    });
   });
 });
 
@@ -287,8 +420,8 @@ const inAnyOrder = (r: Records, random: () => number): Records =>
   Object.fromEntries(shuffled(Object.keys(r) as FieldVenue[], random).map((v) => [v, shuffled(r[v]!, random)]));
 
 /** `EXCHANGE native` → the class its record reads. */
-function classes(snap: AssetClassSnapshot): Map<string, string | null> {
-  const out = new Map<string, string | null>();
+function classes(snap: AssetClassSnapshot): Map<string, string> {
+  const out = new Map<string, string>();
   for (const [v, m] of snap.byNative) for (const [native, r] of m) out.set(`${v} ${native}`, r.cls);
   return out;
 }
@@ -302,7 +435,7 @@ describe('a new or renamed label on the live census', () => {
       const snap = buildAssetClassSnapshot(r);
       const read: Record<string, number> = {};
       for (const native of l.natives) {
-        const c = String(snap.byNative.get(venue)!.get(native)!.cls);
+        const { cls: c } = snap.byNative.get(venue)!.get(native)!;
         read[c] = (read[c] ?? 0) + 1;
       }
       return { out: { says: l.cls === null ? l.by : `${l.cls}/${l.level} ${l.by}`, found: l.found, read }, all: classes(snap) };
@@ -326,7 +459,7 @@ describe('a new or renamed label on the live census', () => {
   it('Bybit calls it `ETF_ZONE`: undecided, and each coin is what the others list it as', () => {
     const r = settle(renamed('BYBIT', 'innovation', 'ETF_ZONE'), 'BYBIT', 'ETF_ZONE');
     expect(r.says).toBe('none');
-    expect(r.read).toEqual({ CRYPTO: r.found, null: row('BYBIT', 'innovation').length - r.found });
+    expect(r.read).toEqual({ CRYPTO: r.found, UNKNOWN: row('BYBIT', 'innovation').length - r.found });
     expect(r.found).toBeGreaterThan(100);
   });
 
@@ -337,7 +470,7 @@ describe('a new or renamed label on the live census', () => {
     for (const [tag, crypto] of [['innovation', true], ['stock', false]] as const) {
       for (const [native] of row('BYBIT', tag).slice(0, 30)) {
         const c = snap.byNative.get('BYBIT')!.get(native)!.cls;
-        expect(c === null || (c === 'CRYPTO') === crypto, `${native} ${c}`).toBe(true);
+        expect(c === 'UNKNOWN' || (c === 'CRYPTO') === crypto, `${native} ${c}`).toBe(true);
       }
     }
   });
@@ -353,9 +486,9 @@ describe('a new or renamed label on the live census', () => {
     expect(settle(renamed('GATE', 'stocks', 'equities_v2'), 'GATE', 'equities_v2').says).toBe('EQUITY/0 word');
   });
 
-  it('OKX opens `pre_launch` with three coins nobody else lists: undecided, no class', () => {
+  it('OKX opens `pre_launch` with three coins nobody else lists: undecided, UNKNOWN', () => {
     const extra: Array<[string, string]> = ['ZZQA', 'ZZQB', 'ZZQC'].map((c) => [`${c}-USDT-SWAP`, 'pre_launch']);
-    expect(settle(census(undefined, { OKX: extra }), 'OKX', 'pre_launch')).toEqual({ says: 'none', found: 0, read: { null: 3 } });
+    expect(settle(census(undefined, { OKX: extra }), 'OKX', 'pre_launch')).toEqual({ says: 'none', found: 0, read: { UNKNOWN: 3 } });
   });
 
   it.each([
@@ -383,8 +516,8 @@ describe('a new or renamed label on the live census', () => {
 
   it('two exchanges open unknown labels over the same three unseen coins: both undecided', () => {
     const extra = { OKX: ['ZZQA', 'ZZQB', 'ZZQC'].map((c): [string, string] => [`${c}-USDT-SWAP`, '9']), WEEX: ['ZZQA', 'ZZQB', 'ZZQC'].map((c): [string, string] => [`${c}USDT`, 'Novel']) };
-    expect(settle(census(undefined, extra), 'OKX', '9')).toEqual({ says: 'none', found: 0, read: { null: 3 } });
-    expect(settle(census(undefined, extra), 'WEEX', 'Novel')).toEqual({ says: 'none', found: 0, read: { null: 3 } });
+    expect(settle(census(undefined, extra), 'OKX', '9')).toEqual({ says: 'none', found: 0, read: { UNKNOWN: 3 } });
+    expect(settle(census(undefined, extra), 'WEEX', 'Novel')).toEqual({ says: 'none', found: 0, read: { UNKNOWN: 3 } });
   });
 });
 
@@ -399,7 +532,7 @@ describe('the live census with rows hidden and lists missing', () => {
   };
   /** Contracts that read crypto one way and TradFi the other. */
   const crossed = (snap: AssetClassSnapshot) =>
-    [...classes(snap)].filter(([k, c]) => c !== null && (c === 'CRYPTO') !== (BASE.get(k) === 'CRYPTO')).map(([k, c]) => `${k} ${BASE.get(k)} -> ${c}`);
+    [...classes(snap)].filter(([k, c]) => c !== 'UNKNOWN' && (c === 'CRYPTO') !== (BASE.get(k) === 'CRYPTO')).map(([k, c]) => `${k} ${BASE.get(k)} -> ${c}`);
 
   it('every label of the census has a row, so the rule alone moves nothing', () => {
     expect(settleLabels(records).labels.filter((l) => l.by !== 'row')).toEqual([]);
@@ -423,6 +556,20 @@ describe('the live census with rows hidden and lists missing', () => {
       const snap = buildAssetClassSnapshot(records, [], 0, without(venue));
       expect(crossed(snap), venue).toEqual([]);
       expect(settleLabels(records, without(venue)).labels.filter((l) => l.cls === null).length, venue).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('any one other list missing afterwards: every label keeps its class and level', { timeout: 60_000 }, () => {
+    for (const venue of VENUES) {
+      const rows = without(venue);
+      const full = settleLabels(records, rows);
+      const settled = new Map(full.labels.filter((l) => l.cls !== null).map((l) => [`${l.venue} ${l.label}`, `${l.cls}/${l.level}`]));
+      for (const gone of VENUES) {
+        const { [gone]: _missing, ...rest } = records;
+        const changed = settleLabels(rest, rows, full.decisions).labels
+          .filter((l) => settled.has(`${l.venue} ${l.label}`) && settled.get(`${l.venue} ${l.label}`) !== `${l.cls}/${l.level}`);
+        expect(changed.map((l) => `${l.venue} ${l.label} ${l.cls} ${l.for}:${l.against}`), `${venue} without ${gone}`).toEqual([]);
+      }
     }
   });
 
@@ -488,8 +635,8 @@ describe('several labels on one contract: which one counts', () => {
       expect(await mexc(['allstocks', 'etfzone'])).toBe('etfzone: EQUITY');
       expect(await mexc(['metalzone', 'gbstocks'])).toBe('gbstocks: INTL_EQUITY'); // of two that say as much, A–Z
       expect(await mexc(['gbstocks', 'metalzone'])).toBe('gbstocks: INTL_EQUITY');
-      expect(await mexc(['hot', 'new'])).toBe('zones:hot,new: null');
-      expect(await mexc([])).toBe('zones:: null');
+      expect(await mexc(['hot', 'new'])).toBe('zones:hot,new: UNKNOWN');
+      expect(await mexc([])).toBe('zones:: UNKNOWN');
       expect(await mexc(['hot', 'new'], undefined, 1)).toBe(': CRYPTO');
     });
   });
@@ -502,8 +649,8 @@ describe('several labels on one contract: which one counts', () => {
     expect(await xt(['STOCK', 'JP_STOCK'])).toBe('JP_STOCK: INTL_EQUITY');
     expect(await xt(['INDEX', 'JP_STOCK'])).toBe('INDEX: INDEX'); // a country beats a stock row, not an index row
     expect(await xt(['ETF'])).toBe('ETF: EQUITY');
-    expect(await xt(['NEWWORD'])).toBe('NEWWORD: null');
-    expect(await xt(['NEWWORD', 'HOT'])).toBe('NEWWORD+HOT: null');
+    expect(await xt(['NEWWORD'])).toBe('NEWWORD: UNKNOWN');
+    expect(await xt(['NEWWORD', 'HOT'])).toBe('NEWWORD+HOT: UNKNOWN');
     expect(await xt([])).toBe('no record');
     expect(await xt(null)).toBe('no record');
   });
@@ -516,9 +663,9 @@ describe('several labels on one contract: which one counts', () => {
     expect(await htx(['common', 'stock', 'tradfi'])).toBe('stock: EQUITY');
     expect(await htx(['stock'])).toBe('stock: EQUITY');
     expect(await htx(['tradfi', 'gbstocks', 'stock'])).toBe('gbstocks: INTL_EQUITY');
-    expect(await htx(['tradfi'])).toBe('tradfi: null');
+    expect(await htx(['tradfi'])).toBe('tradfi: UNKNOWN');
     expect(await htx(['hot', 'tradfi', 'new'], [], { GATE: { stocks: 'VOD' } })).toBe('tradfi: EQUITY');
-    expect(await htx([], ['Bonds'])).toBe('bonds: null');
+    expect(await htx([], ['Bonds'])).toBe('bonds: UNKNOWN');
     expect(await htx(['common'])).toBe('no record');
   });
 
@@ -528,9 +675,9 @@ describe('several labels on one contract: which one counts', () => {
     expect(await aster(1, ['STOCK', 'Semiconductor'])).toBe('STOCK: EQUITY');
     expect(await aster(1, ['STOCK', 'pre-launch'])).toBe('pre-launch: PREMARKET');
     expect(await aster(1, ['STOCK', 'JP_STOCK'])).toBe('JP_STOCK: INTL_EQUITY');
-    expect(await aster(1, ['Semiconductor'])).toBe('Semiconductor: null');
-    expect(await aster(1, [])).toBe('symbolType:1: null');
-    expect(await aster(2, ['STOCK'])).toBe('symbolType:2: null');
+    expect(await aster(1, ['Semiconductor'])).toBe('Semiconductor: UNKNOWN');
+    expect(await aster(1, [])).toBe('symbolType:1: UNKNOWN');
+    expect(await aster(2, ['STOCK'])).toBe('symbolType:2: UNKNOWN');
     expect(await aster(0, ['pre-launch'])).toBe(': CRYPTO');
   });
 });

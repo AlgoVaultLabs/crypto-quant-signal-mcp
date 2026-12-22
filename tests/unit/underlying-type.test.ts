@@ -6,6 +6,7 @@
  * projection and the floor, offline through the engine's own record seam.
  * OPS-ASSET-CLASS-TOTALITY-W2 CH3: the floor reads the exchange's own evidence. A coin nothing classes is CRYPTO,
  * except on Hyperliquid's stock dex, where it is UNKNOWN; no list of names typed in here decides it.
+ * OPS-ASSET-CLASS-TOTALITY-W3 CH3: UNKNOWN is also the engine's own answer, and the floor must not make it CRYPTO.
  */
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 
@@ -14,6 +15,15 @@ import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vite
 vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/adapters/_upstream-fetch.js')>()),
   upstreamFetch: vi.fn(),
+}));
+// Both tools and the regime sampler read candles and the database through these two; no other block here does.
+vi.mock('../../src/lib/exchange-adapter.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/lib/exchange-adapter.js')>()),
+  getAdapter: vi.fn(),
+}));
+vi.mock('../../src/lib/performance-db.js', () => ({
+  recordSignal: vi.fn(), recordFunding: vi.fn(), recordHoldCount: vi.fn(), getFundingZScore: vi.fn().mockResolvedValue(null),
+  getDb: vi.fn(), dbExec: vi.fn(), dbQuery: vi.fn().mockResolvedValue([]), isShortLivedScript: () => false,
 }));
 
 import { _resetHyperliquidMetaCache, listHlMarkets } from '../../src/lib/adapters/hyperliquid.js';
@@ -25,6 +35,13 @@ import {
   _warmForTest,
 } from '../../src/lib/asset-class-detection.js';
 import { upstreamFetch } from '../../src/lib/adapters/_upstream-fetch.js';
+import { getAdapter } from '../../src/lib/exchange-adapter.js';
+import { _clearCache, _setScorerOverride, _setSnapshotForTest } from '../../src/lib/cross-asset-grid.js';
+import type { RegimeSnapshotRow } from '../../src/lib/regime-snapshots.js';
+import { getMarketRegime } from '../../src/tools/get-market-regime.js';
+import { getTradeSignal } from '../../src/tools/get-trade-call.js';
+import { DEFAULT_REGIME_SAMPLER_DEPS, runRegimeSnapshotSampler } from '../../src/scripts/regime-snapshot-sampler.js';
+import type { Candle } from '../../src/types.js';
 
 describe('resolveAssetClass — a projection of the engine on every venue', () => {
   beforeEach(() => _clearAssetClassCache());
@@ -59,6 +76,82 @@ describe('resolveAssetClass — a projection of the engine on every venue', () =
     expect(await resolveAssetClass('BTC', 'BINANCE')).toBe('CRYPTO');
     // DXY has no static class (an index of currencies, no session we can name), and nothing on Binance says what it is.
     expect(await resolveAssetClass('DXY', 'BINANCE')).toBe('CRYPTO');
+  });
+
+  it('a coin listed only under a label nobody can read stays UNKNOWN; one that nobody lists is CRYPTO', async () => {
+    _loadVenueRecordsForTest({ OKX: [['FOO-USDT-SWAP', '7'], ['TSLA-USDT-SWAP', '7']], GATE: [['BAR_USDT', 'stocks']] });
+    for (const exchange of ['OKX', 'BINANCE'] as const) {
+      const read = await Promise.all(['FOO', 'TSLA', 'QUX'].map((coin) => resolveAssetClass(coin, exchange)));
+      expect(read, exchange).toEqual(['UNKNOWN', 'EQUITY', 'CRYPTO']); // TSLA: its static name
+    }
+  });
+});
+
+describe('OPS-ASSET-CLASS-TOTALITY-W3 CH3 — a coin nobody can class, as its callers read it', () => {
+  const SATURDAY = Date.UTC(2026, 9, 17, 9, 11); // US and Asian stock markets are closed; crypto never is
+  const STEP: Record<string, number> = { '1h': 3_600_000, '4h': 14_400_000, '1d': 86_400_000 };
+  const getCandles = async (_coin: string, tf: string, start: number): Promise<Candle[]> => {
+    const first = Math.ceil(start / STEP[tf]);
+    return Array.from({ length: Math.floor(SATURDAY / STEP[tf]) - first + 1 }, (_, i) => {
+      const close = 100 + 5 * Math.sin((first + i) / 3);
+      return { time: (first + i) * STEP[tf], open: close - 0.5, high: close + 1, low: close - 1.5, close, volume: 1000 };
+    });
+  };
+  const adapter = {
+    getName: () => 'mock',
+    getCandles,
+    getAssetContext: async (coin: string) => (
+      { coin, funding: 0.00002, openInterest: 1e6, prevDayPx: 99, volume24h: 1e6, oraclePx: 100, markPx: 100 }),
+    getPredictedFundings: async () => [],
+    getFundingHistory: async () => [],
+    getCurrentPrice: async () => 100,
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(SATURDAY);
+    vi.mocked(getAdapter).mockReturnValue(adapter as unknown as ReturnType<typeof getAdapter>);
+    _clearCache(); // an empty cross-asset grid: no refresh starts
+    _setScorerOverride(null);
+    _setSnapshotForTest([]);
+    _clearAssetClassCache();
+    _loadVenueRecordsForTest({ OKX: [['BTC-USDT-SWAP', '1'], ['FOO-USDT-SWAP', '7'], ['TSLA-USDT-SWAP', '7']] });
+  });
+  afterEach(() => { vi.useRealTimers(); _clearCache(); _clearAssetClassCache(); });
+
+  it('both tools say UNKNOWN and add no note; a stock the static list names keeps its session and its notes', async () => {
+    const read = async (coin: string) => {
+      const input = { coin, exchange: 'OKX' as const, timeframe: '4h', license: { tier: 'internal' as const, key: null } };
+      const regime = await getMarketRegime(input);
+      const call = await getTradeSignal(input);
+      return {
+        sessions: [regime.metrics.underlying_session, call.indicators.underlying_session],
+        notes: ['session_note' in regime.metrics, 'funding_note' in call.indicators,
+          ...[regime.suggestion, call.reasoning].map((text) => /Underlying market closed/.test(text))],
+      };
+    };
+    expect(await read('FOO')).toEqual({ sessions: ['UNKNOWN', 'UNKNOWN'], notes: [false, false, false, false] });
+    expect(await read('TSLA')).toEqual({ sessions: ['CLOSED_WEEKEND', 'CLOSED_WEEKEND'], notes: [true, true, true, true] });
+  });
+
+  it('the sampler stores UNKNOWN for its class and its session', async () => {
+    const rows: RegimeSnapshotRow[] = [];
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { verdict } = await runRegimeSnapshotSampler({ env: {} as NodeJS.ProcessEnv }, {
+      ...DEFAULT_REGIME_SAMPLER_DEPS, // the resolver it runs with in production
+      fetchVenueUniverse: async () => ['BTC', 'FOO', 'TSLA'].map((coin) => ({ coin })),
+      warmAssetClasses: async () => {},
+      sampledRegimeVenues: async () => ['OKX'],
+      latestRunForBar: async () => null,
+      readGenerationRows: async () => [],
+      recordRegimeSnapshots: async (batch) => { rows.push(...batch); return batch.length; },
+      recordRegimeSnapshotRun: async () => {},
+    });
+    vi.mocked(console.log).mockRestore();
+    expect(verdict).toBe('PASS');
+    expect(rows).toHaveLength(9); // three coins on 1h, 4h and 1d
+    expect(new Set(rows.map((r) => `${r.coin} ${r.asset_class} ${r.underlying_session_at_compute}`))).toEqual(
+      new Set(['BTC CRYPTO ALWAYS_OPEN', 'FOO UNKNOWN UNKNOWN', 'TSLA EQUITY CLOSED_WEEKEND']));
   });
 });
 

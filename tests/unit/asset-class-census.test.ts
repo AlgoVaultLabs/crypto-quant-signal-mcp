@@ -44,7 +44,7 @@ function records(extra: Partial<Record<FieldVenue, Array<[string, string]>>> = {
 }
 const SNAP = buildAssetClassSnapshot(records());
 const cls = (coin: string, venue?: string) => assetClassIn(SNAP, coin, venue as FieldVenue | undefined);
-const family = (c: AssetClass | null) => (c ? ASSET_CLASS_TAXONOMY[c].family : null);
+const family = (c: ReturnType<typeof cls>) => (c && c !== 'UNKNOWN' ? ASSET_CLASS_TAXONOMY[c].family : null);
 const rowsWithTag = (v: FieldVenue, tags: readonly string[]) => (CENSUS.venues[v] ?? []).filter(([, t]) => tags.includes(t));
 const bareOf = (v: FieldVenue, native: string) => venueRecord(v, native, '').bare;
 
@@ -54,10 +54,10 @@ describe('the census itself', () => {
     expect(CENSUS.skipped_retired.sort()).toEqual(['BITMART', 'EDGEX']);
   });
 
-  it('AC: lost 0 · field-venue collisions 0 · unmapped 0 — every venue', () => {
+  it('AC: lost 0 · field-venue collisions 0 · labels without a row 0 — every venue', () => {
     const L = SNAP.ledger;
     expect(L.failed).toEqual([]);
-    expect(L.unmapped).toEqual([]);
+    expect(L.labels.filter((l) => l.by !== 'row')).toEqual([]);
     expect(L.collisions).toEqual([]);
     expect(L.lost).toEqual([]);
     for (const [v, x] of Object.entries(L.venues)) {
@@ -274,7 +274,9 @@ describe('CH1.10 — every perp lands in its class, from its own venue’s recor
   it('an injected tag without a row (JP_EQUITY) lands by its word and in the ledger', () => {
     const snap = buildAssetClassSnapshot(records({ BINANCE: [['TOYOTAUSDT', 'JP_EQUITY']] }));
     expect(assetClassIn(snap, 'TOYOTA', 'BINANCE')).toBe('INTL_EQUITY');
-    expect(snap.ledger.unmapped).toEqual([{ venue: 'BINANCE', tag: 'JP_EQUITY', natives: ['TOYOTAUSDT'] }]);
+    expect(snap.ledger.labels.filter((l) => l.by !== 'row')).toEqual([
+      expect.objectContaining({ venue: 'BINANCE', label: 'JP_EQUITY', cls: 'INTL_EQUITY', by: 'word', natives: ['TOYOTAUSDT'] }),
+    ]);
   });
 
   it('unchanged instruments are byte-identical: every pre-wave level-2 mapping keeps its class; level-1 keeps its family', () => {
@@ -322,13 +324,67 @@ describe('CH3 — the daily check’s verdict (evaluateTotality)', () => {
     expect(evaluateTotality(SNAP, CLEAN).verdict).toBe('PASS');
   });
 
-  it('an injected unmapped tag or collision: FAIL, naming venue + tag + action', () => {
+  it('an injected label that nothing settles, or a collision: FAIL, naming venue + tag + action', () => {
     const u = evaluateTotality(buildAssetClassSnapshot(records({ OKX: [['EURUSD-USDT-SWAP', '5']] })), 'skip');
     expect(u.verdict).toBe('FAIL');
-    expect(u.lines.find((l) => l.startsWith('FAIL unmapped'))).toMatch(/venue=OKX tag="5" .*action=add a VENUE_TAG_CLASS row for OKX "5"/);
+    expect(u.lines.find((l) => l.startsWith('FAIL label-undecided'))).toMatch(/venue=OKX tag="5" n=1 .*action=add a VENUE_TAG_CLASS row for OKX "5"/);
     const c = evaluateTotality(buildAssetClassSnapshot(records({ HL: [['xyz:BTC', 'xyz']] })), 'skip');
     expect(c.verdict).toBe('FAIL');
     expect(c.lines.some((l) => l.startsWith('FAIL collision venue=HL bare=BTC'))).toBe(true);
+  });
+
+  /** `{ GATE: { stocks: ['AAA'] } }`, judged on its own. */
+  const judged = (lists: Partial<Record<FieldVenue, Record<string, readonly string[]>>>, tiers: PerformancePublicTiers | 'skip' = 'skip') => {
+    const native = { GATE: '_USDT', OKX: '-USDT-SWAP' } as Partial<Record<FieldVenue, string>>;
+    return evaluateTotality(buildAssetClassSnapshot(Object.fromEntries(Object.entries(lists).map(([v, labels]) => [v,
+      Object.entries(labels).flatMap(([label, coins]) => coins.map((c) => venueRecord(v as FieldVenue, `${c}${native[v as FieldVenue] ?? 'USDT'}`, label)))]))), tiers);
+  };
+  const TEN = ['AAA', 'BBB', 'CCC', 'DDD', 'EEE', 'FFF', 'GGG', 'HHH', 'III', 'JJJ'];
+
+  it('a label settled without a row is news, not a finding: one line with what settled it', () => {
+    const r = judged({ BINANCE: { TW_EQUITY: ['TSMC'] }, BITGET: { zone9: TEN.slice(0, 3) }, GATE: { stocks: TEN.slice(0, 3) } });
+    expect(r.verdict).toBe('PASS');
+    expect(r.lines.filter((l) => l.startsWith('label '))).toEqual([
+      'label venue=BINANCE tag="TW_EQUITY" class=INTL_EQUITY level=2 by=word n=1 found=0 for=0 against=0',
+      'label venue=BITGET tag="zone9" class=EQUITY level=0 by=vote n=3 found=3 for=3 against=0',
+    ]);
+  });
+
+  it('a label the other lists split on: FAIL, with how many of its coins they list on each side', () => {
+    const r = judged({ BITGET: { zone9: TEN.slice(0, 4) }, GATE: { stocks: TEN.slice(0, 2) }, OKX: { 1: TEN.slice(2, 3) } });
+    expect(r.lines.filter((l) => l.startsWith('FAIL '))).toEqual([
+      'FAIL label-undecided venue=BITGET tag="zone9" n=4 found=3 tradfi=2 crypto=1 natives=AAAUSDT,BBBUSDT,CCCUSDT,DDDUSDT '
+      + 'action=add a VENUE_TAG_CLASS row for BITGET "zone9"',
+    ]);
+  });
+
+  it('a row the other lists contradict: FAIL from 3 coins and 90 % of them, naming venue + tag + action', () => {
+    // Three exchanges say crypto. With two, Gate's own listing would make it a tie for each of them, and a tie is TradFi.
+    const gate = (crypto: number, stocks = 0) => {
+      const coins = TEN.slice(0, crypto);
+      const rest = TEN.slice(crypto, crypto + stocks);
+      const r = judged({ GATE: { stocks: [...coins, ...rest] }, OKX: { 1: coins }, BINANCE: { PERPETUAL: coins }, BYBIT: { '': coins, stock: rest } });
+      return { verdict: r.verdict, fails: r.lines.filter((l) => l.startsWith('FAIL ')) };
+    };
+    expect(gate(3)).toEqual({ verdict: 'FAIL', fails: [
+      'FAIL label-contradicted venue=GATE tag="stocks" class=EQUITY n=3 found=3 against=3 natives=AAA_USDT,BBB_USDT,CCC_USDT '
+      + 'action=the other exchanges list its coins as crypto; check the VENUE_TAG_CLASS row for GATE "stocks"',
+    ] });
+    expect(gate(2)).toEqual({ verdict: 'PASS', fails: [] });
+    expect(gate(9, 1).verdict).toBe('FAIL');
+    expect(gate(8, 2)).toEqual({ verdict: 'PASS', fails: [] });
+    // The other way round: a crypto row whose coins the others list as stocks.
+    const coins = TEN.slice(0, 3);
+    const okx = judged({ OKX: { 1: coins }, GATE: { stocks: coins }, BYBIT: { stock: coins } });
+    expect(okx.lines.filter((l) => l.startsWith('FAIL '))).toEqual([expect.stringMatching(
+      /^FAIL label-contradicted venue=OKX tag="1" class=CRYPTO n=3 found=3 against=3 .* action=the other exchanges list its coins as TradFi; check the VENUE_TAG_CLASS row for OKX "1"$/)]);
+  });
+
+  it('a coin that reads UNKNOWN is no tier finding, whatever its tier: its label is the finding', () => {
+    for (const tier of [2, 3, 4]) {
+      const r = judged({ OKX: { 7: ['FOO'] } }, perf({ OKX: { FOO: { tier, count: 1 } } }));
+      expect(r.lines.filter((l) => l.startsWith('FAIL ')).map((l) => l.split(' ')[1]), `tier ${tier}`).toEqual(['label-undecided']);
+    }
   });
 
   it('a failed venue fetch, or an unreadable public endpoint: INDETERMINATE, never FAIL', () => {

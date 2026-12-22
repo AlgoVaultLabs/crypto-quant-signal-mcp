@@ -573,8 +573,15 @@ When onboarding venue N+1:
      against a live answer. `isDelisted` names only the final ones: a paused,
      closed or not yet started contract stays listed.
 2. Give the asset-class engine its name mapper and its detector
-   (`VENUE_KEYING` and `DETECTORS` in `src/lib/asset-class-detection.ts`; tsc
-   checks both).
+   (`VENUE_KEYING` and `DETECTORS` in `src/lib/asset-class-detection.ts`) and
+   an entry in `VENUE_TAG_CLASS` (`src/lib/market-sessions-constants.ts`); tsc
+   checks all three.
+   - The entry may be empty (`{}`). A label without a row is read by its word
+     and checked against the other exchanges' lists; if the word says nothing,
+     the label takes the class most of its coins have there.
+   - Add a row when the daily check fails with `label-undecided`: neither the
+     word nor the lists settled that label, and a coin only it covers reads
+     `UNKNOWN`.
 3. Build the adapter's `TRADFI_ALIASES` from the exchange's own names, with the
    price probe above for each.
 4. Once the exchange is promoted, read the server's `[venue-listing]` log line:

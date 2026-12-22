@@ -123,14 +123,17 @@ describe('engine — exact-first through the venue’s own record', () => {
 });
 
 describe('engine — never dropped, refinement guards, the ledger', () => {
-  it('a tag without a row reads its word, or no class when it has none, and is listed in the ledger', () => {
+  it('a tag without a row reads its word, or UNKNOWN when it has none, and the ledger says what settled it', () => {
     _loadVenueRecordsForTest({ BINANCE: [['TOYOTAUSDT', 'JP_EQUITY'], ['BTCUSDT', 'PERPETUAL']], OKX: [['FOO-USDT-SWAP', '7']] });
     expect(getAssetClass('TOYOTA', 'BINANCE')).toBe('INTL_EQUITY'); // a country without a class of its own here
-    expect(getAssetClass('FOO', 'OKX')).toBeNull(); // '7' has no word, and nobody else lists FOO
+    expect(getAssetClass('FOO', 'OKX')).toBe('UNKNOWN'); // '7' has no word, and nobody else lists FOO
+    expect(getTradFiClass('FOO', 'OKX')).toBeNull();
     const L = _getAssetClassLedgerForTest()!;
-    expect(L.unmapped).toEqual([
-      { venue: 'BINANCE', tag: 'JP_EQUITY', natives: ['TOYOTAUSDT'] },
-      { venue: 'OKX', tag: '7', natives: ['FOO-USDT-SWAP'] },
+    const unseen = { found: 0, for: 0, against: 0 };
+    expect(L.labels).toEqual([
+      { venue: 'BINANCE', label: 'JP_EQUITY', cls: 'INTL_EQUITY', level: 2, by: 'word', natives: ['TOYOTAUSDT'], ...unseen },
+      { venue: 'BINANCE', label: 'PERPETUAL', cls: 'CRYPTO', level: 2, by: 'row', natives: ['BTCUSDT'], ...unseen },
+      { venue: 'OKX', label: '7', cls: null, level: 0, by: 'none', natives: ['FOO-USDT-SWAP'], ...unseen },
     ]);
     expect(L.lost).toEqual([]);
   });
@@ -463,7 +466,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     expect(getAssetClass('ALL', 'WEEX')).toBe('CRYPTO');         // the deny-list, whatever WEEX files it under
     expect(getAssetClass('BTC', 'WEEX')).toBe('CRYPTO');         // no record: the union's crypto evidence
     expect(_getAssetClassLedgerForTest()!.venues.WEEX).toMatchObject({ tradfi: 7, crypto: 0, denied: 1, lost: 0 });
-    expect(_getAssetClassLedgerForTest()!.unmapped).toEqual([]);
+    expect(_getAssetClassLedgerForTest()!.labels.filter((l) => l.by !== 'row')).toEqual([]);
   });
 
   it('Aster, KuCoin and WEEX: a label without a row is announced; a list without the field is a failed fetch', async () => {
@@ -479,10 +482,10 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     });
     await _warmForTest();
     expect(getAssetClass('EUR', 'KUCOIN')).toBe('FX'); // the label's word
-    expect(_getAssetClassLedgerForTest()!.unmapped).toEqual([
-      { venue: 'ASTER', tag: 'symbolType:2', natives: ['NEWUSDT'] },
-      { venue: 'KUCOIN', tag: 'FOREX', natives: ['EURUSDTM'] },
-      { venue: 'WEEX', tag: 'Bonds', natives: ['BUNDUSDT'] },
+    expect(_getAssetClassLedgerForTest()!.labels).toEqual([
+      expect.objectContaining({ venue: 'ASTER', label: 'symbolType:2', by: 'none', natives: ['NEWUSDT'] }),
+      expect.objectContaining({ venue: 'KUCOIN', label: 'FOREX', by: 'word', natives: ['EURUSDTM'] }),
+      expect.objectContaining({ venue: 'WEEX', label: 'Bonds', by: 'none', natives: ['BUNDUSDT'] }),
     ]);
     for (const v of ['ASTER', 'KUCOIN', 'WEEX']) expect(_getAssetClassLedgerForTest()!.failed).not.toContain(v);
 
@@ -505,7 +508,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     });
     await _warmForTest();
     expect(getAssetClass('EURUSD', 'PHEMEX')).toBe('FX'); // the label's word
-    expect(_getAssetClassLedgerForTest()!.unmapped).toEqual([{ venue: 'PHEMEX', tag: 'Forex', natives: ['EURUSDUSDT'] }]);
+    expect(_getAssetClassLedgerForTest()!.labels).toEqual([expect.objectContaining({ venue: 'PHEMEX', label: 'Forex', by: 'word', natives: ['EURUSDUSDT'] })]);
     expect(_getAssetClassLedgerForTest()!.failed).not.toContain('PHEMEX');
 
     _clearAssetClassCache();

@@ -14,7 +14,9 @@
  *  - ONE RULE FOR LABELS (OPS-ASSET-CLASS-TOTALITY-W3). `settleLabels` says what an exchange's label
  *    means: its row in `VENUE_TAG_CLASS` (market-sessions-constants), else its word, checked against the
  *    other exchanges' lists, else their vote, else nothing: a coin under an undecided label is what most
- *    other exchanges list it as. A new label needs no code; one without a row is in the ledger.
+ *    other exchanges list it as, else its static name's class, else `'UNKNOWN'`, which claims nothing (no
+ *    session note, no Tier 3). A new label needs no code, and it keeps its meaning while a list behind that
+ *    is missing.
  *  - REFINEMENT. A level-1/0 tag (Bybit `stock`, Bitget `isRwa`) borrows the most specific level-2
  *    class another venue gives the same underlying — exact bare first, then `refineForms`. Refinement
  *    only ever picks a CLASS; it never decides TradFi vs crypto.
@@ -28,9 +30,9 @@
  *    detectors are keyed by every `ExchangeId`: tsc refuses a venue without its own detector, so no
  *    venue is read only through the union (XT, HTX and Phemex each sent TradFi books to the CRYPTO
  *    floor that way). The union remains the fallback for instruments a venue leaves without a record.
- *  - LEDGER. Every snapshot carries `ledger`: `unmapped`, `conflicts`, `lost`, `collisions` and the
- *    failed venues. `src/scripts/asset-class-totality.ts` builds its own snapshot from a live read of
- *    the active venues and turns that ledger into the daily canary's verdict.
+ *  - LEDGER. Every snapshot carries `ledger`: `labels` (each label, its class and what settled it),
+ *    `conflicts`, `lost`, `collisions` and the failed venues. `src/scripts/asset-class-totality.ts` builds its
+ *    own snapshot from a live read of the active venues and turns that ledger into the daily canary's verdict.
  *
  * Degradation (unchanged): live snapshot → kept (stale) snapshot → STATIC_ASSET_CLASS_MAP floor.
  * Per-venue fail-open: one venue down never blocks classification. The read path is SYNC over the
@@ -327,7 +329,7 @@ function evidenceFor(listings: Listings, venue: FieldVenue, contracts: readonly 
 }
 
 /** At least 3 coins, and 90 % of them. */
-const oneSided = (n: number, of: number) => of >= 3 && n / of >= 0.9;
+export const oneSided = (n: number, of: number) => of >= 3 && n / of >= 0.9;
 
 /**
  * A word stands unless the lists speak against it: more of its coins are crypto elsewhere, a pre-market label has
@@ -356,7 +358,8 @@ export interface SettledLabel {
   /** null = undecided. */
   cls: AssetClass | null;
   level: TagLevel;
-  by: 'row' | 'word' | 'vote' | 'none';
+  /** `held`: an earlier word or vote, kept while a list it was decided on is missing. */
+  by: 'row' | 'word' | 'vote' | 'held' | 'none';
   natives: string[];
   /** Its coins that other venues list: all, those on its side of crypto / TradFi, those on the other (undecided: TradFi, crypto). */
   found: number;
@@ -364,15 +367,25 @@ export interface SettledLabel {
   against: number;
 }
 
+/** What a word or a vote decided, and the venues whose lists were at hand. */
+interface LabelDecision extends TagClass { venue: FieldVenue; lists: readonly FieldVenue[] }
+/** `<venue> <label>` → its decision. Each build hands them to the next, in memory only. */
+export type LabelDecisions = ReadonlyMap<string, LabelDecision>;
+
 /**
  * What every label means — one rule for all venues, in no order of venues or contracts. A row wins. Words are
  * judged all at once, against the rows and each other's words; then each label without one is voted on by the
  * rows and the words that stood. A label that a vote settled never votes: two unknown labels can't prove each other.
+ *
+ * `prior`: what the last build decided. A word or a vote is kept while a list it was decided on is missing and the
+ * coins still found don't speak against it, so a failed fetch changes no label's answer. With all of those lists at
+ * hand it is judged afresh.
  */
 export function settleLabels(
   records: Partial<Record<FieldVenue, readonly VenueRecord[]>>,
   rows: LabelRows = VENUE_TAG_CLASS,
-): { labels: SettledLabel[]; of: ReadonlyMap<VenueRecord, { label: SettledLabel; level: TagLevel }> } {
+  prior: LabelDecisions = new Map(),
+): { labels: SettledLabel[]; of: ReadonlyMap<VenueRecord, { label: SettledLabel; level: TagLevel; votes: boolean }>; decisions: LabelDecisions } {
   interface Group { venue: FieldVenue; label: string; row?: TagClass; word: LabelWord | null; contracts: VenueRecord[] }
   const groups: Group[] = [];
   const classOpen = new Set<VenueRecord>();
@@ -404,34 +417,49 @@ export function settleLabels(
     return listings;
   };
 
+  const here = FIELD_VENUES.filter((v) => (records[v]?.length ?? 0) > 0);
+  const decisions = new Map([...prior].filter(([, d]) => !here.includes(d.venue))); // its own list is missing: kept for its return
+  const answers = new Map<Group, { e: Evidence; by: SettledLabel['by']; says: TagClass | null }>();
+  const decide = (g: Group, by: 'word' | 'vote', e: Evidence, now: TagClass | null): void => {
+    const key = `${g.venue} ${g.label}`;
+    const had = prior.get(key);
+    const against = had?.cls === 'CRYPTO' ? e.tradfi > e.crypto : e.crypto > e.tradfi;
+    const held = had !== undefined && !against && had.lists.some((v) => !here.includes(v));
+    const says: LabelDecision | null = held ? had : now && { venue: g.venue, cls: now.cls, level: now.level, lists: here };
+    if (says) decisions.set(key, says);
+    answers.set(g, { e, by: held ? 'held' : says ? by : 'none', says });
+  };
   const claims = listingsBy((g) => g.row ?? g.word);
-  const words = new Map<Group, { e: Evidence; says: TagClass | null }>();
   for (const g of groups) {
     if (!g.word) continue;
     const e = evidenceFor(claims, g.venue, g.contracts);
-    words.set(g, { e, says: judgeWord(g.word, e) });
+    decide(g, 'word', e, judgeWord(g.word, e));
   }
-  const voters = listingsBy((g) => g.row ?? words.get(g)?.says);
+  const voters = listingsBy((g) => g.row ?? answers.get(g)?.says); // taken before the votes: a vote never votes
+  for (const g of groups) {
+    if (g.row || g.word) continue;
+    const e = evidenceFor(voters, g.venue, g.contracts);
+    decide(g, 'vote', e, judgeVote(e));
+  }
 
   const labels: SettledLabel[] = [];
-  const of = new Map<VenueRecord, { label: SettledLabel; level: TagLevel }>();
+  const of = new Map<VenueRecord, { label: SettledLabel; level: TagLevel; votes: boolean }>();
   for (const g of groups) {
-    const e = words.get(g)?.e ?? evidenceFor(voters, g.venue, g.contracts);
-    const says = g.row ?? (g.word ? words.get(g)!.says : judgeVote(e));
+    const { e, by, says } = answers.get(g) ?? { e: evidenceFor(voters, g.venue, g.contracts), by: 'row' as const, says: g.row! };
     const label: SettledLabel = {
       venue: g.venue,
       label: g.label,
       cls: says?.cls ?? null,
       level: says?.level ?? 0,
-      by: says ? (g.row ? 'row' : g.word ? 'word' : 'vote') : 'none',
+      by,
       natives: g.contracts.map((r) => r.native),
       found: e.found,
       ...(says?.cls === 'CRYPTO' ? { for: e.crypto, against: e.tradfi } : { for: e.tradfi, against: e.crypto }),
     };
     labels.push(label);
-    for (const r of g.contracts) of.set(r, { label, level: classOpen.has(r) ? 0 : label.level });
+    for (const r of g.contracts) of.set(r, { label, level: classOpen.has(r) ? 0 : label.level, votes: !!(g.row ?? g.word) });
   }
-  return { labels, of };
+  return { labels, of, decisions };
 }
 
 // ── Detectors (one per field venue; each reads the venue's own per-instrument field) ──
@@ -666,12 +694,15 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
 interface ResolvedRecord extends VenueRecord {
   venue: FieldVenue;
   /** CRYPTO or the refined TradFi class. Under an undecided label (`flag` null): what the other venues list the
-   *  coin as, else its static name's class, else null. */
-  cls: AssetClass | null;
+   *  coin as, else its static name's class, else `'UNKNOWN'`. */
+  cls: AssetClass | 'UNKNOWN';
   /** The level of the venue's OWN tag (refinement never raises it). */
   level: TagLevel;
 }
 type DecidedRecord = ResolvedRecord & { cls: AssetClass };
+
+/** What the engine answers: a class, `'UNKNOWN'` (listed, but nothing says what it is), or null (nobody lists it). */
+export type AssetClassAnswer = AssetClass | 'UNKNOWN' | null;
 
 export interface VenueLedger {
   tradfi: number;
@@ -690,11 +721,11 @@ export interface AssetClassLedger {
   probedAt: number;
   /** Field venues whose fetch failed this build. */
   failed: ExchangeId[];
-  /** Labels with no `VENUE_TAG_CLASS` row (`settleLabels` read their word, or the other venues' lists). */
-  unmapped: Array<{ venue: ExchangeId; tag: string; natives: string[] }>;
+  /** Every label: what it means, what settled it, and what the other venues' lists say about its coins. */
+  labels: SettledLabel[];
   /** Venues disagreeing about one underlying (the own record / first venue kept). */
   conflicts: Array<{ key: string; kind: 'level2' | 'refine' | 'crypto-vs-tradfi'; classes: Array<{ venue: ExchangeId; cls: AssetClass }> }>;
-  lost: Array<{ venue: ExchangeId; native: string; expected: AssetClass; got: AssetClass | null }>;
+  lost: Array<{ venue: ExchangeId; native: string; expected: AssetClass; got: AssetClassAnswer }>;
   collisions: Array<{ venue: ExchangeId; bare: string; natives: string[] }>;
   venues: Partial<Record<ExchangeId, VenueLedger>>;
 }
@@ -708,6 +739,10 @@ export interface AssetClassSnapshot {
   exactCrypto: Set<string>;
   /** Bare → class of the first venue (tag-table order) listing it as TradFi. */
   exactTradFi: Map<string, AssetClass>;
+  /** Bares listed under a label nobody can read, for which nothing else names a class. */
+  undecided: Set<string>;
+  /** What the labels' words and votes decided, for the next build. */
+  decisions: LabelDecisions;
   ledger: AssetClassLedger;
   probedAt: number;
 }
@@ -742,15 +777,16 @@ function pickClass(hits: ReadonlyArray<{ venue: FieldVenue; cls: AssetClass }>):
 
 /**
  * Pure: per-venue records → snapshot (label → class, refinement, union, ledger). `failed` names the
- * field venues whose fetch failed; they simply contribute nothing. `rows`: see `settleLabels`.
+ * field venues whose fetch failed; they simply contribute nothing. `rows`, `prior`: see `settleLabels`.
  */
 export function buildAssetClassSnapshot(
   records: Partial<Record<FieldVenue, readonly VenueRecord[]>>,
   failed: readonly ExchangeId[] = [],
   probedAt: number = Date.now(),
   rows: LabelRows = VENUE_TAG_CLASS,
+  prior: LabelDecisions = new Map(),
 ): AssetClassSnapshot {
-  const ledger: AssetClassLedger = { probedAt, failed: [...failed], unmapped: [], conflicts: [], lost: [], collisions: [], venues: {} };
+  const ledger: AssetClassLedger = { probedAt, failed: [...failed], labels: [], conflicts: [], lost: [], collisions: [], venues: {} };
   const byNative = new Map<FieldVenue, Map<string, ResolvedRecord>>();
   const byBare = new Map<FieldVenue, Map<string, ResolvedRecord>>();
   const all: DecidedRecord[] = [];
@@ -758,8 +794,8 @@ export function buildAssetClassSnapshot(
   const voters: DecidedRecord[] = []; // under a label that its row or its word settled
 
   // 1. Label → class.
-  const settled = settleLabels(records, rows);
-  for (const l of settled.labels) if (l.by !== 'row') ledger.unmapped.push({ venue: l.venue, tag: l.label, natives: l.natives });
+  const settled = settleLabels(records, rows, prior);
+  ledger.labels = settled.labels;
   for (const venue of FIELD_VENUES) {
     const recs = records[venue];
     if (!recs) continue;
@@ -768,16 +804,16 @@ export function buildAssetClassSnapshot(
     const vl: VenueLedger = { tradfi: 0, crypto: 0, lost: 0, collisions: 0, shadowed: 0, denied: 0 };
     for (const r of recs) {
       if (nat.has(r.native)) continue; // a venue listing the same instrument twice
-      const { label: { label: tag, cls, by }, level } = settled.of.get(r)!;
+      const { label: { label: tag, cls }, level, votes } = settled.of.get(r)!;
       let rr: ResolvedRecord;
       if (cls === null) {
-        rr = { ...r, venue, flag: null, tag, cls, level };
+        rr = { ...r, venue, flag: null, tag, cls: 'UNKNOWN', level };
         undecided.push(rr);
       } else {
         const decided: DecidedRecord = { ...r, venue, flag: sideOf(cls), tag, cls, level };
         vl[cls === 'CRYPTO' ? 'crypto' : 'tradfi']++;
         all.push(decided);
-        if (by !== 'vote') voters.push(decided);
+        if (votes) voters.push(decided);
         rr = decided;
       }
       nat.set(r.native, rr);
@@ -835,8 +871,8 @@ export function buildAssetClassSnapshot(
   for (const r of undecided) {
     const { crypto, tradfi } = listedElsewhere(listings, r.venue, r.bare);
     if (crypto > tradfi.length) r.cls = 'CRYPTO';
-    else if (tradfi.length > crypto) r.cls = coinClass(tradfi);
-    else r.cls = staticSeed([r.bare, ...refineForms(r.bare).filter((f) => !isDenied(f))]);
+    else if (tradfi.length > crypto) r.cls = coinClass(tradfi)!;
+    else r.cls = staticSeed([r.bare, ...refineForms(r.bare).filter((f) => !isDenied(f))]) ?? 'UNKNOWN';
   }
 
   // 3. The cross-venue union (no-own-record lookups).
@@ -852,7 +888,11 @@ export function buildAssetClassSnapshot(
     }
   }
 
-  const snap: AssetClassSnapshot = { byNative, byBare, exactCrypto, exactTradFi, ledger, probedAt };
+  const snap: AssetClassSnapshot = {
+    byNative, byBare, exactCrypto, exactTradFi,
+    undecided: new Set(undecided.filter((r) => r.cls === 'UNKNOWN').map((r) => r.bare)),
+    decisions: settled.decisions, ledger, probedAt,
+  };
 
   // 4. Lost — every reachable TradFi instrument must resolve, through its own coin, to its class.
   for (const r of all) {
@@ -881,7 +921,7 @@ function ownRecord(s: AssetClassSnapshot, venue: ExchangeId, sym: string): Resol
   return toNative ? s.byNative.get(venue)?.get(toNative(sym)) : s.byBare.get(venue)?.get(sym);
 }
 
-function classifyIn(s: AssetClassSnapshot, sym: string, venue?: ExchangeId): AssetClass | null {
+function classifyIn(s: AssetClassSnapshot, sym: string, venue?: ExchangeId): AssetClassAnswer {
   if (isDenied(sym)) return 'CRYPTO';
   const own = venue ? ownRecord(s, venue, sym) : undefined;
   if (own) return own.cls;                       // the venue's own record decides
@@ -891,7 +931,9 @@ function classifyIn(s: AssetClassSnapshot, sym: string, venue?: ExchangeId): Ass
     const c = s.exactTradFi.get(k);
     if (c) return c;
   }
-  return staticSeed([sym, ...forms]);
+  const seed = staticSeed([sym, ...forms]);
+  if (seed) return seed;
+  return [sym, ...forms].some((k) => s.undecided.has(k)) ? 'UNKNOWN' : null; // listed, but nobody can say what it is
 }
 
 /** HL contracts the last read left out because they had no name yet, and the listing that last led to a new read. */
@@ -921,7 +963,7 @@ export async function warmAssetClasses(): Promise<void> {
   warmInflight ??= (async () => {
     try {
       const { records, failed } = await collectVenueRecords();
-      const next = buildAssetClassSnapshot(records, failed);
+      const next = buildAssetClassSnapshot(records, failed, Date.now(), VENUE_TAG_CLASS, snapshot?.decisions);
       if (next.exactTradFi.size > 0 || next.exactCrypto.size > 0 || !snapshot) snapshot = next;
     } catch (e) {
       console.warn(`[asset-class] warm failed (keeping prior snapshot): ${e instanceof Error ? e.message : e}`);
@@ -957,24 +999,25 @@ export async function collectVenueRecords(
 /**
  * SYNC: the AssetClass of a coin on a venue — `'CRYPTO'` when there is crypto evidence (the
  * venue's own record, an exact crypto listing elsewhere, the deny-list), a TradFi class when there
- * is TradFi evidence, `null` when nothing knows the coin. Reads the pre-warmed snapshot (cold ⇒ the
- * STATIC seed floor). Never throws. With no venue, only the cross-venue union applies.
+ * is TradFi evidence, `'UNKNOWN'` when it is listed only under labels nobody can read, `null` when nobody
+ * lists it. Reads the pre-warmed snapshot (cold ⇒ the STATIC seed floor). Never throws. With no venue, only
+ * the cross-venue union applies.
  */
-export function getAssetClass(coin: string, venue?: ExchangeId): AssetClass | null {
+export function getAssetClass(coin: string, venue?: ExchangeId): AssetClassAnswer {
   const sym = String(coin).toUpperCase().trim();
   if (!snapshot) return isDenied(sym) ? 'CRYPTO' : staticSeed([sym, ...refineForms(sym).filter((f) => !isDenied(f))]);
   return classifyIn(snapshot, sym, venue);
 }
 
 /** Pure: `getAssetClass` against a GIVEN snapshot — the census/check path (serving reads the warm one). */
-export function assetClassIn(snap: AssetClassSnapshot, coin: string, venue?: ExchangeId): AssetClass | null {
+export function assetClassIn(snap: AssetClassSnapshot, coin: string, venue?: ExchangeId): AssetClassAnswer {
   return classifyIn(snap, String(coin).toUpperCase().trim(), venue);
 }
 
 /** SYNC: the TradFi class of a coin on a venue, or null when it is crypto / unknown (`classifyAsset`'s read). */
 export function getTradFiClass(coin: string, venue?: ExchangeId): AssetClass | null {
   const c = getAssetClass(coin, venue);
-  return c === null || c === 'CRYPTO' ? null : c;
+  return c === null || c === 'CRYPTO' || c === 'UNKNOWN' ? null : c;
 }
 
 // ── Test seams (never call in production) ──
@@ -987,7 +1030,7 @@ export function _getAssetClassLedgerForTest(): AssetClassLedger | null {
 /** Test-only: build the snapshot NOW from the active detectors, bypassing the env + TTL guards. */
 export async function _warmForTest(): Promise<void> {
   const { records, failed } = await collectVenueRecords();
-  snapshot = buildAssetClassSnapshot(records, failed);
+  snapshot = buildAssetClassSnapshot(records, failed, Date.now(), VENUE_TAG_CLASS, snapshot?.decisions);
 }
 
 /** Full reset: snapshot + inflight + detector overrides. */

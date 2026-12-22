@@ -12,7 +12,8 @@
  * Degradation is the engine's: live snapshot → stale snapshot → STATIC seed floor.
  * Floor (OPS-ASSET-CLASS-TOTALITY-W2: the exchange's own evidence, no typed list): a coin
  * the engine knows nothing about is 'UNKNOWN' when Hyperliquid lists it on its stock dex
- * (renders NO caveat — never assert a class we cannot substantiate), else 'CRYPTO'.
+ * (renders NO caveat — never assert a class we cannot substantiate), else 'CRYPTO'. The
+ * engine's own 'UNKNOWN' (listed, but only under labels nobody can read) passes through.
  * `resolveAssetClass` NEVER throws.
  */
 import { readHlMarketListing } from './adapters/hyperliquid.js';

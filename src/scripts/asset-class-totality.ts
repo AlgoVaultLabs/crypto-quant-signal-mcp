@@ -18,10 +18,11 @@
  *            Run daily by `ops/monitoring/tier-misclassification-canary.sh` in the app container.
  *
  * Verdict (the LAST stdout line): `ASSET_CLASS_TOTALITY_VERDICT=PASS|FAIL|INDETERMINATE`, exit
- * 0/1/3. FAIL = any lost instrument, bare collision, unmapped tag, or tier↔class mismatch — one
- * `FAIL <kind> venue=… tag=… action=…` line each. INDETERMINATE = a venue fetch failed or the
- * public endpoint could not be read or parsed: nothing was verified, so nothing may page. Callers
- * gate on the TOKEN, never the exit code.
+ * 0/1/3. FAIL = any lost instrument, bare collision, tier↔class mismatch, label that nothing settles
+ * (`label-undecided`) or row that the other exchanges' lists contradict (`label-contradicted`) — one
+ * `FAIL <kind> venue=… tag=… action=…` line each. A label settled without a row is news, not a finding:
+ * one `label …` line. INDETERMINATE = a venue fetch failed or the public endpoint could not be read or
+ * parsed: nothing was verified, so nothing may page. Callers gate on the TOKEN, never the exit code.
  */
 import { renameSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
@@ -30,6 +31,7 @@ import {
   buildAssetClassSnapshot,
   collectVenueRecords,
   FIELD_VENUES,
+  oneSided,
   type AssetClassSnapshot,
   type VenueRecord,
 } from '../lib/asset-class-detection.js';
@@ -78,8 +80,18 @@ export function evaluateTotality(snap: AssetClassSnapshot, perf: PerformancePubl
   for (const x of L.collisions) {
     fails.push(`FAIL collision venue=${x.venue} bare=${x.bare} natives=${x.natives.join(',')} action=two ${x.venue} instruments share one bare; fix the ${x.venue} keying`);
   }
-  for (const x of L.unmapped) {
-    fails.push(`FAIL unmapped venue=${x.venue} tag=${JSON.stringify(x.tag)} n=${x.natives.length} natives=${sample(x.natives)} action=add a VENUE_TAG_CLASS row for ${x.venue} ${JSON.stringify(x.tag)}`);
+  for (const l of L.labels) {
+    const tag = JSON.stringify(l.label);
+    const at = `venue=${l.venue} tag=${tag}`;
+    const n = l.natives.length;
+    if (l.by === 'none') {
+      fails.push(`FAIL label-undecided ${at} n=${n} found=${l.found} tradfi=${l.for} crypto=${l.against} natives=${sample(l.natives)} action=add a VENUE_TAG_CLASS row for ${l.venue} ${tag}`);
+    } else if (l.by !== 'row') {
+      lines.push(`label ${at} class=${l.cls} level=${l.level} by=${l.by} n=${n} found=${l.found} for=${l.for} against=${l.against}`);
+    } else if (oneSided(l.against, l.found)) {
+      const other = l.cls === 'CRYPTO' ? 'TradFi' : 'crypto';
+      fails.push(`FAIL label-contradicted ${at} class=${l.cls} n=${n} found=${l.found} against=${l.against} natives=${sample(l.natives)} action=the other exchanges list its coins as ${other}; check the VENUE_TAG_CLASS row for ${l.venue} ${tag}`);
+    }
   }
 
   if (perf === null) {
@@ -93,7 +105,7 @@ export function evaluateTotality(snap: AssetClassSnapshot, perf: PerformancePubl
         for (const [coin, a] of Object.entries(e.byAsset ?? {})) {
           if (a.tier !== 2 && a.tier !== 4) continue;
           const c = assetClassIn(snap, coin, ex as ExchangeId);
-          if (c && c !== 'CRYPTO') {
+          if (c && c !== 'CRYPTO' && c !== 'UNKNOWN') {
             fails.push(`FAIL tier-not3-tradfi venue=${ex} coin=${coin} tier=${a.tier} class=${c} n=${a.count ?? 0} action=the venue records ${coin} as ${c}; its tier must follow`);
           }
         }

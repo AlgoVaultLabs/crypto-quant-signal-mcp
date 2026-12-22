@@ -348,9 +348,10 @@ export function latestHolidayYear(): number {
  *
  * The asset-class engine's seed floor: read when no venue snapshot is warm, when
  * no venue lists the coin at all, and as the last refinement source for a venue
- * tag that names no class (HL xyz). A symbol absent here with no venue evidence
- * is a coin, except on HL's `xyz` dex, where it resolves to `UNKNOWN` (renders NO
- * caveat) — fail-safe: we never assert a session state we can't substantiate.
+ * tag that names no class (HL xyz) or that nobody can read. A symbol absent here
+ * that no venue lists is a coin, except on HL's `xyz` dex. There, and under a tag
+ * nobody can read, it resolves to `UNKNOWN` (renders NO caveat) — fail-safe: we
+ * never assert a session state we can't substantiate.
  *
  * MAINTENANCE
  * - Verify quarterly against live `GET fapi.binance.com/fapi/v1/exchangeInfo`
