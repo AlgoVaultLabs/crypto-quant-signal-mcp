@@ -61,9 +61,10 @@ const STATE = routeStateOf('deepseek-harness');
 
 /** The hand-authored producer and the fixture, which hold the steps whatever the state, then the pages. */
 const SURFACES = ['src/lib/integrations-data/mcp-clients.ts', 'tests/fixtures/mcp-usage-html-pre-refactor.txt', ...PAGES];
-/** Links and code as plain words, so one phrase finds the safe line in markdown and in HTML. */
+/** Links and code as plain words, so one phrase finds the safe line in markdown and in HTML. The
+ *  tutorial page's renderer curls the apostrophe of "DeepSeek Harness's guide"; the source has it straight. */
 const visible = (body: string): string =>
-  body.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>]*>|`/g, '').replace(/\s+/g, ' ');
+  body.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>]*>|`/g, '').replace(/\u2019/g, '\'').replace(/\s+/g, ' ');
 const SAFE_LINE = visible(safeLines(MCP_CLIENTS.entries.find((e) => e.slug === 'deepseek-harness')!, STATE, 'docs').line);
 
 /**
