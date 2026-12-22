@@ -630,6 +630,9 @@ export function checkLandingGrid(html, projection, regions) {
 // old copy went stale: menu steps, a former product name on its own, a wrong install link, a row that
 // nothing re-reads. `ops/client-copy-exemptions.json` holds what they let through, each with its reason.
 
+// check-hold-billing-claims.mjs reads this file with regexes of its own: a slash-star inside a string, or an
+// odd quote inside a regex, hides the lines after it. So quotes in the regexes below are \x22, \x27 and \x60.
+
 /** The rows. A page renders their text, so an exemption on this path covers that text on every page. */
 export const ROWS_FILE = 'src/lib/integrations-data/mcp-clients.ts';
 export const README_ROWS_FILE = 'src/lib/integrations-data/readme-mcp-clients.ts';
@@ -644,7 +647,7 @@ const NAME_SOURCES = [
 /** Pages whose text has a source this repo does not hold. */
 const OUTSIDE_SOURCES = [
   [/^landing\/(?:index|how-it-works)\.html$/, 'the vault\'s Design/**/*.jsx'],
-  [/^landing\/integrations\/(?:crewai|langchain|llamaindex)\.html$/, 'algovault-skills docs/integrations/*.md'],
+  [/^landing\/integrations\/(?:crewai|langchain|llamaindex)\.html$/, 'algovault-skills docs/integrations/<name>.md'],
 ];
 
 /**
@@ -666,7 +669,7 @@ export function readerBlocks(src, path) {
   /** Tags out, code in backticks, one line per block. */
   const plain = (html) => html
     .replace(/<(?:br|hr)\b[^>]*>/gi, '\n')
-    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, c) => `\`${c.replace(/<[^>]*>/g, '').replace(/`/g, '')}\``)
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, c) => `\`${c.replace(/<[^>]*>/g, '').replace(/\x60/g, '')}\``)
     .replace(/<\/?(?:a|abbr|b|cite|em|i|kbd|mark|q|s|small|span|strong|sub|sup|u)\b[^>]*>/gi, '')
     .replace(/<\/?[a-z][^>]*>/gi, '\n');
 
@@ -690,14 +693,14 @@ export function readerBlocks(src, path) {
     return out;
   }
 
-  const prose = text.replace(/^([ \t]*)(```|~~~)[^\n]*\n([\s\S]*?)^\1\2[ \t]*$/gm, (_, _i, _f, code) => { add(code); return '\n'; });
+  const prose = text.replace(/^([ \t]*)(\x60{3}|~~~)[^\n]*\n([\s\S]*?)^\1\2[ \t]*$/gm, (_, _i, _f, code) => { add(code); return '\n'; });
   for (const block of prose
     .replace(/^[ \t]*>[ \t]?/gm, '')
     .replace(/\n(?=[ \t]*(?:[-*+] |\d+[.)] |#|\|))/g, '\n\n')
     .split(/\n[ \t]*\n/)) {
     for (const cell of /^[ \t]*\|/.test(block) ? block.split(/(?<!\\)\|/) : [block]) {
       const spans = [];
-      add(plain(cell.replace(/`[^`\n]+`/g, (c) => `\u0000${spans.push(c) - 1}\u0000`)
+      add(plain(cell.replace(/\x60[^\x60\n]+\x60/g, (c) => `\u0000${spans.push(c) - 1}\u0000`)
         .replace(/!?\[([^\]]*)\]\([^)\s]*(?:\s"[^"]*")?\)/g, '$1')
         .replace(/\*{1,3}|(?<![A-Za-z0-9])_{1,3}(?=\S)|(?<=\S)_{1,3}(?![A-Za-z0-9])/g, '')
         .replace(/\n/g, ' '))
@@ -734,7 +737,7 @@ const firstWords = (s) => s.split(/[.;:!?|),]/)[0].trim().split(' ').slice(0, 4)
  * @param {string} block @param {{clients: string[], ofClient?: boolean}} about @returns {string[]}
  */
 export function menuSteps(block, { clients, ofClient = false }) {
-  const text = block.replace(/`[^`]*`/g, '``');
+  const text = block.replace(/\x60[^\x60]*\x60/g, '``');
   const out = [];
   const parts = text.split(ARROW_RE);
   for (let i = 0; i + 1 < parts.length; i++) {
@@ -790,7 +793,7 @@ export function renameClients(src, path, names, exemptTexts = []) {
   const keep = [];
   const mark = (re) => { for (const m of src.matchAll(re)) keep.push([m.index, m.index + m[0].length]); };
   const gap = '(?:\\s|&nbsp;|<[^>]*>|[*_`])*';
-  const loose = (s) => s.split(/\s+/).map((w) => escapeRe(w.replace(/`/g, '')).replace(/&/g, '&(?:amp;)?')).join(gap.replace(/\*$/, '+'));
+  const loose = (s) => s.split(/\s+/).map((w) => escapeRe(w.replace(/\x60/g, '')).replace(/&/g, '&(?:amp;)?')).join(gap.replace(/\*$/, '+'));
   if (/\.html?$/.test(path) || /\.(?:md|txt)$/.test(path)) mark(/<!--[\s\S]*?-->/g);
   if (/\.html?$/.test(path)) {
     for (const m of src.matchAll(/<script\b([^>]*)>[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>/gi)) {
@@ -845,14 +848,14 @@ export function installLinks(src, path, starts) {
   };
   for (const m of text.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) consider((m[1] ?? m[2]).trim(), true);
   for (const m of text.matchAll(/\]\(([^)\s]+)/g)) consider(m[1], true);
-  for (const m of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\\]+/gi)) consider(m[0], false);
+  for (const m of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s\x22\x27\x60<>)\\]+/gi)) consider(m[0], false);
   return [...links];
 }
 
 /** What is wrong with one install link on a page whose own address is `want`. */
 export function installLinkProblems(url, want) {
   const values = linkValues(url).join('\n');
-  const addresses = [...new Set(values.match(/[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>\\]+/gi) ?? [])];
+  const addresses = [...new Set(values.match(/[a-z][a-z0-9+.-]*:\/\/[^\s\x22\x27\x60<>\\]+/gi) ?? [])];
   const out = [];
   if (!addresses.length) out.push('carries no server address');
   for (const a of addresses) if (a !== want) out.push(`installs ${a}, and this page's address is ${want}`);
@@ -1150,7 +1153,7 @@ function selfTest() {
     ['no list', {}], ['no reason', { exemptions: [{ path: D, rule: 'menu-step', text: 'x' }] }],
     ['a blank reason', { exemptions: [{ path: D, rule: 'menu-step', text: 'x', reason: ' ' }] }],
     ['an unknown rule', { exemptions: [{ path: D, rule: 'menus', text: 'x', reason: 'x' }] }],
-    ['a wildcard path', { exemptions: [{ path: 'landing/*.html', rule: 'menu-step', text: 'x', reason: 'x' }] }],
+    ['a wildcard path', { exemptions: [{ path: 'landing/faq*.html', rule: 'menu-step', text: 'x', reason: 'x' }] }],
   ]) {
     mustFire++;
     if (!readExemptions(doc).problem) fails.push(`an exemption file with ${what} must be INDETERMINATE`);
