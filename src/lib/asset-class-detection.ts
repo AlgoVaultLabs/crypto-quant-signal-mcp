@@ -183,6 +183,12 @@ const _everyVenueDecoded: [Undecoded] extends [never] ? true : Undecoded = true;
 const _fieldVenuesAreExchanges: readonly ExchangeId[] = FIELD_VENUES;
 void _everyVenueDecoded; void _fieldVenuesAreExchanges;
 
+/** The exchange's own name for the coin's contract, or null where the coin's name alone doesn't give it (HL: its
+ *  listing decides, see `resolveHlMarket`). The way back is `venueRecord(…).bare`. */
+export function venueNativeName(venue: ExchangeId, coin: string): string | null {
+  return VENUE_KEYING[venue].native?.(coin) ?? null;
+}
+
 export function isFieldVenue(v: string): v is FieldVenue {
   return Object.prototype.hasOwnProperty.call(VENUE_TAG_CLASS, v);
 }

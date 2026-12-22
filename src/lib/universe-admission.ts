@@ -46,17 +46,30 @@ export type StatusFields = Readonly<Record<string, unknown>>;
 /** Venue symbol → status record. */
 export type StatusMap = ReadonlyMap<string, StatusFields>;
 
-interface StatusDeclaration {
-  /** The venue endpoint carrying the status, or `null` when it is INLINE in the universe payload. */
-  url: string | null;
-  /** payload → symbol-keyed status. PURE; throws on an unrecognisable payload. */
+/** An exchange's own contract list, as the listing gate reads it (OPS-ASSET-CLASS-TOTALITY-W2, `venue-listing.ts`).
+ *  Every exchange the tools serve declares one: without it this file does not compile. */
+interface ContractList {
+  /** payload → symbol-keyed records. PURE; throws on an unrecognisable payload. */
   parse: (payload: unknown) => Map<string, StatusFields>;
+  /** How long a fetched list, and the statuses on it, stay valid in a long-lived process. Statuses change rarely. */
+  cacheTtlMs: number;
+  /** true = the exchange says this contract is gone for good. A pause, a closed session or a later start is not. */
+  isDelisted: (fields: StatusFields, nowMs: number) => boolean;
+  /** false = this payload is only part of the list. Left out where the exchange always answers in one piece. */
+  isWhole?: (payload: unknown) => boolean;
+  /** Addresses of contracts the exchange keeps out of its main answer. Only the gate reads them. */
+  alsoAt?: readonly string[];
+}
+
+/** Where a status is served: at its own endpoint, which is then the list too, or `null` when it is INLINE in the
+ *  universe payload, and then the gate needs an address of its own. */
+type StatusAddress = { url: string } | { url: null; gateUrl: string };
+
+interface StatusDeclaration extends ContractList {
   /** true = tradeable · false = the venue says off · null = field absent / unknown value. */
   isTradeable: (fields: StatusFields, nowMs: number) => boolean | null;
   /** The predicate in words — logged, and asserted by the tests. */
   describe: string;
-  /** How long a fetched status stays valid in a long-lived process. Statuses change rarely. */
-  cacheTtlMs: number;
   /** R0-measured exclusion share of this venue's universe, for the circuit. */
   measuredShare: number;
   /** OPS-VENUE-MARKET-CLOSED-W1. Present only where MEASURED: the `status` values under which the venue refuses
@@ -74,11 +87,12 @@ export interface ReadRefusal {
 }
 
 export type AdmissionSource =
-  | ({ kind: 'flags' } & StatusDeclaration)
-  | ({ kind: 'status_field' } & StatusDeclaration)
-  | ({ kind: 'listing' } & StatusDeclaration)
-  | { kind: 'legacy_oi_positive'; describe: string; measuredShare: number }
-  | { kind: 'none'; reason: string }
+  | ({ kind: 'flags' } & StatusDeclaration & StatusAddress)
+  | ({ kind: 'status_field' } & StatusDeclaration & StatusAddress)
+  | ({ kind: 'listing' } & StatusDeclaration & StatusAddress)
+  /** `list`: Hyperliquid's list is the adapter's own (`readHlMarketListing`), which also decides its names. */
+  | { kind: 'legacy_oi_positive'; describe: string; measuredShare: number; list: 'hl_markets' }
+  | ({ kind: 'none'; reason: string; gateUrl: string } & ContractList)
   | { kind: 'retired'; reason: string };
 
 export type StatusKind = Extract<AdmissionSource, { url: string | null }>;
@@ -168,18 +182,23 @@ function enumerated(value: unknown, on: readonly unknown[], off: readonly unknow
 
 // Binance-futures symbol status enum (Aster is a Binance fork and serves the same set).
 const BINANCE_OFF = ['PENDING_TRADING', 'PRE_DELIVERING', 'DELIVERING', 'DELIVERED', 'PRE_SETTLE', 'SETTLING', 'CLOSE'] as const;
+// What a delisted perpetual reads there: SETTLING once its delivery date has passed (all 144 on Binance and 65 on Aster
+// on 2026-12-22), or DELIVERED.
+const BINANCE_GONE: readonly unknown[] = ['SETTLING', 'DELIVERED'];
 
 export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = {
   HL: {
     kind: 'legacy_oi_positive',
     describe: 'notionalOI_usd > 0 (the pre-wave fetchHL filter; measured ≡ meta isDelisted, 56 of 234, mismatch 0)',
     measuredShare: 56 / 234,
+    list: 'hl_markets',
   },
   BINANCE: {
     kind: 'status_field',
     url: 'https://fapi.binance.com/fapi/v1/exchangeInfo',
     parse: (p) => keyed(rowsAt(p, ['symbols']), 'symbol', ['status', 'contractType']),
     isTradeable: (f) => enumerated(f.status, ['TRADING'], BINANCE_OFF),
+    isDelisted: (f) => BINANCE_GONE.includes(f.status),
     describe: "exchangeInfo status === 'TRADING'",
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 732,
@@ -189,6 +208,10 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     url: 'https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000',
     parse: (p) => keyed(rowsAt(p, ['result', 'list']), 'symbol', ['status', 'contractType']),
     isTradeable: (f) => enumerated(f.status, ['Trading'], ['PreLaunch', 'Delivering', 'Closed']),
+    isDelisted: (f) => f.status === 'Closed',
+    isWhole: (p) => !(p as { result?: { nextPageCursor?: unknown } } | null)?.result?.nextPageCursor,
+    // Bybit's main answer leaves out its pre-market contracts, stocks among them (6 traded there on 2026-12-22).
+    alsoAt: ['https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000&status=PreLaunch'],
     describe: "instruments-info status === 'Trading'",
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 784,
@@ -198,6 +221,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     url: 'https://www.okx.com/api/v5/public/instruments?instType=SWAP',
     parse: (p) => keyed(rowsAt(p, ['data']), 'instId', ['state']),
     isTradeable: (f) => enumerated(f.state, ['live'], ['suspend', 'preopen', 'test']),
+    isDelisted: (f) => f.state === 'expired',
     describe: "public/instruments state === 'live'",
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 478,
@@ -208,6 +232,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['symbolStatus', 'offTime']),
     // The set is open-ended (Bitget documents normal / off / pre-launch "etc."): only those decide.
     isTradeable: (f) => enumerated(f.symbolStatus, ['normal'], ['off', 'pre-launch']),
+    isDelisted: () => false, // `off` covers maintenance as well, so it never reads as gone
     describe: "contracts symbolStatus === 'normal' (off / pre-launch exclude; any other value admits)",
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 804,
@@ -217,6 +242,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     url: 'https://fapi.asterdex.com/fapi/v1/exchangeInfo',
     parse: (p) => keyed(rowsAt(p, ['symbols']), 'symbol', ['status', 'contractType']),
     isTradeable: (f) => enumerated(f.status, ['TRADING'], BINANCE_OFF),
+    isDelisted: (f) => BINANCE_GONE.includes(f.status),
     describe: "exchangeInfo status === 'TRADING'",
     cacheTtlMs: TEN_MIN,
     measuredShare: 19 / 589,
@@ -227,6 +253,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['status']),
     // BingX documents 1 online · 25 no new positions · 5 pre-online · 0 offline.
     isTradeable: (f) => enumerated(f.status, [1], [0, 5, 25]),
+    isDelisted: () => false, // 0 (offline) is not documented as final
     describe: 'quote/contracts status === 1 (0 offline · 5 pre-online · 25 no new positions exclude)',
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 983,
@@ -245,6 +272,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
       if (s !== null) return s;
       return f.in_delisting === false && f.status === undefined ? true : null;
     },
+    isDelisted: (f) => f.status === 'delisted',
     describe: "contracts in_delisting === false ∧ status === 'trading'",
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 1014,
@@ -256,6 +284,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     // HTX documents 1 = listing; every other code is a non-trading state (delisting, pending,
     // suspension, settlement, delivery).
     isTradeable: (f) => (f.contract_status === 1 ? true : typeof f.contract_status === 'number' ? false : null),
+    isDelisted: (f) => f.contract_status === 0 || f.contract_status === 8, // 0 delisted · 8 delivered
     describe: 'present in swap_contract_info with contract_status === 1 (absent = venue_disabled)',
     cacheTtlMs: TEN_MIN,
     measuredShare: 20 / 379,
@@ -263,8 +292,10 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
   KUCOIN: {
     kind: 'status_field',
     url: null, // inline: contracts/active IS the universe payload
+    gateUrl: 'https://api-futures.kucoin.com/api/v1/contracts/active',
     parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['status']),
     isTradeable: (f) => enumerated(f.status, ['Open'], ['BeingSettled', 'Settled', 'Paused', 'Closed', 'CancelOnly']),
+    isDelisted: (f) => f.status === 'Settled',
     describe: "contracts/active status === 'Open' (inline, zero extra calls)",
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 678,
@@ -272,8 +303,10 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
   MEXC: {
     kind: 'status_field',
     url: null, // inline: contract/detail is already fetched beside the ticker
+    gateUrl: 'https://contract.mexc.com/api/v1/contract/detail',
     parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['state']),
     isTradeable: (f) => enumerated(f.state, [0], [1, 2, 3, 4]),
+    isDelisted: (f) => f.state === 2, // 2 completed; 1 (delivery), 3 (offline) and 4 (paused) are not documented as final
     describe: 'contract/detail state === 0 (inline, zero extra calls)',
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 1085,
@@ -283,6 +316,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     url: 'https://api.phemex.com/public/products',
     parse: (p) => keyed(rowsAt(p, ['data', 'perpProductsV2']), 'symbol', ['status']),
     isTradeable: (f) => enumerated(f.status, ['Listed'], ['Delisted']),
+    isDelisted: (f) => f.status === 'Delisted',
     describe: "public/products perpProductsV2 status === 'Listed'",
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 124,
@@ -297,6 +331,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
       if (off !== null && off <= now) return false; // a FUTURE delistedAt is a schedule, not a switch-off
       return f.tradesEnabled === true ? true : null;
     },
+    isDelisted: () => false, // a delisted market leaves the list; `delistedAt` is a plan that can move
     describe: 'markets tradesEnabled ∧ (delistedAt null ∨ future)',
     cacheTtlMs: TEN_MIN,
     measuredShare: 0 / 396,
@@ -310,6 +345,10 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
       if (off !== null && off <= now) return false;
       return typeof f.openSwitch === 'boolean' ? f.openSwitch : null;
     },
+    isDelisted: (f, now) => {
+      const off = instantMs(f.offTime);
+      return f.openSwitch === false && off !== null && off <= now;
+    },
     describe: 'symbol/list openSwitch ∧ (offTime null ∨ future) — tradeSwitch is NOT an input (see header)',
     cacheTtlMs: TEN_MIN,
     measuredShare: 339 / 1108,
@@ -317,6 +356,10 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
   WEEX: {
     kind: 'none',
     reason: 'capi/v3/market/exchangeInfo carries no status / tradeStatus / openApiTrade field (measured 2026-09-29: 1,008 symbols, 0 status keys) — admitted as today',
+    gateUrl: 'https://api-contract.weex.com/capi/v3/market/exchangeInfo',
+    parse: (p) => keyed(rowsAt(p, ['symbols']), 'symbol', []),
+    isDelisted: () => false, // publishes no status at all: on the list is the whole answer
+    cacheTtlMs: TEN_MIN,
   },
   BITMART: {
     kind: 'retired',
@@ -330,6 +373,33 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
 
 export function isStatusKind(s: AdmissionSource): s is StatusKind {
   return s.kind === 'flags' || s.kind === 'status_field' || s.kind === 'listing';
+}
+
+/** An exchange's own contract list as the listing gate reads it: where, and how to read what comes back. */
+export interface GateList {
+  /** The main list first, then the addresses of the contracts it leaves out. */
+  urls: readonly string[];
+  parse: (payload: unknown) => Map<string, StatusFields>;
+  isWhole: (payload: unknown) => boolean;
+  isTradeable: (fields: StatusFields, nowMs: number) => boolean | null;
+  isDelisted: (fields: StatusFields, nowMs: number) => boolean;
+  cacheTtlMs: number;
+}
+
+/** The exchange's list, or null where there is none to read here: Hyperliquid's is its adapter's, a retired exchange
+ *  has none. An exchange that publishes no status trades whatever it lists. */
+export function gateList(venue: ExchangeId): GateList | null {
+  const decl = ADMISSION_SOURCES[venue];
+  if (decl.kind === 'retired' || decl.kind === 'legacy_oi_positive') return null;
+  const main = decl.kind === 'none' || decl.url === null ? decl.gateUrl : decl.url;
+  return {
+    urls: [main, ...(decl.alsoAt ?? [])],
+    parse: decl.parse,
+    isWhole: decl.isWhole ?? (() => true),
+    isTradeable: decl.kind === 'none' ? () => true : decl.isTradeable,
+    isDelisted: decl.isDelisted,
+    cacheTtlMs: decl.cacheTtlMs,
+  };
 }
 
 /** The one decision for one row. PURE. */

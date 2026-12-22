@@ -193,6 +193,9 @@ describe('class preservation — tags moved, classes did not', () => {
     // SR-ZONES-W2 CH1: + the price-tick read (Binance exchangeInfo, cached 24 h) under the same batch scope and tag,
     // so a cold read never spends the interactive reserve.
     'src/tools/get-sr-zones.ts': { runAsBatch: 2 },
+    // OPS-ASSET-CLASS-TOTALITY-W2 CH2: the server keeps every exchange's contract list in memory. The reads run in the
+    // batch class; Hyperliquid's runs as interactive, because a customer's own call joins that same load.
+    'src/lib/venue-listing.ts': { runAsBatch: 1, runAsInteractive: 1 },
   };
 
   it('every pre-wave class-setting site survives unchanged; the only additions are class-neutral', () => {

@@ -23,7 +23,7 @@ import { upstreamFetch, VENUE_FETCH_CONFIGS } from './adapters/_upstream-fetch.j
 import type { PromotedVenueId } from './capabilities.js';
 import { normalizeBinanceCoin } from './coin-overrides.js';
 import {
-  ADMISSION_SOURCES, admitRows, formatAdmissionLine, isStatusKind, resolveAdmissionMode,
+  ADMISSION_SOURCES, admitRows, formatAdmissionLine, gateList, isStatusKind, resolveAdmissionMode,
   type AdmissionDecision, type AdmissionMode, type AdmissionRow, type AdmissionSide, type AdmissionTally, type StatusMap,
 } from './universe-admission.js';
 
@@ -160,6 +160,7 @@ export function getLastAdmission(venue: ExchangeId, side: AdmissionSide): Admiss
 export function _resetAdmissionStatusCacheForTest(): void {
   admissionStatusCache.clear();
   admissionStatusInFlight.clear();
+  lastGoodLists.clear();
   lastAdmission.clear();
   admissionModeWarned = false;
 }
@@ -172,6 +173,55 @@ export function admissionMode(): AdmissionMode {
     console.warn(warning);
   }
   return mode;
+}
+
+// ── Each exchange's last good contract list (OPS-ASSET-CLASS-TOTALITY-W2; read by `venue-listing.ts`) ──
+
+interface ListPage { contracts: StatusMap; readAt: number }
+
+/** Address → the last whole list it answered with, and when we asked. A failed or partial read never replaces one: how
+ *  old a list may be is for its reader to judge, from `readAt`. */
+const lastGoodLists = new Map<string, ListPage>();
+/** A list is read again from this share of its validity on, so it is renewed before it runs out. */
+const LIST_REFRESH_SHARE = 0.8;
+
+/** One read of one address of an exchange's list: THE request behind both admission's status and the listing gate. */
+async function readContractList(venue: ExchangeId, url: string): Promise<ListPage & { whole: boolean }> {
+  const list = gateList(venue);
+  if (!list) throw new Error(`${venue} declares no contract list`);
+  const readAt = Date.now();
+  const payload = await upstreamFetch<unknown>(
+    { ...VENUE_FETCH_CONFIGS[venue], transientRetries: 0 },
+    { url, weightHint: 1 },
+  );
+  const contracts = list.parse(payload);
+  // No exchange lists nothing, so an empty main answer is a fault; an extra address may well be empty.
+  return { contracts, readAt, whole: list.isWhole(payload) && (contracts.size > 0 || url !== list.urls[0]) };
+}
+
+/** The exchange's last good list, from memory only: a page per address, main list first, as old as its oldest page.
+ *  null until every address has answered once (always for HL, whose list its adapter keeps). */
+export function lastVenueList(venue: ExchangeId): { pages: StatusMap[]; readAt: number } | null {
+  const urls = gateList(venue)?.urls ?? [];
+  const pages = urls.flatMap((url) => lastGoodLists.get(url) ?? []);
+  if (pages.length === 0 || pages.length < urls.length) return null;
+  return { pages: pages.map((page) => page.contracts), readAt: Math.min(...pages.map((page) => page.readAt)) };
+}
+
+/** Renews the exchange's list once it is due, and throws, changing nothing, when an address fails or answers with part
+ *  of a list. The main list is asked last and kept only together with the others, so it is never the older one: a
+ *  contract that opens in between is then on one of them. */
+export async function refreshVenueList(venue: ExchangeId): Promise<void> {
+  const list = gateList(venue);
+  const last = lastVenueList(venue);
+  if (!list || (last && Date.now() - last.readAt < list.cacheTtlMs * LIST_REFRESH_SHARE)) return;
+  const pages: Array<[string, ListPage]> = [];
+  for (const url of [...list.urls].reverse()) {
+    const { whole, ...page } = await readContractList(venue, url);
+    if (!whole) throw new Error(`${venue} answered with part of its list`);
+    pages.push([url, page]);
+  }
+  for (const [url, page] of pages) lastGoodLists.set(url, page);
 }
 
 /**
@@ -208,11 +258,9 @@ export async function venueStatus(
   const url = decl.url;
   const load = (async (): Promise<{ map: StatusMap | null; state: AdmissionTally['status'] }> => {
     try {
-      const payload = await upstreamFetch<unknown>(
-        { ...VENUE_FETCH_CONFIGS[venue], transientRetries: 0 },
-        { url, weightHint: 1 },
-      );
-      const map = decl.parse(payload);
+      const { whole, ...page } = await readContractList(venue, url);
+      if (whole) lastGoodLists.set(url, page); // the gate's list is never older than admission's
+      const map = page.contracts;
       admissionStatusCache.set(venue, { map, state: 'ok', expiresAt: Date.now() + decl.cacheTtlMs });
       return { map, state: 'ok' };
     } catch (e) {
