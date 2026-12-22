@@ -2207,7 +2207,7 @@
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
       "install_state": "installed",
-      "sha256": "e22c3e301602b0020d8ebcbecbe12a81e3bab32dbdfb67529735c7eceaad8721",
+      "sha256": "ff369b057302fa629fb6a43f4ec62b9d8adcb0b939554f46cfe0a7256593e37c",
       "alert_ids": [],
       "owner_wave": "OPS-OWED-READ-RUNNER-W1",
       "notes": "The owed-read registry (schema_version 1): one row per pre-registered time-gated read — id (marker filename + OWED_READ_FAIL key), wave, not_before, expires_at, script (owed-read-<slug>.py beside the runner, never a path), timeout_s, anchors, criteria. Inert data, DECLARED as `owed-reads.json|reads|0|signal-1` in declaration-sync.sh (floor 0: an empty registry is legitimate and the runner reports reads=0 positively). Rollback = delete the row; its marker stays as evidence.",
@@ -3474,7 +3474,7 @@
       "schedule": null,
       "invoked_by": "called-by:node-runtime-floor-canary",
       "install_state": "installed",
-      "sha256": "162de18453fa0d5377032bf747af4de501993924e533bf72284e559dedcd1815",
+      "sha256": "68459d838b6fab0a763e47e76e236f069625d460d28072c13e04d7481cd51f21",
       "alert_ids": [],
       "owner_wave": "OPS-NODE-SECURITY-FLOOR-W1",
       "notes": "CH2 R5. The CONSUMER REGISTRY of every Node runtime: id, host, kind (container | host-binary | image | ci-floating | dev), measure, line, optional exempt {reason, revisit_by}. 14 rows — signal-1's two containers and host node (measured), its two pre-W1 base images (exempt build residue), aoe-1's bdir harness image (Q7, exempt), the 7 ci-floating workflow lines and the Mac (registered, never measured on a host). Inert data, DECLARED as `node-runtime-registry.json|runtimes|10|signal-1,aoe-1` in declaration-sync.sh, so an edit reaches both hosts within the hour. tests/unit/node-runtime-floor-canary.test.ts validates it through the canary's own validator and pins the ci-floating rows to .github/workflows/*.yml and the container rows to docker-compose.yml. Installed on both hosts 2026-10-25T03:17:28Z by install-monitoring-artifact.sh (first install, .bak stamped after the swap); the new declaration-sync's first runs read it UNCHANGED on both (signal-1 03:18:53Z, aoe-1 03:19:07Z), so every later edit reaches both hosts through the sync.",
@@ -4097,6 +4097,28 @@
         "at": "20261222T083136Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
       }
+    },
+    {
+      "id": "owed-read-client-route-rehearsal",
+      "artifact": "ops/monitoring/owed-read-client-route-rehearsal.py",
+      "kind": "executable",
+      "host": "signal-1",
+      "host_path": "/opt/algovault-monitoring/owed-read-client-route-rehearsal.py",
+      "installed_at": [
+        {
+          "host": "signal-1",
+          "path": "/opt/algovault-monitoring/owed-read-client-route-rehearsal.py"
+        }
+      ],
+      "criticality": "load-bearing",
+      "schedule": null,
+      "invoked_by": "called-by:owed-read-runner",
+      "install_state": "pending",
+      "pending_since": "2026-12-22",
+      "sha256": "50998e31b1e774f2b6aa6dc3bdab190eb74d9b7f5e6d3a72bb3f45d1a3dad77f",
+      "alert_ids": [],
+      "owner_wave": "OPS-CLIENT-ROUTE-AUTO-SWITCH-W1",
+      "notes": "Registry id client-route-rehearsal (arc ARC-CLIENT-SETUP-SELF-CORRECT, T6). One read, hourly while due: after the rehearsal took Kimi Code to the safe line, did its own steps come back by themselves? It reads four records and writes nothing: main's history of src/lib/integrations-data/client-route-state.json (a shallow blobless clone over HTTPS into a temp directory, no key), the markers on the live /integrations and homepage, client-claim-freshness's state file, and the alert wrapper's log. PASS = the row changed twice since rehearsal_at, to safe for the planned reason and back to ok, both commits by client-route-switch.yml, both pages ok, no CLIENT_CLAIM_DRIFT page raised; FAIL = a page, another author, another way, or not back by 13:00Z the next day although a nightly check confirmed the page; else INDETERMINATE. The bar lives here; a registry row carrying any anchor but rehearsal_at is refused. Self-test floor 29; tests/unit/client-route-switch.test.ts runs it and holds every string it looks for to the part that writes it. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row, then move this file aside; its marker stays as evidence."
     },
     {
       "id": "owed-read-tg-check-60d",

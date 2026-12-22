@@ -28,6 +28,9 @@ on:
       # (tests/unit/caddy-route-parity.test.mjs) — this workflow's vitest step
       # never ran it, so ignoring the path costs no CI coverage.
       - 'Caddyfile'
+  # client-route-switch.yml starts a deploy after its own push, which starts none
+  # (OPS-CLIENT-ROUTE-AUTO-SWITCH-W1). A dispatch can name any branch; the job below runs for main only.
+  workflow_dispatch:
 
 # ─── CONCURRENCY — OPS-SERIALIZE-LANDING-AND-DEPLOY-W1 CH3 ───────────────────────────────────
 #
@@ -60,6 +63,9 @@ concurrency:
 
 jobs:
   deploy:
+    # The host builds origin/main whatever branch this run was started for, so a run for another branch
+    # would test one commit and deploy another.
+    if: github.ref == 'refs/heads/main'
     # OPS-DEPLOY-CEILING-W1 — a BACKSTOP above every step budget, never what stops a slow run.
     #
     # GitHub cancels the job at this number whatever step is running. At 20 minutes, with no budget

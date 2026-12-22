@@ -47,8 +47,9 @@ name: README snapshot writeback
 #    run even when the repository contains a workflow configured to run when push events occur"
 #   — https://docs.github.com/en/actions/concepts/security/github_token (read 2026-09-10)
 #
-# The documented exceptions are `workflow_dispatch`, `repository_dispatch` and `pull_request`;
-# deploy.yml uses none of them, so its `push` trigger stays silent for this workflow's commits.
+# The documented exceptions are `workflow_dispatch`, `repository_dispatch` and `pull_request`. deploy.yml
+# has the first one, for client-route-switch.yml, which starts it by hand; this workflow never does. A
+# push is no exception, so deploy.yml's `push` trigger stays silent for this workflow's commits.
 #
 # Therefore: GITHUB_TOKEN, NEVER a PAT. `actions/checkout` is given no `token:`, which is what
 # makes the push authenticate as github-actions[bot]. This is the DELIBERATE OPPOSITE of

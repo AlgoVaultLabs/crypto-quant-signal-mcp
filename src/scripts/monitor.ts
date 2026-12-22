@@ -29,6 +29,9 @@ import { formatAgentActivity } from '../lib/agent-activity-format.js';
 import { getPerformanceStatsAsync, getMerkleBatchSummary, dbQuery } from '../lib/performance-db.js';
 import { formatMerkleAnchoring } from '../lib/merkle-anchor-format.js';
 import { formatSignalPerformance } from '../lib/digest-signal-performance.js';
+import { formatClientRoutes } from '../lib/client-route-digest.js';
+import MCP_CLIENTS from '../lib/integrations-data/mcp-clients.js';
+import { README_ONLY_MCP_CLIENT_ROWS } from '../lib/integrations-data/readme-mcp-clients.js';
 import { runScript } from '../lib/script-lifecycle.js';
 import {
   internalPerfPublicUrl,
@@ -827,6 +830,10 @@ async function runDigest(opts: { catchup?: boolean; force?: boolean } = {}): Pro
     const d = npmResult.data as Record<string, unknown>;
     sections.push(`📦 *npm Downloads:* ${d.downloads ?? '—'} (last day)`);
   }
+
+  // Clients whose setup steps the nightly check replaced by the safe line, from the record this build shipped with.
+  const clientLines = formatClientRoutes([...MCP_CLIENTS.entries, ...README_ONLY_MCP_CLIENT_ROWS]);
+  if (clientLines.length) sections.push(clientLines.join('\n'));
 
   const toSend = opts.catchup ? withCatchupFooter(sections, row, Date.now(), (s) => chunkSections(s)) : sections;
 

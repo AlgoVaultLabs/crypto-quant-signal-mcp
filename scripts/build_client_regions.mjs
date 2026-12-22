@@ -178,6 +178,11 @@ export async function clientPages(clients, root = ROOT) {
   return pages;
 }
 
+/** Every page `npm run clients:build` may change: the ones above, and the three build_docs and build_landing fill. */
+export async function pageList(clients, root = ROOT) {
+  return ['landing/docs.html', 'landing/integrations.html', 'landing/mcp.html', ...(await clientPages(clients, root)).map((p) => p.file)];
+}
+
 /** @returns {Promise<{verdict: 'IN_SYNC'|'DRIFT'|'INDETERMINATE', drifted: string[], regions: number, why?: string}>} */
 export async function checkClientRegions(root = ROOT) {
   const clients = loadClients();

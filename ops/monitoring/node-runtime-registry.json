@@ -83,6 +83,15 @@
       }
     },
     {
+      "id": "ci-client-route-switch",
+      "host": "ci",
+      "kind": "ci-floating",
+      "measure": "none",
+      "line": 24,
+      "workflow": ".github/workflows/client-route-switch.yml",
+      "node_version": "24"
+    },
+    {
       "id": "ci-deploy",
       "host": "ci",
       "kind": "ci-floating",

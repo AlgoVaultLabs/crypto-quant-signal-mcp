@@ -1,0 +1,145 @@
+name: Client route switch
+
+# Turns signal-1's request into the pages people see (OPS-CLIENT-ROUTE-AUTO-SWITCH-W1).
+#
+# ops/monitoring/client-route-switch.py pushes ops/monitoring/client-route-request.json when a client
+# must show the safe line, or its steps again. deploy.yml ignores that path, so the request starts this
+# workflow alone. It checks the request, writes the record, renders every page from it, proves the
+# result with the gates and the suite a deploy would run, pushes one commit, starts the deploy and reads
+# the live pages. scripts/apply-client-route-request.mjs does the work; the git half is here, where
+# tests/unit/ci-main-writer.test.ts reads it.
+#
+# GITHUB_TOKEN, never a PAT: its push starts no workflow (GitHub's rule against loops), and
+# `workflow_dispatch` is the exception to that rule. So the last step starts deploy.yml itself, right
+# after the push: the drift canary pages when main is ahead of the site for more than 30 minutes.
+#
+# By hand: `gh workflow run client-route-switch.yml` runs the request on main once more. A request that
+# is already live changes nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ops/monitoring/client-route-request.json'
+  workflow_dispatch:
+
+# As on every writer to main: one run at a time and none cancelled. Declared in
+# ops/shared-worktree-state.json, asserted by tests/unit/workflow-concurrency.test.ts.
+concurrency:
+  group: ${{ github.workflow }}
+  queue: max
+
+permissions:
+  contents: write   # push the one commit
+  actions: write    # start deploy.yml, and run its failed jobs once more
+
+jobs:
+  switch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # A green suite takes about 25 minutes and a deploy as long again. The rest is for a lost race for
+    # main and for a second try at the deploy.
+    timeout-minutes: 240
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0   # the rebase needs the history
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'   # tracks the runtime, same pin as deploy.yml
+          cache: npm
+
+      # The commit is made, proven, then pushed. Main can move while the suite runs. A rebase that
+      # applies is checked against the new main (`recheck`). A conflict means that the new main changed
+      # the same pages, so the change is rendered again from there. Never a force, never `-X`.
+      - name: Apply the request and land it
+        id: land
+        run: |
+          set -uo pipefail
+          git config user.email "ci@algovault.com"
+          git config user.name "AlgoVault CI"
+
+          BRANCH=main
+          MAX_ATTEMPTS=3
+          LOG="$RUNNER_TEMP/client-route-phase.log"
+          TOKEN=""
+
+          give_up() {
+            echo "::error::client-route-switch: $1 Nothing was pushed."
+            echo "CLIENT_ROUTE_APPLY_VERDICT=INDETERMINATE"
+            exit 1
+          }
+
+          # TOKEN is what the phase ended with. It stays empty when the phase failed, whatever it printed.
+          phase() {
+            TOKEN=""
+            if node scripts/apply-client-route-request.mjs "$1" 2>&1 | tee "$LOG"; then
+              TOKEN="$(tail -n 1 "$LOG" | sed -nE 's/^CLIENT_ROUTE_APPLY_(STEP|VERDICT)=//p')"
+            fi
+          }
+
+          # The request, applied to the main that was just fetched, as one proven commit.
+          start_over() {
+            git reset -q --hard "origin/$BRANCH" && git clean -qfd || give_up "The checkout could not be reset."
+            npm ci --no-audit --no-fund || give_up "npm ci failed."
+            phase apply
+            case "$TOKEN" in
+              COMMIT) git commit -q -F "$RUNNER_TEMP/client-route-commit.txt" || give_up "git commit failed." ;;
+              CHECK_LIVE) echo "next=deploy" >>"$GITHUB_OUTPUT"; exit 0 ;;
+              NOTHING_TO_DO) exit 0 ;;
+              *) exit 1 ;;
+            esac
+            phase prove
+            [ "$TOKEN" = PROVEN ] || exit 1
+          }
+
+          attempt=0
+          while [ "$attempt" -lt "$MAX_ATTEMPTS" ]; do
+            attempt=$((attempt + 1))
+            if ! git fetch origin "$BRANCH"; then give_up "git fetch origin $BRANCH failed."; fi
+
+            if [ "$attempt" -eq 1 ]; then
+              start_over
+            else
+              # The suite may leave files behind, and a rebase refuses a dirty tree.
+              git reset -q --hard HEAD && git clean -qfd || give_up "The checkout could not be reset."
+              if ! git rebase "origin/$BRANCH"; then
+                git rebase --abort || true
+                echo "client-route-switch: the new main changed the same pages. Starting over from it."
+                start_over
+              else
+                phase recheck
+                if [ "$TOKEN" != PROVEN ]; then
+                  echo "client-route-switch: the change does not fit the new main. Starting over from it."
+                  start_over
+                fi
+              fi
+            fi
+
+            PUSH_OUT="$(mktemp)"
+            if git push origin "HEAD:$BRANCH" >"$PUSH_OUT" 2>&1; then
+              cat "$PUSH_OUT"
+              echo "client-route-switch: landed $(git rev-parse HEAD) on attempt $attempt/$MAX_ATTEMPTS."
+              echo "next=deploy --pushed" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cat "$PUSH_OUT"
+
+            # Only a lost race is worth another try; the same set as in readme-snapshot-writeback.yml.
+            if ! grep -qE 'non-fast-forward|fetch first|stale info|Updates were rejected|cannot lock ref' "$PUSH_OUT"; then
+              give_up "The push was refused, and not because main moved."
+            fi
+            if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then sleep $(( 2 * attempt + (RANDOM % 3) )); fi
+          done
+          give_up "Main moved during all $MAX_ATTEMPTS attempts."
+
+      - name: Start the deploy and read the live pages
+        if: steps.land.outputs.next != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEXT: ${{ steps.land.outputs.next }}
+        run: node scripts/apply-client-route-request.mjs $NEXT
