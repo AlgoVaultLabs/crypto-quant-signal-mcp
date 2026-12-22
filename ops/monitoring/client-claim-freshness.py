@@ -80,8 +80,8 @@ has not finished a full run since, or no finished run can be read from its state
 that read all three of its sources. No page when:
   * no row stood at three failed nights, however long the switch script has been silent;
   * the row is confirmed again tonight: its setup steps are right;
-  * the last full run saw the row on the safe line: it switched, and a row may fail for months after that
-    with nothing left to do;
+  * the last full run saw the row settled on the safe line, live there and not due for its steps: it
+    switched, and a row may fail for months after that with nothing left to do;
   * the previous result is from the same date: that script has not had its turn yet.
 It never clears the page. The switch script's next healthy run does. The check changes neither the
 verdict token nor the exit code, and it writes one `SWITCH:` line on every run.
@@ -758,7 +758,7 @@ def write_state(token, row_count, kept):
 # ── a silent switch script ───────────────────────────────────────────────────────────────────
 
 def last_full_run():
-    """(when, slugs it saw on the safe line, None), or (None, no slugs, why no finished run can be read)."""
+    """(when, slugs it saw settled on the safe line, None), or (None, no slugs, why no finished run can be read)."""
     try:
         full = json.loads(Path(SWITCH_STATE).read_text(encoding="utf-8"))["full_run"]
         if full is None:
@@ -781,22 +781,21 @@ def failing(nights):
 def build_page(rows, nights, at, why):
     """Which rows, for how many nights, and since when the switch script has not finished a run."""
     one = len(rows) == 1
-    old_steps = "%s old setup steps" % ("its" if one else "their")
     if at:
-        since = ["The switch script has not finished a run since %s." % at.strftime("%Y-%m-%d %H:%M UTC"),
-                 "At that run the public pages still showed %s." % old_steps]
+        since = "The switch script has not finished a run since %s." % at.strftime("%Y-%m-%d %H:%M UTC")
     else:
-        since = ["No finished run of the switch script is on record: %s." % why,
-                 "The public pages most likely still show %s." % old_steps]
+        since = "No finished run of the switch script is on record: %s." % why
     return "\n".join(
         ["\U0001F6D1 %s" % ALERT_ID, "",
          "%d client row%s failed the nightly check for %d nights or more and should show the safe line by now."
          % (len(rows), "" if one else "s", NIGHTS_TO_SAFE),
          "Affected row slug%s: %s" % ("" if one else "s", ", ".join(key.split("/", 1)[1] for key in rows)), ""]
         + ["  %s: %d failed nights (%s)" % (key.split("/", 1)[1], nights[key]["failed"], nights[key]["why"]) for key in rows]
-        + [""] + since + ["Until it finishes one, no row can switch by itself.", "",
-                          "Action: dispatch %s via Cowork -> Claude Code" % RECOMMENDED_WAVE,
-                          "Source log: %s" % SWITCH_LOG])
+        + ["", since,
+           "The public pages most likely still show %s old setup steps." % ("its" if one else "their"),
+           "Until it finishes one, no row can switch by itself.", "",
+           "Action: dispatch %s via Cowork -> Claude Code" % RECOMMENDED_WAVE,
+           "Source log: %s" % SWITCH_LOG])
 
 
 def send_page(body):
@@ -1338,13 +1337,15 @@ def self_test():
     check("silent switch script + failing row -> one page: the row, and since when",
           lambda: pages(SILENT).startswith(ALERT_ID + " CRITICAL_PERSISTENT - ") and pages(SILENT).count(ALERT_ID) == 2
           and "Affected row slug: x\n" in pages(SILENT) and "not finished a run since 2020-01-02 12:43 UTC" in pages(SILENT))
+    check("no page claims to know what the pages show: that run may have asked for the row's return",
+          lambda: all("The public pages most likely still show its old setup steps." in pages(f) for f in (SILENT, None)))
     check("live switch script + failing row -> none", lambda: pages(LIVE) == "")
     check("silent switch script, no failing row -> none, with or without a state file",
           lambda: [pages(SILENT, before=2, tonight=3), pages(None, before=2, tonight=3)] == ["", ""])
     check("failing row + a missing, broken or empty state file -> a page that says which",
           lambda: "its state file is missing" in pages(None) and "holds no finished run" in pages('{"full_run": null}')
           and all("cannot be read" in pages(t) for t in ("{", "[]", "{}", '{"full_run": {"at": "x", "safe": []}}')))
-    check("the last full run saw the row on the safe line -> none", lambda: pages(dict(SILENT, safe=["x"])) == "")
+    check("the last full run saw the row settled on the safe line -> none", lambda: pages(dict(SILENT, safe=["x"])) == "")
     check("the row is confirmed again tonight -> none", lambda: pages(SILENT, tonight=0) == "")
     check("the last result is from this very date -> none",
           lambda: pages(SILENT, ts=today().isoformat() + "T00:00:00Z") == "")
@@ -1415,7 +1416,7 @@ def _raises(exc, fn):
 # Floor, not a target — set to the ACTUAL check count so removing any scenario trips it. Raise it
 # when scenarios are added; it exists so a suite that stops running its scenarios cannot report a
 # confident pass over nothing.
-_SELF_TEST_MIN_CHECKS = 125  # threshold-exempt: how many scenarios ran, not a clock or a rate
+_SELF_TEST_MIN_CHECKS = 126  # threshold-exempt: how many scenarios ran, not a clock or a rate
 
 
 if __name__ == "__main__":

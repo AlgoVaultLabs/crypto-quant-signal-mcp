@@ -42,8 +42,9 @@ hours old: two missed nights page, one never does, and a single vendor page that
 cause. It is cleared on every run in which nothing is due and the nightly result is usable. The wrapper
 owns the cooldown.
 A script that crashes cannot page. So the state file keeps the last full run, one that read all three
-sources, with the rows it saw on the safe line. client-claim-freshness.py sends this same page when a row
-stood at three failed nights and no full run came after. Only this script clears it.
+sources, with the rows settled on the safe line: live there and not due. A row due for its steps is not
+settled, because its return may land after this script went silent. client-claim-freshness.py sends this
+same page when a row stood at three failed nights and no full run came after. Only this script clears it.
 
 Verdict token: exactly one terminal
 `CLIENT_ROUTE_SWITCH_VERDICT=IN_SYNC|REQUESTED|WAITING|OVERDUE|INDETERMINATE`.
@@ -523,7 +524,9 @@ def run(mode, now):
 
     full_run = before["full_run"]
     if not unread:
-        full_run = {"at": iso(now), "safe": sorted(s for s in record if live_of(s, record, live) == SAFE)}
+        # A row that is due here is on its way back to its steps, and that lands whether or not we run again.
+        full_run = {"at": iso(now), "safe": sorted(
+            s for s in record if live_of(s, record, live) == SAFE and s not in due)}
     write_state(last_usable, due, seen["request"], full_run)
 
     overdue = {slug: d for slug, d in due.items() if now - when(d["since"]) > OVERDUE_AFTER}
@@ -928,13 +931,19 @@ def _scenarios(check, World):
 
     # ── the last full run, which the checker watches ──
     w = World(cursor=(SAFE, NIGHTLY), windsurf=(SAFE, NIGHTLY))
-    check("a run that read all three sources is kept, with the rows it saw on the safe line", lambda: (
+    check("a run that read all three sources is kept, with the rows settled on the safe line", lambda: (
         w.nightly("2026-12-25T02:17:00Z", {"cursor": 5, "windsurf": 5}).run("2026-12-25T06:43"), w.full())
         == ("IN_SYNC", {"at": "2026-12-25T06:43:00Z", "safe": ["claude-desktop", "cursor", "windsurf"]}))
-    w.live["cursor"] = OK
-    check("a row whose record changed and whose page did not is not on the safe line", lambda: (
-        w.run("2026-12-25T06:53"), w.full()["safe"]) == ("WAITING", ["claude-desktop", "windsurf"]))
-    w.live["cursor"] = SAFE
+    check("a run that asks for a row's return keeps that row out of them, and the others in", lambda: (
+        w.nightly("2026-12-25T02:17:00Z", {"windsurf": 5}).run("2026-12-25T06:48"), sorted(w.request()["rows"]),
+        w.live["cursor"], w.full()["safe"]) == ("REQUESTED", ["cursor"], SAFE, ["claude-desktop", "windsurf"]))
+    w = World(cursor=(SAFE, NIGHTLY), windsurf=(SAFE, NIGHTLY))
+    w.nightly("2026-12-25T02:17:00Z", {"cursor": 5, "windsurf": 5}).live["cursor"] = OK
+    check("a row whose record changed and whose page did not is not on the safe line, due or not", lambda: (
+        w.run("2026-12-25T06:53"), w.full()["safe"],
+        w.nightly("2026-12-25T02:17:00Z", {"windsurf": 5}).run("2026-12-25T06:58"), w.full()["safe"])
+        == ("WAITING", ["claude-desktop", "windsurf"], "IN_SYNC", ["claude-desktop", "windsurf"]))
+    w.nightly("2026-12-25T02:17:00Z", {"cursor": 5, "windsurf": 5}).live["cursor"] = SAFE
     w.run("2026-12-25T07:03")
     w.kept = w.full()
 
@@ -961,7 +970,7 @@ def _raises(kind, fn):
     return False
 
 
-_SELF_TEST_MIN_CHECKS = 58  # threshold-exempt: how many scenarios ran, not a clock or a rate
+_SELF_TEST_MIN_CHECKS = 59  # threshold-exempt: how many scenarios ran, not a clock or a rate
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])

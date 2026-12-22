@@ -63,6 +63,7 @@ describe('client-route-switch — the self-test', () => {
     ['observe pushes nothing', 'if request and mode != "act":', 'if request and mode == "never":'],
     ['a row set by hand is never asked for', 'if rec["by"] != NIGHTLY or', 'if'],
     ['a run that read less than everything is no full run', 'if not unread:', 'if True:'],
+    ['a row whose return was asked for does not stay on the safe line', '== SAFE and s not in due)', '== SAFE)'],
   ])('turns red without: %s', { timeout: 180_000 }, async (_rule, from, to) => {
     expect(SRC.split(from), 'the mutation must hit exactly one place').toHaveLength(2);
     const file = path.join(TMP, `mutant-${Math.random().toString(36).slice(2)}.py`);
@@ -138,6 +139,38 @@ describe('client-route-switch — both sides of each hand-over', () => {
     expect(got.said).toEqual([1, 1, 1, 2]);
     expect(got.path[0]).toBe(got.path[1]);
     expect(got.names[0]).toEqual(got.names[1]);
+  });
+
+  it('a script that goes silent after it asked for a return: the row is told on when it fails again', { timeout: 60_000 }, () => {
+    const dir = mkdtempSync(path.join(TMP, 'return-'));
+    const wrapper = path.join(dir, 'wrapper.sh');
+    writeFileSync(wrapper, `#!/usr/bin/env bash\n{ printf '%s ' "$@"; cat; echo; echo =====; } >> ${dir}/calls\n`);
+    chmodSync(wrapper, 0o755);
+    const r = python(
+      [
+        'now = s.clock(); ago = lambda h: s.iso(now - datetime.timedelta(hours=h))',
+        'night = lambda ts, n: open(c.STATE, "w").write(json.dumps({"schema": 3, "ts": ts, "row_count": 12, "judged": 12, "nights": {"mcp-clients/" + k: {"failed": v, "counted": "2026-12-01" if v else None, "why": s.REASONS[0] if v else None, "sourceGone": False} for k, v in n.items()}}))',
+        'record = {k: {"state": "safe", "by": "nightly", "since": "2026-12-01", "why": "w"} for k in ("cline", "codex")}',
+        's.read_record, s.read_live = lambda: record, lambda: {"cline": "safe", "codex": "safe"}',
+        's.push_request = lambda request: "pushed"',
+        'night(ago(100), {"cline": 0, "codex": 9})',               // cline's page is right again, codex still fails
+        'verdict = (s.run("act", now - datetime.timedelta(hours=99)), sorted(json.load(open(s.STATE))["request"]["rows"]))',
+        'full = json.load(open(s.STATE))["full_run"]',              // …and from here on the script is silent
+        'night(ago(3), {"cline": 3, "codex": 12})',
+        'c.watch_switch(c.read_state())',
+        'print(json.dumps({"verdict": verdict, "full": full}))',
+      ].join('\n'),
+      { CLIENT_CLAIM_TODAY: '2099-01-01', CLIENT_CLAIM_STATE: path.join(dir, 'checker.json'), CLIENT_ROUTE_SWITCH_STATE: path.join(dir, 'switch.json'), TG_WRAPPER: wrapper },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    const got = JSON.parse(r.stdout.trim().split('\n').at(-1)!);
+    expect(got.verdict).toEqual(['REQUESTED', ['cline']]);
+    expect(got.full.safe).toEqual(['codex']);
+    const sent = existsSync(path.join(dir, 'calls')) ? readFileSync(path.join(dir, 'calls'), 'utf8').split('=====\n').filter(Boolean) : [];
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/^CLIENT_CLAIM_DRIFT CRITICAL_PERSISTENT - /);
+    expect(sent[0]).toContain('Affected row slug: cline\n');
+    expect(sent[0]).not.toContain('codex');
   });
 
   it('both name the same files when nothing in the environment does', { timeout: 20_000 }, () => {

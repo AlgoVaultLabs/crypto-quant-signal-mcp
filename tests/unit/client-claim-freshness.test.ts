@@ -418,7 +418,7 @@ describe('client-claim-freshness — the switch script went silent, through the 
 
   /**
    * The night of 25 December. The previous result is from the 24th, 02:19 UTC, with row3 at `failed`
-   * nights; `full` is the switch script's last full run and the rows it saw on the safe line.
+   * nights; `full` is the switch script's last full run and the rows settled on the safe line.
    */
   function night(o: { failed?: number; ts?: string; full?: { at: string; safe: string[] } | null | string; pages?: Pages; sot?: string; why?: string; wrapper?: string } = {}) {
     const id = Math.random().toString(36).slice(2);
@@ -452,7 +452,7 @@ describe('client-claim-freshness — the switch script went silent, through the 
     expect(body).toContain('Affected row slug: row3');
     expect(r.sent[0]).toContain('1 client row failed the nightly check for 3 nights or more and should show the safe line by now.');
     expect(r.sent[0]).toContain(WHY);
-    expect(r.sent[0]).toContain('The switch script has not finished a run since 2026-12-23 12:43 UTC.\nAt that run the public pages still showed its old setup steps.');
+    expect(r.sent[0]).toContain('The switch script has not finished a run since 2026-12-23 12:43 UTC.\nThe public pages most likely still show its old setup steps.');
     expect(r.sent[0]).toContain('Action: dispatch OPS-CLIENT-ROUTE-AUTO-SWITCH-W{NEXT} via Cowork -> Claude Code');
     expect([r.token, r.status]).toEqual(['FAIL', 0]);
   });
@@ -471,7 +471,7 @@ describe('client-claim-freshness — the switch script went silent, through the 
   });
 
   it('a failing row and a state file that is missing, unreadable or has no full run in it: a page', { timeout: 60_000 }, () => {
-    expect(night().sent[0]).toMatch(/its state file is missing/);
+    expect(night().sent[0]).toMatch(/its state file is missing\.\nThe public pages most likely still show its old setup steps\.\n/);
     for (const full of ['{broken', '[]', '{"schema": 1}', '{"schema": 1, "full_run": {"at": "yesterday", "safe": []}}', '{"schema": 1, "full_run": {"at": "2026-12-24T12:43:00Z"}}']) {
       const r = night({ full });
       expect(r.sent, full).toHaveLength(1);
