@@ -207,12 +207,13 @@ export function _resetHyperliquidMetaCache(): void {
 //         market gets no name. Whatever is left without one is reported in `unnamed`, with the reason, and never served;
 //       · until it is known which did, neither is served (HlMarketAmbiguousError). Never a guess.
 //     Which started first: a coin HL listed before its stock dexes went live is older than any stock, and nothing is read
-//     for it. For a later coin it is the older first funding record, which HL writes every hour from the start on. The
-//     first bar can't tell: 6 of the 18 coins HL listed since then have bars from 33 to 999 days before their start,
-//     without a trade in them. A market HL flags `isDelisted` that has no record has not started, so it is the younger
-//     one: dex xyz lists stocks ahead under that flag, xyz:IBIDEN for 168 days, and a coin that trades must not lose its
-//     name for that long (all measured 2026-12-22). A first funding record never changes, so it is read once per process,
-//     and for shared names only.
+//     for it. For a later coin it is the older first funding record, which HL writes at every full hour from the start on.
+//     The first bar can't tell: 6 of the 18 coins HL listed since then have bars from 33 to 999 days before their start,
+//     without a trade in them. No record is an answer too (HL has an HTTP 500 for a market it doesn't know), once HL says
+//     it twice: a market that trades has its first record coming at the next full hour, so the one in service keeps the
+//     name from the other's first minute; a market HL flags `isDelisted` has not started, and is the youngest: dex xyz
+//     lists stocks ahead under that flag, xyz:IBIDEN for 168 days (all measured 2026-12-22). A first funding record never
+//     changes, so it is read once per process, and for shared names only.
 const HL_MARKET_DEXES: readonly DexType[] = ['standard', 'xyz'];
 /** How long a listing may be relied on as HL's current one. */
 export const HL_MARKET_TTL_MS = 10 * 60_000;
@@ -227,6 +228,9 @@ const HL_MARKET_LISTING_KEY = 'all';
 const HL_COINS_BEFORE_STOCKS = 217;
 /** The records one `fundingHistory` answer holds, oldest first. */
 const HL_FUNDING_PAGE = 500;
+const HOUR_MS = 3_600_000;
+/** How long after a full hour its record may still be missing: HL writes it a little later, and "no record" is kept for up to 36 s. */
+const HL_RECORD_LAG_MS = 60_000;
 
 /** HL lists the coin in none of its perp universes, so no request is sent. */
 export class HlMarketNotListedError extends Error {
@@ -415,30 +419,28 @@ async function hlUniverses(): Promise<HlUniverses> {
 
 let named: { universes: HlUniverses; listing: HlMarketListing } | null = null;
 
-/** Market → the hour of its first funding record, for the life of the process. Infinity: it had not started when read. */
+/** Market → the hour of its first funding record, as last read; see `readStartHours` for one without a record. */
 const startHours = new Map<string, number>();
 /** Market → what the last failed read of it said. */
 const startHourErrors = new Map<string, unknown>();
 const NO_RECORD_YET = new Error('Hyperliquid has no funding record of this market');
 
-function setStartHour(market: string, hour: number): void {
-  if (startHours.get(market) === hour) return;
-  startHours.set(market, hour);
-  named = null; // the names follow from the hours
+async function fundingTimes(market: string, startTime: number, atMost: number): Promise<number[]> {
+  const records = await hlInfoPost<Array<{ time?: number } | null> | null>(
+    { type: 'fundingHistory', coin: market, startTime },
+    { weightHint: atMost },
+  );
+  if (!Array.isArray(records)) throw new Error(`Hyperliquid fundingHistory(${market}) returned no list`);
+  return records.map((r) => Number(r?.time));
 }
 
 const startHourCache = coalescedCache<number | null>({
   load: async (market) => {
     try {
-      const records = await hlInfoPost<Array<{ time?: number }> | null>(
-        { type: 'fundingHistory', coin: market, startTime: 0 },
-        { weightHint: HL_FUNDING_PAGE },
-      );
-      if (Array.isArray(records) && records.length === 0) throw NO_RECORD_YET;
-      const first = Math.min(...(Array.isArray(records) ? records.map((r) => Number(r?.time)) : []));
-      const hour = Math.floor(first / 3_600_000); // a record is stamped some milliseconds past its hour
+      const times = await fundingTimes(market, 0, HL_FUNDING_PAGE);
+      if (times.length === 0 && (await fundingTimes(market, Date.now() - 3 * HOUR_MS, 3)).length === 0) throw NO_RECORD_YET;
+      const hour = Math.floor(Math.min(...times) / HOUR_MS); // a record is stamped some milliseconds past its hour
       if (!(hour > 0) || hour === Infinity) throw new Error(`Hyperliquid fundingHistory(${market}) returned no first record`);
-      setStartHour(market, hour);
       return hour;
     } catch (err) {
       startHourErrors.set(market, err);
@@ -451,13 +453,22 @@ const startHourCache = coalescedCache<number | null>({
   negativeTtlMs: HL_MARKET_NEGATIVE_TTL_MS,
 });
 
-/** Have the start hours of `rows` read. Never throws: one that cannot be read leaves its name refused. */
+/**
+ * Have the start hours of `rows` read, of all the markets that claim a name at once. Never throws: one that cannot be
+ * read leaves its name refused. Without a record, a market that trades has its first one coming at the next full hour,
+ * and one that does not trade has not started (Infinity).
+ */
 async function readStartHours(rows: readonly HlMarketRow[]): Promise<void> {
-  await Promise.all(rows.map(async (r) => {
-    const hour = await startHourCache.get(r.market);
-    // A market that trades gets its first record within the hour, so "none" proves something only of one that does not.
-    if (hour === null && r.delisted && startHourErrors.get(r.market) === NO_RECORD_YET) setStartHour(r.market, Infinity);
-  }));
+  const nextRecord = Math.floor((Date.now() - HL_RECORD_LAG_MS) / HOUR_MS) + 1;
+  const read = await Promise.all(rows.map((r) => startHourCache.get(r.market)));
+  rows.forEach((r, i) => {
+    let hour = read[i];
+    if (hour === null && startHourErrors.get(r.market) === NO_RECORD_YET) hour = r.delisted ? Infinity : nextRecord;
+    if (hour === (startHours.get(r.market) ?? null)) return;
+    if (hour === null) startHours.delete(r.market);
+    else startHours.set(r.market, hour);
+    named = null; // the names follow from the hours
+  });
 }
 
 /** The names as they stand: a function of the last universes and the start hours read so far, derived once per change. */
