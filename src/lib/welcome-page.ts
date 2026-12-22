@@ -32,6 +32,9 @@ import { WELCOME_SUBTITLE, welcomeUpgradeLine } from './conversion-copy.js';
 // api-origin surface carried no tag at all.
 import { renderAnalyticsRegion } from './analytics-snippet.js';
 import { WELCOME_BENEFIT_LINE, WELCOME_TRACK_TOKEN } from './lifecycle-copy.js';
+import MCP_CLIENTS from './integrations-data/mcp-clients.js';
+import { inlineHtml, installHref, routeStateOf, safeLines, type InlineStyle } from './integrations-data/client-routes.js';
+import type { EvidencedEntry, LinkRoute, RouteState } from './integrations-data/types.js';
 import { setupSnippet, SETUP_SLUGS, SETUP_HEADING, SETUP_LABELS, SETUP_DESKTOP_NOTE, SETUP_OTHER_CLIENTS_URL } from './client-setup.js';
 import type { KeyRevealOutcome } from './key-reveal.js';
 // SEC-07 (OPS-AUDIT-REMEDIATION-HIGH-W3): the ONE escaper — server function, and the same function
@@ -43,16 +46,24 @@ import { escapeHtml, ESCAPE_HTML_CLIENT_SRC } from './html-escape.js';
  * [a-zA-Z0-9_:.-] is dropped; result is also length-capped. Empty when input
  * is null/undefined/empty.
  */
-// GROWTH-AGENT-SIGNIN-OAUTH-W1 CH4 — §Copy G, verbatim. Claude's connector signs in through our
-// OAuth server, so a visitor who signs in here can use the same email inside Claude.
+// GROWTH-AGENT-SIGNIN-OAUTH-W1 CH4: Claude's connector signs in through our OAuth server, so a
+// visitor who signs in here can use the same email inside Claude. The way in comes from Claude's row
+// in mcp-clients.ts: its install link, or the safe line while the row is `safe`.
 const CLAUDE_CONNECT_HEADING = 'Use AlgoVault in Claude';
-const CLAUDE_CONNECT_LINES: readonly string[] = [
-  'In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.',
-  'If Claude asks how to sign in, choose Sign in when needed.',
-  'When Claude asks, click Connect and sign in with this email.',
-  'Added AlgoVault before? Remove it and add it again this way.',
-  'On a paid plan? Sign in with your subscription email and your plan applies.',
-];
+const BOX_STYLE: InlineStyle = { code: '', link: 'style="color:#58a6ff"' };
+const CLAUDE_ROW = MCP_CLIENTS.entries.find((e) => e.slug === 'claude-desktop')!;
+
+export function claudeConnectLines(row: EvidencedEntry = CLAUDE_ROW, state: RouteState = routeStateOf(row.slug)): readonly string[] {
+  const link = state.state === 'ok' ? row.routes.find((r): r is LinkRoute => r.kind === 'link') : undefined;
+  const wayIn = link
+    ? [`**[${link.text}](${installHref(link, 'bare')})**`, 'When Claude asks you to sign in, use this email.']
+    : [safeLines(row, state, 'bare').line, 'If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.'];
+  return [
+    ...wayIn,
+    'On a paid plan? Use your subscription email and your plan applies.',
+    "Added AlgoVault before and can't sign in? Remove it and add it again.",
+  ].map((line) => inlineHtml(line, BOX_STYLE));
+}
 
 // GROWTH-AGENT-SIGNIN-OAUTH-W2 CH2 — §Copy G, verbatim except "connector" → "custom MCP server",
 // the label ChatGPT's own add dialog shows (measured in the leg-D sign-in, 2026-10-29). ChatGPT
@@ -333,7 +344,7 @@ ${renderAnalyticsRegion()}
   ${tgConnect}
   <div class="claude-connect">
     <h2>${CLAUDE_CONNECT_HEADING}</h2>
-${CLAUDE_CONNECT_LINES.map((l) => `    <p>${l}</p>`).join('\n')}
+${claudeConnectLines().map((l) => `    <p>${l}</p>`).join('\n')}
   </div>
   <div class="claude-connect">
     <h2>${CHATGPT_CONNECT_HEADING}</h2>

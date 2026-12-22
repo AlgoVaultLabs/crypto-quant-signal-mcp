@@ -12,7 +12,7 @@ live_source_of_truth: https://algovault.com/api/performance-public + https://alg
 
 ## Overview
 
-AlgoVault is an MCP-native API that returns **one composite trading verdict per call** instead of 26 raw indicators. Buyers are AI agents (Claude, ChatGPT, Cursor, OpenClaw, GetClaw, custom builds). The product fuses RSI(14), EMA(9/21) crossover, funding rate, OI momentum, volume + cross-venue regime classification into a single JSON response per call:
+AlgoVault is an MCP-native API that returns **one composite trading verdict per call** instead of 26 raw indicators. Buyers are AI agents: Claude, ChatGPT, Grok Build (formerly Cursor), OpenClaw, GetClaw, custom builds. The product fuses RSI(14), EMA(9/21) crossover, funding rate, OI momentum, volume + cross-venue regime classification into a single JSON response per call:
 
 ```json
 {
@@ -415,7 +415,7 @@ A: A scan is billed per call. Every trade call, market-regime call, and funding-
 **Q: What's the difference between PFE Win Rate and "outcome win rate"?**
 A: PFE (Peak Favourable Excursion) measures whether the price moved in the predicted direction at any point during the evaluation window. It's the canonical public metric. Outcome-based metrics are internal to our quant engine and not exposed.
 
-**Q: Can I run an agent against this in Cursor / Cline / OpenClaw?**
+**Q: Can I run an agent against this in Grok Build / Cline / OpenClaw?**
 A: Yes — any MCP-compatible client. The Streamable HTTP endpoint is `https://api.algovault.com/mcp`. Or install the Skills plugin for one-line invocations.
 
 **Q: Do I need keys to use the free tier?**
@@ -454,7 +454,7 @@ A: Sign in on your account page (https://api.algovault.com/account) with the acc
 **Q: I lost my API key — how do I recover it?**
 A: Sign in again on your account page (https://api.algovault.com/account) with the same Google, GitHub or email account and you get the same key back; subscribers can also use Recover lost key to have it sent to their billing email. An instant key from Get started free has no email attached, so it cannot be recovered, and it is deleted after 7 days without use — sign in with Google, GitHub or email to keep your key recoverable.
 
-**Q: How do I add my key to Claude, Cursor or my agent?**
+**Q: How do I add my key to Claude, Grok Build or my agent?**
 A: Send it as a bearer token — Authorization: Bearer <your key> — on requests to https://api.algovault.com/mcp. Connect Your MCP Client (https://algovault.com/docs#connect-mcp) has the exact setup for each client.
 
 **Q: I subscribed but I'm still on Free limits — why?**

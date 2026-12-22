@@ -86,9 +86,9 @@ export const CHANNELS: ChannelSpec[] = [
     registryChannel: 'mcp',
     navBlurb: 'Native Model Context Protocol endpoint',
     summary:
-      "AlgoVault's Model Context Protocol server exposes every trade-call, market-regime, and cross-venue scan tool to AI agents over one endpoint. Point Claude, Cursor, Cline, or any MCP client at https://api.algovault.com/mcp — the free tier needs no API key. Streamable HTTP or stdio transport, with typed tool schemas out of the box.",
+      "AlgoVault's Model Context Protocol server exposes every trade-call, market-regime, and cross-venue scan tool to AI agents over one endpoint. Point Claude, Grok Build (formerly Cursor), Cline, or any MCP client at https://api.algovault.com/mcp — the free tier needs no API key. Streamable HTTP or stdio transport, with typed tool schemas out of the box.",
     whenToUse:
-      'Reach for MCP when your agent framework speaks the Model Context Protocol — Claude Desktop, Cursor, Cline, or an MCP-aware LangChain / LlamaIndex stack. It gives typed tool discovery and the full tool set. If you just want raw HTTP without an MCP client, use the REST API; if you want AlgoVault to push to you, use Webhooks.',
+      'Reach for MCP when your agent framework speaks the Model Context Protocol — Claude Desktop, Grok Build, Cline, or an MCP-aware LangChain / LlamaIndex stack. It gives typed tool discovery and the full tool set. If you just want raw HTTP without an MCP client, use the REST API; if you want AlgoVault to push to you, use Webhooks.',
     docsAnchors: ['#connect-mcp', '#testing-with-curl'],
     faq: [
       {
@@ -101,7 +101,7 @@ export const CHANNELS: ChannelSpec[] = [
       },
       {
         q: 'Which MCP clients work with AlgoVault?',
-        a: 'Any MCP-compliant client — Claude Desktop, Cursor, Cline, and MCP-aware agent frameworks. See the Integrations page for per-client setup recipes.',
+        a: 'Any MCP-compliant client — Claude Desktop, Grok Build, Cline, and MCP-aware agent frameworks. See the Integrations page for per-client setup recipes.',
       },
       {
         q: 'How is MCP different from the REST API?',

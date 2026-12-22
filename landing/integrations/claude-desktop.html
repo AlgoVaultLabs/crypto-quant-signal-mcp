@@ -11,7 +11,7 @@
 <meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Claude Desktop&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://algovault.com/integrations/claude-desktop">
-<meta name="last-updated" content="2026-10-28">
+<meta name="last-updated" content="2026-12-22">
 <!-- BEGIN: AlgoVault canonical design loader -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,7 +26,7 @@
   "headline": "AlgoVault × Claude Desktop - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/claude-desktop",
   "datePublished": "2026-05-19T00:00:00+00:00",
-  "dateModified": "2026-10-28T15:00:00+00:00",
+  "dateModified": "2026-12-22T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -285,15 +285,18 @@ tailwind.config = {
     <div style="position:relative;z-index:1">
       <div class="placeholder-cap" style="margin-bottom:14px">· claude-desktop integration</div>
       <p class="quotable-fact" style="background: rgba(16,185,129,0.05); border-left: 3px solid #10b981; padding: 12px 16px; margin: 0 0 24px; border-radius: 0 4px 4px 0; color: #6ee7b7; font-size: 0.95em;" itemscope itemtype="https://schema.org/Claim">
-        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.7%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,215,362</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
+        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.4%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,845,118</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
       </p>
       <article>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to Claude Desktop</h1>
 <p>Add AlgoVault’s MCP tools to Claude Desktop as a custom connector. ≤5 minutes; works on the free tier (20 calls a month without a key; a free key gives 200, up to 100/day).</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Setup</h2>
-<p>Two paths. The UI path is easiest if you already use Claude Desktop daily.</p>
-<p><strong>Path 1 — UI (recommended).</strong> Open Claude Desktop → Customize → Connectors → + → <em>Add custom connector</em>. Paste <code>https://api.algovault.com/mcp?src=docs</code>, then click <em>Add</em>. Enable it per chat from + → Connectors. If Claude asks how to sign in, choose Sign in when needed. When Claude asks, click Connect and sign in free. A paid plan applies when you sign in with your subscription email. Added it before? Remove it and add it again this way.</p>
-<p><strong>Path 2 — JSON config.</strong> Edit <code>~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code>%APPDATA%\Claude\claude_desktop_config.json</code> (Windows):</p>
+<!-- BUILD:client-claude-desktop-setup:start -->
+<p>Two ways: add the server by its URL, or edit a config file.</p>
+<p><strong>1. By URL (recommended).</strong> Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp?src=docs</code>. Setup steps: <a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic’s guide</a>.</p>
+<p>If Claude asks how to sign in, choose Sign in when needed. Signing in is free. Use your subscription email and your paid plan applies.</p>
+<p>Added AlgoVault before and can’t sign in? Remove it and add it again.</p>
+<p><strong>2. Config file.</strong> Edit <code>~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code>%APPDATA%\Claude\claude_desktop_config.json</code> (Windows):</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
     &quot;algovault&quot;: {
@@ -306,20 +309,21 @@ tailwind.config = {
   }
 }
 </code></pre>
-<p>Set your key in the env block. Free tier: put a free key in the <code>Authorization</code> header for 200 calls a month. Or drop it and the env block to try 20 calls. Keep the <code>X-AlgoVault-Track-Token</code> header either way.</p></div>
+<p>Set your key in the env block. Free tier: put a free key in the <code>Authorization</code> header for 200 calls a month. Or drop it and the env block to try 20 calls. Keep the <code>X-AlgoVault-Track-Token</code> header either way.</p>
+<!-- BUILD:client-claude-desktop-setup:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Example: get a BTC trade call</h2>
-<p>Ask Claude: <em>“Get me a trade call for BTC on the 1h timeframe.”</em> The tool indicator appears bottom-right of the input box during the call. Claude returns the parsed verdict (call, confidence, regime, indicators) without you seeing raw API JSON.</p></div>
+<p>Ask Claude: <em>“Get me a trade call for BTC on the 1h timeframe.”</em> Claude returns the parsed verdict (call, confidence, regime, indicators) without you seeing raw API JSON.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Troubleshooting</h2>
 <ul>
-<li><strong>Custom connector not appearing in tool list</strong> — enable it for the chat from + → Connectors.</li>
+<li><strong>AlgoVault’s tools don’t appear</strong> — start a new chat and ask for a BTC trade call. Still missing? See <a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic’s guide</a>.</li>
 <li><strong>Authorization failed</strong> — confirm <code>AUTH_HEADER</code> is set in the JSON env block as <code>Bearer av_live_…</code>. Claude Desktop spawns the MCP process in its own env scope.</li>
-<li><strong>Tool indicator never shows</strong> — try the JSON config path. The UI’s Streamable-HTTP transport sometimes fails handshake on flaky networks; the JSON config’s <code>npx mcp-remote</code> shim is more resilient.</li>
-<li><strong><code>npx not found</code></strong> (JSON path) — install Node 20+ (<code>brew install node</code> on macOS). Claude Desktop spawns <code>npx</code> via PATH.</li>
+<li><strong>No answer from AlgoVault</strong> — try the config file above.</li>
+<li><strong><code>npx not found</code></strong> (config file) — install Node 20+ (<code>brew install node</code> on macOS). Claude Desktop spawns <code>npx</code> via PATH.</li>
 </ul></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>FAQ</h2>
-<p><strong>Do I need an API key for the free tier?</strong> No. 20 calls a month without a key; a free key gives 200 (100/day). The UI path also accepts no-key setup.</p>
+<p><strong>Do I need an API key for the free tier?</strong> No. 20 calls a month without a key; a free key gives 200 (100/day).</p>
 <p><strong>Which tier ships with Claude Desktop?</strong> AlgoVault’s free tier covers every coin and every timeframe. Paid tiers start at $9.99/mo (10,000 calls/mo, 1,000/day).</p>
-<p><strong>Can my <a href="http://Claude.ai">Claude.ai</a> account share the connection?</strong> No — <a href="http://Claude.ai">Claude.ai</a> (web) and Claude Desktop maintain separate connector lists. Add AlgoVault on each surface.</p>
+<p><strong>Does one add cover <a href="http://claude.ai">claude.ai</a> and the desktop app?</strong> Yes. Claude keeps connectors with your account. The config file is for the desktop app only.</p>
 <p><strong>How do I see my call usage?</strong> Visit <code>algovault.com/account</code> with your API key. Live counters update within seconds.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Next steps</h2>
 <p>Try it free: get a BTC trade call in Claude Desktop right now. No signup. <a href="https://algovault.com/track-record" onclick="if(window.plausible)plausible('CTA Click',{props:{source:'integration_tutorial',slug:'claude-desktop',campaign:'track-record'}})">Verify the track record on-chain</a>.</p></div>

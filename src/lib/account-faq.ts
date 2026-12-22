@@ -295,7 +295,7 @@ export const ACCOUNT_FAQ: readonly AccountFaqEntry[] = [
   },
   {
     q: 'Q6', id: 'add-key-to-client', group: 'keys',
-    question: fixed('How do I add my key to Claude, Cursor or my agent?'),
+    question: fixed('How do I add my key to Claude, Grok Build or my agent?'),
     answer: (s) =>
       `Send it as a bearer token — ${code('Authorization: Bearer &lt;your key&gt;')} — on requests to ${code(s.urls.mcpEndpoint)}. ` +
       `${a('#connect-mcp', 'Connect Your MCP Client')} has the exact setup for each client.`,

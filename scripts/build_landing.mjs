@@ -52,6 +52,7 @@ const DOCS_HTML_PATH         = path.join(REPO_ROOT, 'landing', 'docs.html');
 const INTEGRATIONS_HTML_PATH = path.join(REPO_ROOT, 'landing', 'integrations.html');
 const SIGNUP_FLOW_DIST       = path.join(REPO_ROOT, 'dist', 'lib', 'signup-flow.js');
 const MCP_CLIENTS_DIST       = path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'mcp-clients.js');
+const CLIENT_ROUTES_DIST     = path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'client-routes.js');
 const AI_AGENTS_DIST         = path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'ai-agents.js');
 const EXCHANGE_KITS_DIST     = path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'exchange-kits.js');
 const RENDER_DIST            = path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'render.js');
@@ -109,6 +110,7 @@ async function main() {
   const required = [
     SIGNUP_FLOW_DIST,
     MCP_CLIENTS_DIST,
+    CLIENT_ROUTES_DIST,
     AI_AGENTS_DIST,
     EXCHANGE_KITS_DIST,
     RENDER_DIST,
@@ -128,7 +130,8 @@ async function main() {
 
   const { renderSignupFlowTailwind } = await import(SIGNUP_FLOW_DIST);
   // Default-export CJS modules — use createRequire to avoid ESM-interop double-wrap.
-  const MCP_CLIENTS = require(MCP_CLIENTS_DIST).default;
+  const { withLabels } = require(CLIENT_ROUTES_DIST);
+  const MCP_CLIENTS = withLabels(require(MCP_CLIENTS_DIST).default);
   const AI_AGENTS = require(AI_AGENTS_DIST).default;
   const EXCHANGE_KITS = require(EXCHANGE_KITS_DIST).default;
   const { renderIndexGrid, renderSurfaceSection } = require(RENDER_DIST);

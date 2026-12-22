@@ -56,7 +56,7 @@ export const SIGNUP_FLOW_STEPS: readonly SignupFlowStep[] = [
   },
   {
     title: 'Make your first call',
-    body: '<code>curl -H "Authorization: Bearer av_live_…" https://api.algovault.com/mcp …</code> or paste the key into your Claude Desktop / Cursor / Claude Code MCP config. Need to find your key later? Visit <code>/account</code>.',
+    body: '<code>curl -H "Authorization: Bearer av_live_…" https://api.algovault.com/mcp …</code> or paste the key into your Claude Desktop / Grok Build / Claude Code MCP config. Need to find your key later? Visit <code>/account</code>.',
   },
 ];
 

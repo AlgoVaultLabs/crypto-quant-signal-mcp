@@ -54,11 +54,11 @@ describe('MCP_USAGE_HTML — structural invariants', () => {
     // LANDING-MCP-CLIENTS-CLAIMS-W1 R13: the footer is generated from each row's source +
     // sourceLabel, so it now names the pages the rows stand on — and not the retired ones.
     expect(MCP_USAGE_HTML).toContain('support.claude.com/en/articles/11175166');
-    expect(MCP_USAGE_HTML).toContain('href="https://cursor.com/docs/mcp"');
+    expect(MCP_USAGE_HTML).toContain('href="https://docs.grok.com/build/agents-window/mcp"');
     expect(MCP_USAGE_HTML).toContain('href="https://docs.cline.bot/mcp/mcp-overview"');
     expect(MCP_USAGE_HTML).toContain('code.claude.com/docs/en/mcp');
     expect(MCP_USAGE_HTML).not.toContain('modelcontextprotocol.io/quickstart/user');
-    expect(MCP_USAGE_HTML).not.toContain('cursor.com/docs/context/mcp');
+    expect(MCP_USAGE_HTML).not.toContain('cursor.com/docs');
     expect(MCP_USAGE_HTML).not.toContain('connecting-to-a-remote-server');
   });
 

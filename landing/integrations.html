@@ -427,7 +427,7 @@ tailwind.config = {
           <h3 class="text-white font-semibold text-base">Claude Desktop</h3>
         </div>
         <p class="text-gray-400 text-xs mb-3">Native Streamable-HTTP MCP. AlgoVault tools (<code class="text-xs">get_trade_call</code>, <code class="text-xs">scan_funding_arb</code>, <code class="text-xs">get_market_regime</code>) callable in any chat.</p>
-        <p class="text-gray-600 text-xs mb-3">Customize &rarr; Connectors &rarr; + &rarr; <em>Add custom connector</em>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></p>
+        <p class="text-gray-600 text-xs mb-3">Remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code> · <a class="card-secondary text-mint-400 hover:underline" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></p>
         <div class="flex items-center gap-3 text-xs">
           <a href="/integrations/claude-desktop"
              onclick="if(window.plausible)plausible('Integration View',{props:{surface:'mcp-client',slug:'claude-desktop',source:'integrations_index',medium:'card'}})"
@@ -437,10 +437,10 @@ tailwind.config = {
       <div class="card-hover bg-navy-700 border border-line rounded-xl p-5 relative">
         <div class="flex items-center gap-3 mb-3">
           <span class="text-mint-400 text-2xl" aria-hidden="true">&#9670;</span>
-          <h3 class="text-white font-semibold text-base">Cursor</h3>
+          <h3 class="text-white font-semibold text-base">Grok Build (formerly Cursor)</h3>
         </div>
-        <p class="text-gray-400 text-xs mb-3">IDE-native MCP. Cursor's coding agent pulls live signals while editing strategy code.</p>
-        <p class="text-gray-600 text-xs mb-3">Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code> (global) or <code class="text-xs bg-navy-800 px-1 rounded">.cursor/mcp.json</code> (project)</p>
+        <p class="text-gray-400 text-xs mb-3">IDE-native MCP. Grok Build's coding agent pulls live trade calls while you edit strategy code.</p>
+        <p class="text-gray-600 text-xs mb-3"><strong><a class="card-secondary text-mint-400 hover:underline" href="cursor://anysphere.cursor-deeplink/mcp/install?name=algovault&amp;config=eyJ1cmwiOiJodHRwczovL2FwaS5hbGdvdmF1bHQuY29tL21jcD9zcmM9ZG9jcyIsImhlYWRlcnMiOnsiWC1BbGdvVmF1bHQtVHJhY2stVG9rZW4iOiJjaGFuLWRvY3MifX0%3D">Add to Grok Build</a></strong>, or edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code></p>
         <div class="flex items-center gap-3 text-xs">
           <a href="/integrations/cursor"
              onclick="if(window.plausible)plausible('Integration View',{props:{surface:'mcp-client',slug:'cursor',source:'integrations_index',medium:'card'}})"
@@ -450,10 +450,10 @@ tailwind.config = {
       <div class="card-hover bg-navy-700 border border-line rounded-xl p-5 relative">
         <div class="flex items-center gap-3 mb-3">
           <span class="text-mint-400 text-2xl" aria-hidden="true">&#9670;</span>
-          <h3 class="text-white font-semibold text-base">Cline (VSCode)</h3>
+          <h3 class="text-white font-semibold text-base">Cline</h3>
         </div>
         <p class="text-gray-400 text-xs mb-3">VSCode-side coding agent with AlgoVault tools available.</p>
-        <p class="text-gray-600 text-xs mb-3">Cline panel &rarr; MCP Servers &rarr; Remote Servers tab, or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code></p>
+        <p class="text-gray-600 text-xs mb-3">Run <code class="text-xs bg-navy-800 px-1 rounded">cline mcp add</code>, or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code></p>
         <div class="flex items-center gap-3 text-xs">
           <a href="/integrations/cline"
              onclick="if(window.plausible)plausible('Integration View',{props:{surface:'mcp-client',slug:'cline',source:'integrations_index',medium:'card'}})"
@@ -505,7 +505,7 @@ tailwind.config = {
           <h3 class="text-white font-semibold text-base">ZCode (GLM)</h3>
         </div>
         <p class="text-gray-400 text-xs mb-3">Z.ai’s GLM harness. AlgoVault verdicts alongside the GLM model family.</p>
-        <p class="text-gray-600 text-xs mb-3">Settings &rarr; MCP Servers &rarr; <em>New</em> &rarr; <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code>, then paste the URL</p>
+        <p class="text-gray-600 text-xs mb-3">Remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code> · <a class="card-secondary text-mint-400 hover:underline" href="https://zcode.z.ai/en/docs/mcp-services">ZCode's guide</a></p>
         <div class="flex items-center gap-3 text-xs">
           <a href="/integrations/glm-zcode"
              onclick="if(window.plausible)plausible('Integration View',{props:{surface:'mcp-client',slug:'glm-zcode',source:'integrations_index',medium:'card'}})"

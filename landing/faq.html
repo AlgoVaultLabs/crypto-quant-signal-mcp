@@ -8,7 +8,7 @@
 <meta name="keywords" content="AlgoVault FAQ, MCP crypto signals, AI trading agent, composite trade call, PFE win rate, Merkle anchor, signal MCP, regime classification, funding arbitrage">
 <link rel="canonical" href="https://algovault.com/faq">
 <meta property="og:title" content="AlgoVault FAQ — Composite Trade Calls for AI Agents">
-<meta property="og:description" content="What is AlgoVault, how is the track record verified, which exchanges are covered, how to integrate with Claude / Cursor — answers for builders.">
+<meta property="og:description" content="What is AlgoVault, how is the track record verified, which exchanges are covered, how to integrate with Claude / Grok Build — answers for builders.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://algovault.com/faq">
 <meta property="og:image" content="https://algovault.com/logo.png">
@@ -117,10 +117,10 @@ tailwind.config = {
     },
     {
       "@type": "Question",
-      "name": "Can a Claude / Cursor / custom AI agent trade crypto with AlgoVault?",
+      "name": "Can a Claude / Grok Build / custom AI agent trade crypto with AlgoVault?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Connect to https://api.algovault.com/mcp from any MCP-compatible client — Claude Desktop, Cursor, Cline, or a custom agent over Streamable HTTP. AlgoVault provides the thesis (call + confidence + regime + factors); your agent decides whether and how to execute. See algovault.com/docs.html for the integration guide."
+        "text": "Yes. Connect to https://api.algovault.com/mcp from any MCP-compatible client — Claude Desktop, Grok Build (formerly Cursor), Cline, or a custom agent over Streamable HTTP. AlgoVault provides the thesis (call + confidence + regime + factors); your agent decides whether and how to execute. See algovault.com/docs.html for the integration guide."
       }
     },
     {
@@ -152,7 +152,7 @@ tailwind.config = {
       "name": "How do I integrate AlgoVault with my AI agent?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "AlgoVault speaks Streamable HTTP at https://api.algovault.com/mcp, so any MCP client connects. Claude Desktop: Customize → Connectors → + → Add custom connector → paste the URL. Claude Code, Codex, Cursor, Cline, Kimi Code and ZCode take the same URL. Z.ai dials it server-side; for DeepSeek, point Claude Code at DeepSeek. /docs covers Streamable HTTP and stdio transports; /integrations links per-client and per-exchange tutorials. Free tier needs no API key."
+        "text": "AlgoVault speaks Streamable HTTP at https://api.algovault.com/mcp, so any MCP client connects. For Claude, follow the steps in the docs. Claude Code, Codex, Grok Build, Cline, Kimi Code and ZCode take the same URL. Z.ai dials it server-side; for DeepSeek, point Claude Code at DeepSeek. /docs covers Streamable HTTP and stdio transports; /integrations links per-client and per-exchange tutorials. Free tier needs no API key."
       }
     },
     {
@@ -497,9 +497,9 @@ tailwind.config = {
     </article>
 
     <article id="claude-cursor-agent" class="border-t border-white/5 pt-6">
-      <h3 class="text-lg sm:text-xl font-semibold text-white mb-2">Can a Claude / Cursor / custom AI agent trade crypto with AlgoVault?</h3>
+      <h3 class="text-lg sm:text-xl font-semibold text-white mb-2">Can a Claude / Grok Build / custom AI agent trade crypto with AlgoVault?</h3>
       <p class="text-gray-300 text-sm sm:text-base leading-relaxed">
-        Yes. Connect to <code class="text-mint-400">https://api.algovault.com/mcp</code> from any MCP-compatible client &mdash; Claude Desktop, Cursor, Cline, or a custom agent over Streamable HTTP. AlgoVault provides the thesis (call + confidence + regime + factors); your agent decides whether and how to execute. See <a href="/docs.html" class="text-mint-400 hover:underline">/docs</a> for the integration guide.
+        Yes. Connect to <code class="text-mint-400">https://api.algovault.com/mcp</code> from any MCP-compatible client &mdash; Claude Desktop, Grok Build (formerly Cursor), Cline, or a custom agent over Streamable HTTP. AlgoVault provides the thesis (call + confidence + regime + factors); your agent decides whether and how to execute. See <a href="/docs.html" class="text-mint-400 hover:underline">/docs</a> for the integration guide.
       </p>
     </article>
 
@@ -527,7 +527,7 @@ tailwind.config = {
     <article id="integration" class="border-t border-white/5 pt-6">
       <h3 class="text-lg sm:text-xl font-semibold text-white mb-2">How do I integrate AlgoVault with my AI agent?</h3>
       <p class="text-gray-300 text-sm sm:text-base leading-relaxed">
-        AlgoVault speaks Streamable HTTP at <code class="text-mint-400">https://api.algovault.com/mcp</code>, so any MCP client connects. Claude Desktop: Customize &rarr; Connectors &rarr; + &rarr; Add custom connector &rarr; paste the URL. Claude Code, Codex, Cursor, Cline, Kimi Code and ZCode take the same URL. Z.ai dials it server-side; for DeepSeek, point Claude Code at DeepSeek. <a href="/docs.html" class="text-mint-400 hover:underline">/docs</a> covers Streamable HTTP and stdio transports; <a href="/integrations" class="text-mint-400 hover:underline">/integrations</a> links per-client and per-exchange tutorials.
+        AlgoVault speaks Streamable HTTP at <code class="text-mint-400">https://api.algovault.com/mcp</code>, so any MCP client connects. <!-- BUILD:faq-clients:start -->For Claude, follow the steps in the docs. Claude Code, Codex, Grok Build, Cline, Kimi Code and ZCode take the same URL.<!-- BUILD:faq-clients:end --> Z.ai dials it server-side; for DeepSeek, point Claude Code at DeepSeek. <a href="/docs.html" class="text-mint-400 hover:underline">/docs</a> covers Streamable HTTP and stdio transports; <a href="/integrations" class="text-mint-400 hover:underline">/integrations</a> links per-client and per-exchange tutorials.
       </p>
     </article>
 

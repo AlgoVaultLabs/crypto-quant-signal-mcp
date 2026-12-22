@@ -88,7 +88,7 @@ tailwind.config = {
   "mainEntity": [
     { "@type": "Question", "name": "How do I add AlgoVault to Claude Desktop or Claude Code?", "acceptedAnswer": { "@type": "Answer", "text": "Add the AlgoVault MCP server to your client config (a remote Streamable HTTP URL, or a local stdio command). Then ask Claude for a trade call and it invokes the get_trade_call tool. Step-by-step guides are linked on the page." } },
     { "@type": "Question", "name": "What can Claude do with the calls?", "acceptedAnswer": { "@type": "Answer", "text": "Claude can request a composite verdict for any supported coin and timeframe, compare venues, classify market regime, and cite the on-chain-verifiable track record. It reads the verdict; you decide execution." } },
-    { "@type": "Question", "name": "Does it work with other MCP clients?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. The same Model Context Protocol server works with Cursor, Cline, and custom agents over Streamable HTTP or stdio. Nothing is Claude-specific." } },
+    { "@type": "Question", "name": "Does it work with other MCP clients?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. The same Model Context Protocol server works with Grok Build (formerly Cursor), Cline, and custom agents over Streamable HTTP or stdio. Nothing is Claude-specific." } },
     { "@type": "Question", "name": "How do I verify the numbers Claude cites?", "acceptedAnswer": { "@type": "Answer", "text": "Every call is hashed on Base L2 before its outcome is known. Recompute a call's hash and check it on-chain at algovault.com/verify; the live win rate is at algovault.com/track-record. Claude's citations trace to the same public source." } }
   ]
 }
@@ -140,7 +140,7 @@ tailwind.config = {
     <p>Claude reads the interpreted verdict; you decide execution.</p>
 
     <h2>Does it work with other MCP clients?</h2>
-    <p>Yes. The same <a href="https://modelcontextprotocol.io/" rel="noopener noreferrer" target="_blank">Model Context Protocol</a> server works with Cursor, Cline, and custom agents over Streamable HTTP or stdio. Nothing is Claude-specific.</p>
+    <p>Yes. The same <a href="https://modelcontextprotocol.io/" rel="noopener noreferrer" target="_blank">Model Context Protocol</a> server works with Grok Build (formerly Cursor), Cline, and custom agents over Streamable HTTP or stdio. Nothing is Claude-specific.</p>
     <p>It also sits beside an execution server in the same client. Binance Agent OS is the execution half of a Claude trading stack: Claude reasons, AlgoVault returns the verdict, Binance places the order under OAuth. See <a href="https://algovault.com/integrations/binance-agent-os">Binance Agent OS</a>.</p>
 
     <h2>How do you verify the numbers Claude cites?</h2>
@@ -152,7 +152,7 @@ tailwind.config = {
     <h3>What can Claude do with the calls?</h3>
     <p>Request verdicts, classify regime, compare venues, and cite the on-chain track record. You decide execution.</p>
     <h3>Does it work with other MCP clients?</h3>
-    <p>Yes — Cursor, Cline, and custom agents over Streamable HTTP or stdio.</p>
+    <p>Yes — Grok Build (formerly Cursor), Cline, and custom agents over Streamable HTTP or stdio.</p>
     <h3>How do I verify the numbers Claude cites?</h3>
     <p>Check any call on-chain at <a href="https://algovault.com/verify">/verify</a>; the live win rate is at <a href="https://algovault.com/track-record">/track-record</a>.</p>
 

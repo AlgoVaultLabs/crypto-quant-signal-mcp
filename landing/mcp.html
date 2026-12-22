@@ -42,12 +42,12 @@ tailwind.config = {
   "@context": "https://schema.org",
   "@type": "TechArticle",
   "headline": "Connect to AlgoVault via MCP Server",
-  "description": "AlgoVault's Model Context Protocol server exposes every trade-call, market-regime, and cross-venue scan tool to AI agents over one endpoint. Point Claude, Cursor, Cline, or any MCP client at https://api.algovault.com/mcp — the free tier needs no API key. Streamable HTTP or stdio transport, with typed tool schemas out of the box.",
+  "description": "AlgoVault's Model Context Protocol server exposes every trade-call, market-regime, and cross-venue scan tool to AI agents over one endpoint. Point Claude, Grok Build (formerly Cursor), Cline, or any MCP client at https://api.algovault.com/mcp — the free tier needs no API key. Streamable HTTP or stdio transport, with typed tool schemas out of the box.",
   "url": "https://algovault.com/mcp",
   "mainEntityOfPage": "https://algovault.com/mcp",
   "articleSection": "Channels",
   "proficiencyLevel": "Beginner",
-  "keywords": "MCP, Model Context Protocol, AI agent, Claude, Cursor, crypto trade calls, MCP server",
+  "keywords": "MCP, Model Context Protocol, AI agent, Claude, Grok Build, crypto trade calls, MCP server",
   "inLanguage": "en",
   "publisher": {
     "@id": "https://algovault.com/#organization"
@@ -80,7 +80,7 @@ tailwind.config = {
       "name": "Which MCP clients work with AlgoVault?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Any MCP-compliant client — Claude Desktop, Cursor, Cline, and MCP-aware agent frameworks. See the Integrations page for per-client setup recipes."
+        "text": "Any MCP-compliant client — Claude Desktop, Grok Build, Cline, and MCP-aware agent frameworks. See the Integrations page for per-client setup recipes."
       }
     },
     {
@@ -301,10 +301,10 @@ tailwind.config = {
 <main class="ch-wrap">
   <p class="ch-eyebrow">· Channels — how you connect</p>
   <h1 class="ch-h1">MCP Server</h1>
-  <p class="ch-summary">AlgoVault's Model Context Protocol server exposes every trade-call, market-regime, and cross-venue scan tool to AI agents over one endpoint. Point Claude, Cursor, Cline, or any MCP client at https://api.algovault.com/mcp — the free tier needs no API key. Streamable HTTP or stdio transport, with typed tool schemas out of the box.</p>
+  <p class="ch-summary">AlgoVault's Model Context Protocol server exposes every trade-call, market-regime, and cross-venue scan tool to AI agents over one endpoint. Point Claude, Grok Build (formerly Cursor), Cline, or any MCP client at https://api.algovault.com/mcp — the free tier needs no API key. Streamable HTTP or stdio transport, with typed tool schemas out of the box.</p>
 
   <h2>When to use MCP Server vs the other channels</h2>
-  <p>Reach for MCP when your agent framework speaks the Model Context Protocol — Claude Desktop, Cursor, Cline, or an MCP-aware LangChain / LlamaIndex stack. It gives typed tool discovery and the full tool set. If you just want raw HTTP without an MCP client, use the REST API; if you want AlgoVault to push to you, use Webhooks.</p>
+  <p>Reach for MCP when your agent framework speaks the Model Context Protocol — Claude Desktop, Grok Build, Cline, or an MCP-aware LangChain / LlamaIndex stack. It gives typed tool discovery and the full tool set. If you just want raw HTTP without an MCP client, use the REST API; if you want AlgoVault to push to you, use Webhooks.</p>
 
   <h2>Connect</h2>
       <div class="ch-section">
@@ -323,17 +323,17 @@ tailwind.config = {
       <tbody>
         <tr class="border-b border-white/10">
           <td class="text-white text-sm px-4 py-3 font-medium">Claude Desktop</td>
-          <td class="text-gray-300 text-sm px-4 py-3">Customize &rarr; Connectors &rarr; + &rarr; <em>Add custom connector</em>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></td>
+          <td class="text-gray-300 text-sm px-4 py-3">Remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code> · <a class="card-secondary text-mint-400 hover:underline" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></td>
           <td class="text-gray-400 text-sm px-4 py-3">Native Streamable-HTTP MCP. AlgoVault tools (<code class="text-xs">get_trade_call</code>, <code class="text-xs">scan_funding_arb</code>, <code class="text-xs">get_market_regime</code>) callable in any chat.</td>
         </tr>
         <tr class="border-b border-white/10">
-          <td class="text-white text-sm px-4 py-3 font-medium">Cursor</td>
-          <td class="text-gray-300 text-sm px-4 py-3">Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code> (global) or <code class="text-xs bg-navy-800 px-1 rounded">.cursor/mcp.json</code> (project)</td>
-          <td class="text-gray-400 text-sm px-4 py-3">IDE-native MCP. Cursor's coding agent pulls live signals while editing strategy code.</td>
+          <td class="text-white text-sm px-4 py-3 font-medium">Grok Build (formerly Cursor)</td>
+          <td class="text-gray-300 text-sm px-4 py-3"><strong><a class="card-secondary text-mint-400 hover:underline" href="cursor://anysphere.cursor-deeplink/mcp/install?name=algovault&amp;config=eyJ1cmwiOiJodHRwczovL2FwaS5hbGdvdmF1bHQuY29tL21jcD9zcmM9ZG9jcyIsImhlYWRlcnMiOnsiWC1BbGdvVmF1bHQtVHJhY2stVG9rZW4iOiJjaGFuLWRvY3MifX0%3D">Add to Grok Build</a></strong>, or edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code></td>
+          <td class="text-gray-400 text-sm px-4 py-3">IDE-native MCP. Grok Build's coding agent pulls live trade calls while you edit strategy code.</td>
         </tr>
         <tr class="border-b border-white/10">
-          <td class="text-white text-sm px-4 py-3 font-medium">Cline (VSCode)</td>
-          <td class="text-gray-300 text-sm px-4 py-3">Cline panel &rarr; MCP Servers &rarr; Remote Servers tab, or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code></td>
+          <td class="text-white text-sm px-4 py-3 font-medium">Cline</td>
+          <td class="text-gray-300 text-sm px-4 py-3">Run <code class="text-xs bg-navy-800 px-1 rounded">cline mcp add</code>, or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code></td>
           <td class="text-gray-400 text-sm px-4 py-3">VSCode-side coding agent with AlgoVault tools available.</td>
         </tr>
         <tr class="border-b border-white/10">
@@ -358,7 +358,7 @@ tailwind.config = {
         </tr>
         <tr class="border-b border-white/10">
           <td class="text-white text-sm px-4 py-3 font-medium">ZCode (GLM)</td>
-          <td class="text-gray-300 text-sm px-4 py-3">Settings &rarr; MCP Servers &rarr; <em>New</em> &rarr; <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code>, then paste the URL</td>
+          <td class="text-gray-300 text-sm px-4 py-3">Remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code> · <a class="card-secondary text-mint-400 hover:underline" href="https://zcode.z.ai/en/docs/mcp-services">ZCode's guide</a></td>
           <td class="text-gray-400 text-sm px-4 py-3">Z.ai’s GLM harness. AlgoVault verdicts alongside the GLM model family.</td>
         </tr>
         <tr class="border-b border-white/10">
@@ -383,8 +383,10 @@ tailwind.config = {
   <details class="bg-navy-700 border border-line rounded-xl mb-3">
     <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">Claude Desktop &mdash; setup walkthrough</summary>
     <div class="px-5 pb-5 pt-2 text-sm text-gray-300 space-y-3">
-      <p><strong>Easiest path (UI):</strong> Open Claude Desktop &rarr; <em>Customize</em> &rarr; <em>Connectors</em> &rarr; <em>+</em> &rarr; <em>Add custom connector</em>. Paste <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code>, then click <em>Add</em>. Enable it per chat from <em>+</em> &rarr; <em>Connectors</em>. If Claude asks how to sign in, choose Sign in when needed. When Claude asks, click Connect and sign in free. A paid plan applies when you sign in with your subscription email. Added it before? Remove it and add it again this way.</p>
-      <p><strong>JSON path:</strong> Edit <code class="text-xs bg-navy-800 px-1 rounded">~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code class="text-xs bg-navy-800 px-1 rounded">%APPDATA%\Claude\claude_desktop_config.json</code> (Windows):</p>
+      <p>Add AlgoVault as a remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code>. Setup steps: <a class="text-mint-400 hover:underline" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+      <p>If Claude asks how to sign in, choose Sign in when needed. Signing in is free. Use your subscription email and your paid plan applies.</p>
+      <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
+      <p><strong>Prefer a config file?</strong> Edit <code class="text-xs bg-navy-800 px-1 rounded">~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code class="text-xs bg-navy-800 px-1 rounded">%APPDATA%\Claude\claude_desktop_config.json</code> (Windows):</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">{
   "mcpServers": {
@@ -399,14 +401,16 @@ tailwind.config = {
 }</code></pre>
       </div>
       <p>Set your key in the env block. Free tier: put a free key in the <code class="text-xs">Authorization</code> header for 200 calls a month. Or drop it and the env block to try 20 calls. Keep the <code class="text-xs">X-AlgoVault-Track-Token</code> header either way.</p>
-      <p><strong>Verify:</strong> ask Claude <em>"Get me a trade call for BTC on the 1h timeframe"</em>. Tool indicator appears bottom-right of the input box.</p>
+      <p><strong>Verify:</strong> ask Claude <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>
     </div>
   </details>
 
   <details class="bg-navy-700 border border-line rounded-xl mb-3">
-    <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">Cursor &mdash; setup walkthrough</summary>
+    <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">Grok Build &mdash; setup walkthrough</summary>
     <div class="px-5 pb-5 pt-2 text-sm text-gray-300 space-y-3">
-      <p>Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code> (global, all projects) or <code class="text-xs bg-navy-800 px-1 rounded">.cursor/mcp.json</code> in the project root (per-project, commit-friendly):</p>
+      <p><strong><a class="text-mint-400 hover:underline" href="cursor://anysphere.cursor-deeplink/mcp/install?name=algovault&amp;config=eyJ1cmwiOiJodHRwczovL2FwaS5hbGdvdmF1bHQuY29tL21jcD9zcmM9ZG9jcyIsImhlYWRlcnMiOnsiWC1BbGdvVmF1bHQtVHJhY2stVG9rZW4iOiJjaGFuLWRvY3MifX0%3D">Add to Grok Build</a></strong></p>
+      <p>Opens Grok Build, which asks before it installs. You need the app on this computer.</p>
+      <p>Or edit <code class="text-xs bg-navy-800 px-1 rounded">~/.cursor/mcp.json</code> (global, all projects) or <code class="text-xs bg-navy-800 px-1 rounded">.cursor/mcp.json</code> in the project root (per-project, commit-friendly). Grok Build still uses the Cursor file names.</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">{
   "mcpServers": {
@@ -420,14 +424,15 @@ tailwind.config = {
   }
 }</code></pre>
       </div>
-      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell. Restart Cursor. The Cursor agent now has AlgoVault tools available while editing strategy code.</p>
+      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell. Restart Grok Build. Its agent now has AlgoVault's tools in any prompt.</p>
     </div>
   </details>
 
   <details class="bg-navy-700 border border-line rounded-xl mb-3">
-    <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">Cline (VSCode) &mdash; setup walkthrough</summary>
+    <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">Cline &mdash; setup walkthrough</summary>
     <div class="px-5 pb-5 pt-2 text-sm text-gray-300 space-y-3">
-      <p>Open the Cline panel in VSCode &rarr; <em>MCP Servers</em> &rarr; <em>Remote Servers</em> tab &rarr; <em>Add server</em>. Or edit <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code> (path varies by OS; access via <em>Configure MCP Servers</em>):</p>
+      <p><strong>Cline CLI:</strong> <code class="text-xs bg-navy-800 px-1 rounded">cline mcp add algovault "https://api.algovault.com/mcp?src=docs" --transport http --yes</code></p>
+      <p><strong>VS Code extension:</strong> add this block to <code class="text-xs bg-navy-800 px-1 rounded">cline_mcp_settings.json</code>. <a class="text-mint-400 hover:underline" href="https://docs.cline.bot/mcp/mcp-overview">Cline's guide</a> shows how to open the file.</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">
         <pre><code class="text-xs text-gray-300">{
   "mcpServers": {
@@ -500,8 +505,9 @@ bearer_token_env_var = "AV_API_KEY"
 [mcp_servers.algovault.http_headers]
 "X-AlgoVault-Track-Token" = "chan-docs"</code></pre>
       </div>
-      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell for paid tier; drop <code class="text-xs">bearer_token_env_var</code> for free tier. <code class="text-xs bg-navy-800 px-1 rounded">codex mcp add algovault --url "https://api.algovault.com/mcp?src=docs"</code> adds the free tier from the CLI; the paid tier's <code class="text-xs">bearer_token_env_var</code> is set in <code class="text-xs">config.toml</code>, as above.</p>
-      <p><strong>IDE extension:</strong> open settings, choose <em>MCP servers</em>, add a server, pick <em>Streamable HTTP</em> and paste the same URL.</p>
+      <p>Set <code class="text-xs bg-navy-800 px-1 rounded">AV_API_KEY</code> in your shell for paid tier; drop <code class="text-xs">bearer_token_env_var</code> for free tier.</p>
+      <p><code class="text-xs bg-navy-800 px-1 rounded">codex mcp add algovault --url "https://api.algovault.com/mcp?src=docs"</code> adds the free tier from the CLI; the paid tier's <code class="text-xs">bearer_token_env_var</code> is set in <code class="text-xs">config.toml</code>, as above.</p>
+      <p>The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so you add AlgoVault once.</p>
       <p><strong>Verify:</strong> ask Codex <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>
     </div>
   </details>
@@ -531,12 +537,8 @@ bearer_token_env_var = "AV_API_KEY"
   <details class="bg-navy-700 border border-line rounded-xl mb-3">
     <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">ZCode (GLM) &mdash; setup walkthrough</summary>
     <div class="px-5 pb-5 pt-2 text-sm text-gray-300 space-y-3">
-      <p>Open <em>Settings</em> &rarr; <em>MCP Servers</em>, then click <em>New</em> and choose <code class="text-xs bg-navy-800 px-1 rounded">HTTP</code> as the type. Enter:</p>
-      <div class="code-block bg-well border border-line rounded-lg p-4">
-        <pre><code class="text-xs text-gray-300">https://api.algovault.com/mcp?src=docs</code></pre>
-      </div>
-      <p>For paid tier, expand <em>Headers (optional)</em> and enter <code class="text-xs bg-navy-800 px-1 rounded">{"Authorization": "Bearer av_live_&hellip;"}</code>. Free tier needs no header.</p>
-      <p>ZCode also accepts a pasted config block: switch to the <em>JSON</em> tab and paste it into <em>Full configuration</em>, in either the <code class="text-xs">{"mcpServers": {&hellip;}}</code> or the bare <code class="text-xs">{"server-name": {&hellip;}}</code> shape.</p>
+      <p>Add AlgoVault as a remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code>. Setup steps: <a class="text-mint-400 hover:underline" href="https://zcode.z.ai/en/docs/mcp-services">ZCode's guide</a>.</p>
+      <p>On a paid plan, add the header <code class="text-xs bg-navy-800 px-1 rounded">Authorization: Bearer av_live_…</code>.</p>
       <p><strong>Verify:</strong> ask ZCode <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>
     </div>
   </details>
@@ -609,7 +611,7 @@ claude mcp add --transport http --scope project algovault \
   <p class="text-gray-500 text-xs mt-6">
     <strong>Config formats verified per client against:</strong>
     <a class="text-mint-400 hover:underline" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude custom connectors</a> &middot;
-    <a class="text-mint-400 hover:underline" href="https://cursor.com/docs/mcp">Cursor MCP docs</a> &middot;
+    <a class="text-mint-400 hover:underline" href="https://docs.grok.com/build/agents-window/mcp">Grok Build MCP docs</a> &middot;
     <a class="text-mint-400 hover:underline" href="https://docs.cline.bot/mcp/mcp-overview">Cline MCP docs</a> &middot;
     <a class="text-mint-400 hover:underline" href="https://code.claude.com/docs/en/mcp">Claude Code MCP docs</a> &middot;
     <a class="text-mint-400 hover:underline" href="https://learn.chatgpt.com/docs/extend/mcp">Codex MCP docs</a> &middot;
@@ -625,7 +627,7 @@ claude mcp add --transport http --scope project algovault \
       <div class="ch-section">
 <span id="testing-with-curl" aria-hidden="true"></span>
       <h3 class="text-lg font-semibold text-white mb-3 mt-2 flex items-center gap-2"><span class="text-mint-400">&#9670;</span> MCP Server</h3>
-      <p class="text-gray-400 text-sm mb-4">Connect over the Model Context Protocol at <code class="text-xs bg-navy-700 px-1.5 py-0.5 rounded">https://api.algovault.com/mcp</code>. Any MCP-compatible client (Claude Desktop, Cursor, Cline, Claude Code) handles the protocol for you. See <a href="#connect-mcp" class="text-mint-400 hover:underline">Connect Your MCP Client</a> for per-client setup. Wiring a non-MCP system? POST <code class="text-xs bg-navy-700 px-1.5 py-0.5 rounded">tools/call</code> directly. The transport is stateless, so there is no <code class="text-xs bg-navy-700 px-1.5 py-0.5 rounded">initialize</code> step and no session id to thread:</p>
+      <p class="text-gray-400 text-sm mb-4">Connect over the Model Context Protocol at <code class="text-xs bg-navy-700 px-1.5 py-0.5 rounded">https://api.algovault.com/mcp</code>. Any MCP-compatible client (Claude Desktop, Grok Build, Cline, Claude Code) handles the protocol for you. See <a href="#connect-mcp" class="text-mint-400 hover:underline">Connect Your MCP Client</a> for per-client setup. Wiring a non-MCP system? POST <code class="text-xs bg-navy-700 px-1.5 py-0.5 rounded">tools/call</code> directly. The transport is stateless, so there is no <code class="text-xs bg-navy-700 px-1.5 py-0.5 rounded">initialize</code> step and no session id to thread:</p>
 <div class="code-block bg-well border border-line rounded-xl p-5 mb-3">
         <button class="copy-btn" onclick="navigator.clipboard.writeText(this.parentElement.querySelector('code').textContent);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1500)">Copy</button>
         <pre><code class="text-sm text-gray-300">AV_KEY="av_live_..."   # paste your API key
@@ -735,7 +737,7 @@ curl -sS -X POST https://api.algovault.com/mcp \
   <h2>Frequently asked questions</h2>
       <details class="ch-faq"><summary>Do I need an API key to use the MCP server?</summary><p>No key to start. Point your MCP client at https://api.algovault.com/mcp and call tools. After 20 calls, sign in free for 200 a month.</p></details>
       <details class="ch-faq"><summary>What transports does the MCP server support?</summary><p>Streamable HTTP is the default remote transport; stdio is available for local process integration (set TRANSPORT=stdio). Both expose the same tool set.</p></details>
-      <details class="ch-faq"><summary>Which MCP clients work with AlgoVault?</summary><p>Any MCP-compliant client — Claude Desktop, Cursor, Cline, and MCP-aware agent frameworks. See the Integrations page for per-client setup recipes.</p></details>
+      <details class="ch-faq"><summary>Which MCP clients work with AlgoVault?</summary><p>Any MCP-compliant client — Claude Desktop, Grok Build, Cline, and MCP-aware agent frameworks. See the Integrations page for per-client setup recipes.</p></details>
       <details class="ch-faq"><summary>How is MCP different from the REST API?</summary><p>MCP gives typed tool discovery and schemas over a protocol; the REST API is plain HTTP request/response. Use MCP when your framework speaks it, and the REST API when it does not.</p></details>
 
   <a class="ch-cta" href="https://algovault.com/tools">Explore the tools →</a>

@@ -637,7 +637,7 @@ The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so
       hasDedicatedPage: true,
       kind: 'native',
       source: 'https://learn.chatgpt.com/docs/extend/mcp',
-      verifiedAt: '2026-10-01',
+      verifiedAt: '2026-12-22',
       sourceLabel: 'Codex MCP docs',
       readmeCell: README_CELLS['codex'],
       vendorName: { text: 'Codex', source: 'https://openai.com/codex/' },
@@ -646,7 +646,7 @@ The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so
       routeCopy: {
         docsTail: `      <p><strong>Verify:</strong> ask Codex <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>`,
         tutorial: {
-          verified: { ok: `> *Config verified 2026-10-01 against <https://learn.chatgpt.com/docs/extend/mcp>.*`, safe: '' },
+          verified: { ok: `> *Config verified 2026-12-22 against <https://learn.chatgpt.com/docs/extend/mcp>.*`, safe: '' },
           trouble: {
             ok: `- **AlgoVault tools not listed** — restart Codex. \`config.toml\` is read at startup.
 - **\`401 unauthorized\`** — check the key shape (\`av_live_…\`). To try 20 calls without a key, remove \`bearer_token_env_var\`.
@@ -780,7 +780,7 @@ Run \`/mcp-config\` in the TUI to add, edit or delete servers without touching t
       hasDedicatedPage: true,
       kind: 'native',
       source: 'https://zcode.z.ai/en/docs/mcp-services',
-      verifiedAt: '2026-11-30',
+      verifiedAt: '2026-12-22',
       sourceLabel: 'ZCode MCP docs',
       vendorName: { text: 'ZCode', source: 'https://zcode.z.ai/en/docs/mcp-services' },
       formerNames: [],

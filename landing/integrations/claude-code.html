@@ -11,7 +11,7 @@
 <meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Claude Code&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://algovault.com/integrations/claude-code">
-<meta name="last-updated" content="2026-11-04">
+<meta name="last-updated" content="2026-12-22">
 <!-- BEGIN: AlgoVault canonical design loader -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,7 +26,7 @@
   "headline": "AlgoVault × Claude Code - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/claude-code",
   "datePublished": "2026-05-19T00:00:00+00:00",
-  "dateModified": "2026-11-04T15:00:00+00:00",
+  "dateModified": "2026-12-22T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -285,12 +285,15 @@ tailwind.config = {
     <div style="position:relative;z-index:1">
       <div class="placeholder-cap" style="margin-bottom:14px">· claude-code integration</div>
       <p class="quotable-fact" style="background: rgba(16,185,129,0.05); border-left: 3px solid #10b981; padding: 12px 16px; margin: 0 0 24px; border-radius: 0 4px 4px 0; color: #6ee7b7; font-size: 0.95em;" itemscope itemtype="https://schema.org/Claim">
-        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">91.5%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">383,785</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
+        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.4%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,845,118</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
       </p>
       <article>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to Claude Code</h1>
-<p>Wire AlgoVault into your Claude Code CLI as a project-scoped MCP server. Commit <code>.mcp.json</code> so every teammate gets the same setup.</p></div>
+<!-- BUILD:client-claude-code-intro:start -->
+<p>Wire AlgoVault into your Claude Code CLI as a project-scoped MCP server. Commit <code>.mcp.json</code> so every teammate gets the same setup.</p>
+<!-- BUILD:client-claude-code-intro:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Setup</h2>
+<!-- BUILD:client-claude-code-setup:start -->
 <p><strong>One-liner (recommended):</strong></p>
 <pre><code class="language-bash">claude mcp add --transport http --scope project algovault \
   &quot;https://api.algovault.com/mcp?src=docs&quot; \
@@ -312,7 +315,8 @@ tailwind.config = {
   }
 }
 </code></pre>
-<p>Set <code>AV_API_KEY</code> in your shell or <code>.envrc</code>.</p></div>
+<p>Set <code>AV_API_KEY</code> in your shell or <code>.envrc</code>.</p>
+<!-- BUILD:client-claude-code-setup:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Example: get a BTC trade call</h2>
 <p>In a Claude Code session, type <code>/mcp</code> to list connected servers. AlgoVault should appear with its tools (<code>get_trade_call</code>, <code>get_trade_signal</code>, <code>scan_funding_arb</code>, <code>get_market_regime</code>, and others). Then ask: <em>“Use AlgoVault to get a trade call for BTC 4h.”</em> Claude Code shows the tool call inline; the returned JSON pretty-prints in the response.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Pre-trade gate</h2>
@@ -328,16 +332,20 @@ claude plugin install algovault-pre-trade-gate@algovault-skills
 </ul>
 <p>The gated order tools and the options (check age, <code>WAIT</code> handling, your own order-tool list) are in the <a href="https://github.com/AlgoVaultLabs/algovault-skills#pre-trade-gate-claude-code">plugin’s README</a>. Switch it off with <code>claude plugin disable algovault-pre-trade-gate@algovault-skills</code>.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Troubleshooting</h2>
+<!-- BUILD:client-claude-code-trouble:start -->
 <ul>
 <li><strong>“Server not initialized” on first call</strong> — Claude Code expects the 3-step MCP handshake; the <code>http</code> transport handles this automatically. If you see this error, your <code>.mcp.json</code> <code>type</code> might be set to <code>sse</code> instead of <code>http</code>.</li>
 <li><strong><code>AV_API_KEY</code> not set in env</strong> — Claude Code reads from the shell that launched it. Use direnv or set the key in <code>~/.zshrc</code>.</li>
 <li><strong><code>.mcp.json</code> not picked up</strong> — Claude Code reads <code>.mcp.json</code> from the CWD at session start. Restart Claude Code from the repo root.</li>
 <li><strong><code>403 Forbidden</code></strong> — your key is expired or wrong tier. Visit <code>algovault.com/account</code> to verify.</li>
-</ul></div>
+</ul>
+<!-- BUILD:client-claude-code-trouble:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>FAQ</h2>
+<!-- BUILD:client-claude-code-faq:start -->
 <p><strong>Project scope vs user scope?</strong> Project (<code>.mcp.json</code> in repo root) shares with the team. User (<code>~/.claude/mcp.json</code>) is private.</p>
 <p><strong>Free tier works?</strong> Yes. Drop the <code>--header</code> arg from <code>claude mcp add</code>: 20 calls a month without a key; a free key gives 200 (100/day), all coins + timeframes.</p>
 <p><strong>Multiple MCP servers?</strong> Yes — repeat <code>claude mcp add</code> per server.</p>
+<!-- BUILD:client-claude-code-faq:end -->
 <p><strong>How does this differ from Claude Desktop?</strong> Claude Code is the CLI; Claude Desktop is the chat app. Both run on the same Claude family but use separate config files.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Next steps</h2>
 <p>Add AlgoVault to your strategy-dev repo in 30 seconds. <a href="https://algovault.com/track-record" onclick="if(window.plausible)plausible('CTA Click',{props:{source:'integration_tutorial',slug:'claude-code',campaign:'track-record'}})">See the verified track record</a>.</p></div>

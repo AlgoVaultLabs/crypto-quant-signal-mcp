@@ -17,12 +17,13 @@
  */
 
 import MCP_CLIENTS from './integrations-data/mcp-clients.js';
+import { withLabels } from './integrations-data/client-routes.js';
 import AI_AGENTS from './integrations-data/ai-agents.js';
 import EXCHANGE_KITS from './integrations-data/exchange-kits.js';
 import { renderIntegrationH2 } from './integrations-data/render.js';
 
 export const MCP_USAGE_HTML: string = renderIntegrationH2({
-  mcpClients: MCP_CLIENTS,
+  mcpClients: withLabels(MCP_CLIENTS),
   aiAgents: AI_AGENTS,
   exchangeKits: EXCHANGE_KITS,
   h2IntroHtml:

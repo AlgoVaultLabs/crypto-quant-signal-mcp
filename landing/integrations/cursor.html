@@ -3,15 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AlgoVault × Cursor — Build Verifiable AI Trading Agents</title>
-<meta name="description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Cursor&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
+<title>AlgoVault × Grok Build (formerly Cursor) — Build Verifiable AI Trading Agents</title>
+<meta name="description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Grok Build&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <link rel="canonical" href="https://algovault.com/integrations/cursor">
 <link rel="icon" type="image/png" href="/logo.png">
-<meta property="og:title" content="AlgoVault × Cursor — Build Verifiable AI Trading Agents">
-<meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Cursor&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
+<meta property="og:title" content="AlgoVault × Grok Build (formerly Cursor) — Build Verifiable AI Trading Agents">
+<meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Grok Build&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://algovault.com/integrations/cursor">
-<meta name="last-updated" content="2026-10-12">
+<meta name="last-updated" content="2026-12-22">
 <!-- BEGIN: AlgoVault canonical design loader -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,10 +23,10 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  "headline": "AlgoVault × Cursor - Build Verifiable AI Trading Agents",
+  "headline": "AlgoVault × Grok Build (formerly Cursor) - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/cursor",
   "datePublished": "2026-05-19T00:00:00+00:00",
-  "dateModified": "2026-08-09T15:00:00+00:00",
+  "dateModified": "2026-12-22T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -49,11 +49,11 @@
     "width": 512,
     "height": 512
   },
-  "description": "Pair AlgoVault MCP's composite verdict (verifiable, Merkle-anchored on Base L2 across our supported exchanges) with Cursor's execution kit to ship a complete trading agent. Demo runs testnet/demo only — zero real-money risk in any code path.",
+  "description": "Pair AlgoVault MCP's composite verdict (verifiable, Merkle-anchored on Base L2 across our supported exchanges) with Grok Build's execution kit to ship a complete trading agent. Demo runs testnet/demo only — zero real-money risk in any code path.",
   "proficiencyLevel": "Intermediate|Advanced",
   "about": {
     "@type": "Thing",
-    "name": "Cursor integration with AlgoVault MCP composite verdict"
+    "name": "Grok Build integration with AlgoVault MCP composite verdict"
   }
 }
 </script>
@@ -283,15 +283,18 @@ tailwind.config = {
     <div class="bg-radial-accent"></div>
     <div class="bg-noise"></div>
     <div style="position:relative;z-index:1">
-      <div class="placeholder-cap" style="margin-bottom:14px">· cursor integration</div>
+      <div class="placeholder-cap" style="margin-bottom:14px">· grok build integration</div>
       <p class="quotable-fact" style="background: rgba(16,185,129,0.05); border-left: 3px solid #10b981; padding: 12px 16px; margin: 0 0 24px; border-radius: 0 4px 4px 0; color: #6ee7b7; font-size: 0.95em;" itemscope itemtype="https://schema.org/Claim">
-        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.6%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,027,879</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
+        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.4%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,845,118</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
       </p>
       <article>
-<div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to Cursor</h1>
-<p>Drop AlgoVault into Cursor’s IDE agent. Live trade calls inside your editor while you write strategy code.</p></div>
+<div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to Grok Build (formerly Cursor)</h1>
+<p>Drop AlgoVault into Grok Build’s IDE agent. Live trade calls inside your editor while you write strategy code.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Setup</h2>
-<p>Edit <code>~/.cursor/mcp.json</code> (global, all projects) OR <code>.cursor/mcp.json</code> in the project root (per-project, commit-friendly):</p>
+<!-- BUILD:client-cursor-setup:start -->
+<p><strong><a href="cursor://anysphere.cursor-deeplink/mcp/install?name=algovault&amp;config=eyJ1cmwiOiJodHRwczovL2FwaS5hbGdvdmF1bHQuY29tL21jcD9zcmM9ZG9jcyIsImhlYWRlcnMiOnsiWC1BbGdvVmF1bHQtVHJhY2stVG9rZW4iOiJpbnQtY3Vyc29yIn19">Add to Grok Build</a></strong></p>
+<p>Opens Grok Build, which asks before it installs. You need the app on this computer.</p>
+<p>Or edit <code>~/.cursor/mcp.json</code> (global, all projects) or <code>.cursor/mcp.json</code> in the project root (per-project, commit-friendly). Grok Build still uses the Cursor file names.</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
     &quot;algovault&quot;: {
@@ -304,23 +307,26 @@ tailwind.config = {
   }
 }
 </code></pre>
-<p>Set <code>AV_API_KEY</code> in your shell. Restart Cursor. Cursor’s agent now has the 4 AlgoVault tools available in any prompt.</p></div>
+<p>Set <code>AV_API_KEY</code> in your shell. Restart Grok Build. Its agent now has AlgoVault’s tools in any prompt.</p>
+<!-- BUILD:client-cursor-setup:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Example: get a BTC trade call</h2>
-<p>Open Cursor’s agent panel. Ask: <em>“Use AlgoVault to check BTC at 4h.”</em> The agent invokes <code>get_trade_call</code> and returns the verdict (call, confidence, regime, indicators) inline.</p>
-<p>Cursor’s coding agent can also chain AlgoVault calls into strategy-code edits — ask <em>“If BTC 4h is BUY, add a long entry at the current bar in <code>strategy.py</code>.”</em></p></div>
+<p>Ask Grok Build’s agent: <em>“Use AlgoVault to check BTC at 4h.”</em> It invokes <code>get_trade_call</code> and returns the verdict (call, confidence, regime, indicators) inline.</p>
+<p>Grok Build’s coding agent can also chain AlgoVault calls into strategy-code edits — ask <em>“If BTC 4h is BUY, add a long entry at the current bar in <code>strategy.py</code>.”</em></p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Troubleshooting</h2>
+<!-- BUILD:client-cursor-trouble:start -->
 <ul>
-<li><strong>AlgoVault tool not showing in agent menu</strong> — restart Cursor. The <code>mcp.json</code> is read at app launch.</li>
-<li><strong><code>${env:AV_API_KEY}</code> not interpolated</strong> — Cursor reads env vars from the shell that launched it (macOS Launchpad vs terminal differ). Set the key in <code>/etc/launchd.conf</code> or use <code>launchctl setenv</code> on macOS.</li>
+<li><strong>AlgoVault’s tools don’t show up</strong> — restart Grok Build. The <code>mcp.json</code> is read at app launch.</li>
+<li><strong><code>${env:AV_API_KEY}</code> not interpolated</strong> — Grok Build reads env vars from the shell that launched it (macOS Launchpad vs terminal differ). Set the key in <code>/etc/launchd.conf</code> or use <code>launchctl setenv</code> on macOS.</li>
 <li><strong>Network timeout</strong> — AlgoVault MCP is hosted at <code>api.algovault.com</code>. Check VPN/firewall.</li>
 <li><strong><code>401 unauthorized</code></strong> — confirm the Bearer key shape: <code>av_live_…</code> for paid; free tier needs NO header (delete the <code>headers</code> block entirely).</li>
-<li><strong>Tools appear once then disappear</strong> — your <code>mcp.json</code> may have invalid JSON (trailing comma, unquoted key). Cursor silently drops servers it can’t parse. Validate via <code>jq . ~/.cursor/mcp.json</code> (or use Cursor’s Validate JSON command). Fix the parse error and restart.</li>
-</ul></div>
+<li><strong>Tools appear once then disappear</strong> — your <code>mcp.json</code> may have invalid JSON (trailing comma, unquoted key). Grok Build silently drops servers it can’t parse. Validate via <code>jq . ~/.cursor/mcp.json</code>. Fix the parse error and restart.</li>
+</ul>
+<!-- BUILD:client-cursor-trouble:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>FAQ</h2>
+<!-- BUILD:client-cursor-faq:start -->
 <p><strong>Free tier OK?</strong> Yes. Remove the <code>headers</code> block from <code>mcp.json</code>: 20 calls a month without a key; a free key gives 200 (100/day), every coin + timeframe.</p>
 <p><strong>Per-project vs global?</strong> Per-project (<code>.cursor/mcp.json</code>) is commit-friendly — teammates inherit. Global is private.</p>
-<p><strong>Cursor’s agent vs chat?</strong> Both have access to MCP tools. The agent can chain calls + edit code; chat is single-turn.</p>
-<p><strong>Does Cursor Composer use these tools?</strong> Yes. Composer has the same MCP access as the agent and chat panels.</p></div>
+<!-- BUILD:client-cursor-faq:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Next steps</h2>
 <p>Pull live signals into your strategy code, mid-edit. <a href="https://algovault.com/track-record" onclick="if(window.plausible)plausible('CTA Click',{props:{source:'integration_tutorial',slug:'cursor',campaign:'track-record'}})">Verify the track record on-chain</a>.</p></div>
       </article>

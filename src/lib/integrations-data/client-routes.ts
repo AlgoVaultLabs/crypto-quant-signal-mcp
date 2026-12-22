@@ -70,7 +70,7 @@ const escapeText = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g,
 /** The markdown this file writes, as HTML: `code`, [links](…) and **bold**, nothing else. */
 export function inlineHtml(markdown: string, style: InlineStyle = PAGE_STYLE): string {
   return escapeText(markdown)
-    .replace(/`([^`]+)`/g, (_, t) => `<code ${style.code}>${t}</code>`)
+    .replace(/`([^`]+)`/g, (_, t) => `<code${style.code && ` ${style.code}`}>${t}</code>`)
     .replace(/\[([^\]]+)\]\(([^()\s]+)\)/g, (_, t, href) => `<a ${style.link} href="${href.replace(/"/g, '&quot;')}">${t}</a>`)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
 }
@@ -89,7 +89,7 @@ const installLink = (route: LinkRoute, channel: Channel, trackToken?: string): s
 type SafeRow = Pick<ClientRow, 'displayName' | 'source' | 'routeCopy'>;
 
 /** The vendor's own setup page. None when it is gone, and none when the row's source is our own host. */
-function guideLink(row: SafeRow, state: RouteState): string {
+export function guideLink(row: SafeRow, state: RouteState): string {
   if (state.sourceGone || /^https:\/\/([^/]+\.)?algovault\.com\//.test(row.source)) return '';
   return `[${row.routeCopy?.guideName ?? row.displayName}'s guide](${row.source})`;
 }

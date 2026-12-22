@@ -3,15 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AlgoVault × Cline (VSCode) — Build Verifiable AI Trading Agents</title>
-<meta name="description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Cline (VSCode)&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
+<title>AlgoVault × Cline — Build Verifiable AI Trading Agents</title>
+<meta name="description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Cline&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <link rel="canonical" href="https://algovault.com/integrations/cline">
 <link rel="icon" type="image/png" href="/logo.png">
-<meta property="og:title" content="AlgoVault × Cline (VSCode) — Build Verifiable AI Trading Agents">
-<meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Cline (VSCode)&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
+<meta property="og:title" content="AlgoVault × Cline — Build Verifiable AI Trading Agents">
+<meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with Cline&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://algovault.com/integrations/cline">
-<meta name="last-updated" content="2026-10-12">
+<meta name="last-updated" content="2026-12-22">
 <!-- BEGIN: AlgoVault canonical design loader -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,10 +23,10 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  "headline": "AlgoVault × Cline (VSCode) - Build Verifiable AI Trading Agents",
+  "headline": "AlgoVault × Cline - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/cline",
   "datePublished": "2026-05-19T00:00:00+00:00",
-  "dateModified": "2026-08-09T15:00:00+00:00",
+  "dateModified": "2026-12-22T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -49,11 +49,11 @@
     "width": 512,
     "height": 512
   },
-  "description": "Pair AlgoVault MCP's composite verdict (verifiable, Merkle-anchored on Base L2 across our supported exchanges) with Cline (VSCode)'s execution kit to ship a complete trading agent. Demo runs testnet/demo only — zero real-money risk in any code path.",
+  "description": "Pair AlgoVault MCP's composite verdict (verifiable, Merkle-anchored on Base L2 across our supported exchanges) with Cline's execution kit to ship a complete trading agent. Demo runs testnet/demo only — zero real-money risk in any code path.",
   "proficiencyLevel": "Intermediate|Advanced",
   "about": {
     "@type": "Thing",
-    "name": "Cline (VSCode) integration with AlgoVault MCP composite verdict"
+    "name": "Cline integration with AlgoVault MCP composite verdict"
   }
 }
 </script>
@@ -285,13 +285,15 @@ tailwind.config = {
     <div style="position:relative;z-index:1">
       <div class="placeholder-cap" style="margin-bottom:14px">· cline integration</div>
       <p class="quotable-fact" style="background: rgba(16,185,129,0.05); border-left: 3px solid #10b981; padding: 12px 16px; margin: 0 0 24px; border-radius: 0 4px 4px 0; color: #6ee7b7; font-size: 0.95em;" itemscope itemtype="https://schema.org/Claim">
-        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.6%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,027,879</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
+        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.4%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,845,118</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
       </p>
       <article>
-<div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to Cline (VSCode)</h1>
+<div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to Cline</h1>
 <p>Add AlgoVault as a remote MCP server to Cline, the VSCode coding agent. Streamable-HTTP transport; setup ≤2 minutes.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Setup</h2>
-<p>Open the Cline panel in VSCode → MCP Servers → Remote Servers tab → Add server. OR edit <code>cline_mcp_settings.json</code> directly (Configure MCP Servers → Edit):</p>
+<!-- BUILD:client-cline-setup:start -->
+<p><strong>Cline CLI:</strong> <code>cline mcp add algovault &quot;https://api.algovault.com/mcp?src=docs&quot; --transport http --yes</code></p>
+<p><strong>VS Code extension:</strong> add this block to <code>cline_mcp_settings.json</code>. <a href="https://docs.cline.bot/mcp/mcp-overview">Cline’s guide</a> shows how to open the file.</p>
 <pre><code class="language-json">{
   &quot;mcpServers&quot;: {
     &quot;algovault&quot;: {
@@ -307,21 +309,26 @@ tailwind.config = {
   }
 }
 </code></pre>
-<p><code>type: &quot;streamableHttp&quot;</code> is the modern transport (recommended). The legacy <code>&quot;sse&quot;</code> type still works but is being deprecated upstream.</p></div>
+<p><code>type: &quot;streamableHttp&quot;</code> is the modern transport (recommended). The legacy <code>&quot;sse&quot;</code> type still works but is being deprecated upstream.</p>
+<!-- BUILD:client-cline-setup:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Example: get a BTC trade call</h2>
 <p>In a Cline thread, type <em>“Use AlgoVault to check ETH 1h.”</em> Cline lists the tools available, selects <code>get_trade_call</code>, and returns the parsed verdict.</p>
 <p>Cline can also wire AlgoVault into multi-step plans — <em>“If ETH 1h is BUY, write a Python script that opens a long position via ccxt.”</em></p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Troubleshooting</h2>
+<!-- BUILD:client-cline-trouble:start -->
 <ul>
 <li><strong><code>streamableHttp</code> transport not supported</strong> — update Cline to v3.x or later. v2.x only supports SSE.</li>
 <li><strong>“Server not initialized”</strong> — first call needs the MCP handshake; Cline handles this automatically on <code>streamableHttp</code>. If you see this, switch <code>type</code> to <code>streamableHttp</code> (NOT <code>sse</code>).</li>
 <li><strong><code>autoApprove</code> not respected</strong> — Cline asks before each tool call by default. Add tool names to <code>autoApprove</code> (e.g. <code>[&quot;get_trade_call&quot;]</code>) to pre-approve.</li>
-<li><strong>Cline can’t find <code>cline_mcp_settings.json</code></strong> — path varies by OS. Access via Cline panel → Configure MCP Servers; that opens the file.</li>
+<li><strong>Cline can’t find <code>cline_mcp_settings.json</code></strong> — the path varies by OS. <a href="https://docs.cline.bot/mcp/mcp-overview">Cline’s guide</a> shows how to open it.</li>
 <li><strong>Tool calls silently rejected on free tier</strong> — your free-tier counter is full (20 calls a month without a key; a free key gives 200 and 100/day; the monthly counter resets at the UTC month boundary and the daily one at 00:00 UTC). Remove the <code>headers</code> block if you accidentally left an empty Bearer; or upgrade at <code>algovault.com/account</code> for Starter (10,000/mo, 1,000/day).</li>
-</ul></div>
+</ul>
+<!-- BUILD:client-cline-trouble:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>FAQ</h2>
 <p><strong>Cline vs Continue.dev?</strong> Both are VSCode coding agents. Cline supports MCP natively. Continue.dev’s MCP support is community-driven.</p>
+<!-- BUILD:client-cline-free:start -->
 <p><strong>Free tier?</strong> Yes. Remove the <code>headers</code> field: 20 calls a month without a key; a free key gives 200 (100/day).</p>
+<!-- BUILD:client-cline-free:end -->
 <p><strong>SSE vs streamableHttp?</strong> <code>streamableHttp</code> is the modern transport. AlgoVault MCP supports both, but new setups should use <code>streamableHttp</code>.</p>
 <p><strong>Auto-approve safe?</strong> Auto-approve is convenient for trusted servers. AlgoVault is read-only (no order placement), so auto-approving its tools won’t trigger side effects.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Next steps</h2>

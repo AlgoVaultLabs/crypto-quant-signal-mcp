@@ -217,7 +217,7 @@
     {
       "slug": "codex",
       "kind": "native",
-      "verifiedAt": "2026-10-01",
+      "verifiedAt": "2026-12-22",
       "source": "https://learn.chatgpt.com/docs/extend/mcp",
       "vendorName": {
         "text": "Codex",
@@ -281,7 +281,7 @@
     {
       "slug": "glm-zcode",
       "kind": "native",
-      "verifiedAt": "2026-11-30",
+      "verifiedAt": "2026-12-22",
       "source": "https://zcode.z.ai/en/docs/mcp-services",
       "vendorName": {
         "text": "ZCode",

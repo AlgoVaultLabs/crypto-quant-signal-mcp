@@ -11,7 +11,7 @@
 <meta property="og:description" content="Pair AlgoVault MCP&#39;s verifiable, Merkle-anchored composite verdict across our supported exchanges with DeepSeek Harness&#39;s agent execution kit. Free testnet demo — zero real-money risk in any code path.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://algovault.com/integrations/deepseek-harness">
-<meta name="last-updated" content="2026-10-12">
+<meta name="last-updated" content="2026-12-22">
 <!-- BEGIN: AlgoVault canonical design loader -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,7 +26,7 @@
   "headline": "AlgoVault × DeepSeek Harness - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/deepseek-harness",
   "datePublished": "2026-04-25T00:00:00+00:00",
-  "dateModified": "2026-08-29T15:00:00+00:00",
+  "dateModified": "2026-12-22T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -285,14 +285,17 @@ tailwind.config = {
     <div style="position:relative;z-index:1">
       <div class="placeholder-cap" style="margin-bottom:14px">· deepseek-harness integration</div>
       <p class="quotable-fact" style="background: rgba(16,185,129,0.05); border-left: 3px solid #10b981; padding: 12px 16px; margin: 0 0 24px; border-radius: 0 4px 4px 0; color: #6ee7b7; font-size: 0.95em;" itemscope itemtype="https://schema.org/Claim">
-        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.6%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,027,879</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
+        <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">90.4%</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">1,845,118</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
       </p>
       <article>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to DeepSeek Harness</h1>
+<!-- BUILD:client-deepseek-harness-intro:start -->
 <p>Give your <code>dsh</code> agent live trade verdicts. One step: patch one config file.</p>
 <blockquote>
 <p><em>Verified 2026-08-29 against <code>dsh</code> 0.1.1-rc.2 and <a href="https://github.com/deepseek-ai/deepseek-harness">https://github.com/deepseek-ai/deepseek-harness</a>. DSH ships prereleases only, and its README says to expect compatibility-breaking changes.</em></p>
-</blockquote></div>
+</blockquote>
+<!-- BUILD:client-deepseek-harness-intro:end -->
+<!-- BUILD:client-deepseek-harness-setup:start --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Prerequisites</h2>
 <p><code>dsh</code> installed. Nothing else — you already have the MCP bridge.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>There is no install step</h2>
@@ -313,7 +316,8 @@ tailwind.config = {
           X-AlgoVault-Track-Token: int-deepseek-harness
 </code></pre>
 <p><strong>Do not edit <code>cordis.yml</code>.</strong> It exists, but DSH rewrites it on every boot; its own header says to edit <code>cordis.patch.yml</code> instead.</p>
-<p><strong>The <code>- insert:</code> wrapper is required.</strong> An entry without it is treated as an id-targeted override of an existing row. A missing id is skipped with a warning, so a pasted bare <code>- id: / name: / config:</code> block mounts nothing and looks like it worked. The bridge’s own README shows the unwrapped form because it documents the plugin config shape, not a <code>cordis.patch.yml</code> edit — copy the wrapped form above.</p></div>
+<p><strong>The <code>- insert:</code> wrapper is required.</strong> An entry without it is treated as an id-targeted override of an existing row. A missing id is skipped with a warning, so a pasted bare <code>- id: / name: / config:</code> block mounts nothing and looks like it worked. The bridge’s own README shows the unwrapped form because it documents the plugin config shape, not a <code>cordis.patch.yml</code> edit — copy the wrapped form above.</p>
+<!-- BUILD:client-deepseek-harness-setup:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Step 2 — call it</h2>
 <p>Tools arrive server-qualified, as <code>mcp__algovault__&lt;tool&gt;</code>:</p>
 <ul>
@@ -325,18 +329,21 @@ tailwind.config = {
 </ul>
 <p>Ask <code>dsh</code>: <em>“Get me a trade call for BTC on the 1h timeframe.”</em></p>
 <p>It invokes <code>get_trade_call</code> and returns the call, a confidence score, the market regime, and the drivers behind them. <code>serverName</code> must match <code>[A-Za-z0-9_-]{1,32}</code> and be unique across live bridge instances; <code>algovault</code> is nine characters, so it fits with room to spare.</p>
-<p>Discovery is asynchronous, so wait for the <code>mcp__algovault__*</code> tools to appear before sending the first prompt. A new <code>dsh</code> session picks up the entry; a host restart is not needed.</p></div>
+<p>Discovery is asynchronous, so wait for the <code>mcp__algovault__*</code> tools to appear before sending the first prompt. A new <code>dsh</code> session picks up the entry; a host restart is not needed.</p>
+<!-- BUILD:client-deepseek-harness-paid:start --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Paid tier</h2>
 <p>Add one line to the same <code>headers</code> block:</p>
 <pre><code class="language-yaml">        headers:
           X-AlgoVault-Track-Token: int-deepseek-harness
           Authorization: Bearer av_live_...
 </code></pre>
-<p><code>headers</code> is a plain string-to-string dict. Without a key you get 20 calls a month. A free key gives 200 a month and 100 a day, on every coin and timeframe.</p></div>
+<p><code>headers</code> is a plain string-to-string dict. Without a key you get 20 calls a month. A free key gives 200 a month and 100 a day, on every coin and timeframe.</p>
+<!-- BUILD:client-deepseek-harness-paid:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>What DSH does not bridge</h2>
 <p>DSH bridges <strong>tools only</strong>. The bridge’s README lists resources and prompts as deferred, with no harness consumer mechanism.</p>
 <p>AlgoVault publishes its track record as an MCP resource. Inside DSH that resource is not reachable, so read it on the web instead: <a href="https://algovault.com/track-record" onclick="if(window.plausible)plausible('CTA Click',{props:{source:'integration_tutorial',slug:'deepseek-harness',campaign:'track-record'}})">verify the track record on-chain</a>.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Troubleshooting</h2>
+<!-- BUILD:client-deepseek-harness-trouble:start -->
 <ul>
 <li><strong>Nothing mounted, no error</strong> — the patch entry is missing its <code>- insert:</code> wrapper. DSH read it as an override of a row that does not exist and skipped it.</li>
 <li><strong>Your edit vanished</strong> — you edited <code>cordis.yml</code>. DSH rewrites that file on boot. Move the entry to <code>cordis.patch.yml</code>.</li>
@@ -344,11 +351,14 @@ tailwind.config = {
 <li><strong>Tools appear a moment late</strong> — discovery is asynchronous. Wait for the <code>mcp__algovault__*</code> names before prompting.</li>
 <li><strong><code>401 unauthorized</code></strong> — check the key shape (<code>av_live_...</code>). On free tier, remove the <code>Authorization</code> header entirely.</li>
 <li><strong>Tools missing after a restart</strong> — confirm the profile you patched is the profile you launched.</li>
-</ul></div>
+</ul>
+<!-- BUILD:client-deepseek-harness-trouble:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>FAQ</h2>
+<!-- BUILD:client-deepseek-harness-faq:start -->
 <p><strong>Do I need to install a plugin first?</strong> No. <code>dsh</code> ships <code>@deepseek-ai/dsh-mcp-client</code> as its own dependency, and the patch entry above resolves it from the profile’s Node parent walk. The config entry is the whole job.</p>
 <p><strong>Free tier OK?</strong> Yes. Drop the <code>Authorization</code> header: 20 calls a month without a key; a free key gives 200 a month and 100 a day.</p>
 <p><strong>One profile or all?</strong> <code>~/.dsh/profiles/&lt;name&gt;/cordis.patch.yml</code> patches one. <code>~/.dsh/cordis.patch.yml</code> patches every profile.</p>
+<!-- BUILD:client-deepseek-harness-faq:end -->
 <p><strong>Is this the same as the DeepSeek model path?</strong> No. <a href="/integrations">The DeepSeek row</a> covers pointing a harness you already run at DeepSeek’s Anthropic-compatible endpoint. This page is DeepSeek’s own runtime connecting to AlgoVault directly.</p>
 <p><strong>Which tools appear?</strong> The same set every client gets, led by <code>get_trade_call</code>.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Next steps</h2>

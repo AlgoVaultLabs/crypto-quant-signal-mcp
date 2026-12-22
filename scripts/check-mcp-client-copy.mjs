@@ -34,7 +34,9 @@
  *      ZCode's "New MCP Server" button; the live label is New).
  *   2. FAIL — a byo-model row whose copy calls itself an MCP client.
  *   9. FAIL — an unquoted URL carrying a glob character on a shell command line (C-SHELL-GLOB).
- *  10. FAIL — landing/index.html's #quickstart client grid differs from MCP_CLIENTS (C-LANDING-GRID-PARITY).
+ *  10. FAIL — landing/index.html's #quickstart client grid differs from MCP_CLIENTS, or one of its links
+ *      differs from the rows' (C-LANDING-GRID-PARITY).
+ *  11. FAIL — a region that `npm run clients:build` fills differs from the client rows (C-CLIENT-REGIONS).
  *   (3. retired by OPS-CLIENT-CLAIM-EVIDENCE-W1: its 180-day REPORT was a second freshness rule
  *       that already disagreed with the host canary's 150 days. Freshness is now ONE rule — the
  *       canary's live confirmation of each row's evidence, ops/monitoring/client-claim-freshness.py.)
@@ -57,7 +59,8 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 import { createRequire } from 'node:module';
-import { landingClientRows, landingGridOrder } from './lib/landing-client-rows.mjs';
+import { homeRegions, landingClientRows, landingGridOrder } from './lib/landing-client-rows.mjs';
+import { checkClientRegions, loadClients, readRegion, selfTest as clientRegionsSelfTest } from './build_client_regions.mjs';
 
 // The registry is a tsc-emitted CJS module. createRequire is the documented way
 // to load one from an ESM script (a bare `require` is not defined here, and
@@ -672,6 +675,8 @@ export function quickstartSections(html) {
   };
 }
 
+const hrefs = (html) => [...html.matchAll(/<a\b[^>]*\shref="([^"]*)"/g)].map((m) => decodeEntities(m[1]));
+
 /** Every client card of one #quickstart section, in page order: `{ tag, href, label, start }`. */
 export function gridCards(section) {
   const out = [];
@@ -685,10 +690,11 @@ export function gridCards(section) {
 }
 
 /**
- * CHECK 10 over a page. `projection` = landingGridOrder(landingClientRows(registry)).
+ * CHECK 10 over a page. `projection` = landingGridOrder(landingClientRows(registry, routes)) and
+ * `regions` = homeRegions(registry, routes): the same two values the page is filled from.
  * @returns {{ indeterminate: string|null, problems: string[], counts: Record<string, number> }}
  */
-export function checkLandingGrid(html, projection) {
+export function checkLandingGrid(html, projection, regions) {
   const secs = quickstartSections(html);
   const problems = [];
   const counts = {};
@@ -708,6 +714,17 @@ export function checkLandingGrid(html, projection) {
       if (r.tutorial && (c.tag !== 'a' || c.href !== r.tutorial)) problems.push(`${name}: card ${i + 1} (${r.label}) must link ${r.tutorial}, found ${c.href || 'no link'}`);
       if (!r.tutorial && c.tag !== 'div') problems.push(`${name}: card ${i + 1} (${r.label}) has no tutorial but is a link to ${c.href}`);
     });
+    for (const [key, content] of Object.entries(regions).filter(([k]) => k.endsWith(`-${name}`))) {
+      let baked = null;
+      try { baked = readRegion(sec, key); } catch { /* its markers are missing or doubled */ }
+      if (baked === null) {
+        // A page that already failed on its cards says so; one that only lost its markers says "cannot verify".
+        if (problems.length === 0) return { indeterminate: `${name} artboard: the ${key} region cannot be read`, problems, counts };
+        continue;
+      }
+      const [is, should] = [hrefs(baked), hrefs(content)];
+      if (JSON.stringify(is) !== JSON.stringify(should)) problems.push(`${name}: ${key} links ${JSON.stringify(is)}, the rows link ${JSON.stringify(should)}`);
+    }
   }
   return { indeterminate: null, problems, counts };
 }
@@ -989,12 +1006,18 @@ function selfTest() {
     console.error('✗ self-test cannot load the registry (dist/), landing/index.html or the pre-R18 fixture — cannot verify CHECK 10.');
     return 'INDETERMINATE';
   }
-  const proj10 = landingGridOrder(landingClientRows(reg10));
+  const clients10 = loadClients();
+  if (!clients10) {
+    console.error('✗ self-test cannot load the client routes (dist/) — cannot verify CHECK 10.');
+    return 'INDETERMINATE';
+  }
+  const proj10 = landingGridOrder(landingClientRows(reg10, clients10.routes));
+  const regions10 = homeRegions(reg10, clients10.routes);
   mustNotFire++;
-  const g10 = checkLandingGrid(page10, proj10);
+  const g10 = checkLandingGrid(page10, proj10, regions10);
   if (g10.indeterminate || g10.problems.length) fails.push(`check10 must be GREEN on the re-baked page (${g10.indeterminate || g10.problems[0]})`);
   mustFire++;
-  const p10 = checkLandingGrid(pre10, proj10);
+  const p10 = checkLandingGrid(pre10, proj10, regions10);
   if (p10.indeterminate || p10.problems.length === 0) fails.push('check10 must be RED on the pre-wave homepage (no DeepSeek Harness card)');
   const dSec = quickstartSections(page10).desktop || '';
   const dAt = page10.indexOf(dSec);
@@ -1010,18 +1033,27 @@ function selfTest() {
     'swapped pair': mutate((x) => x.slice(0, c10[1].start) + x.slice(c10[2].start, c10[3].start) + x.slice(c10[1].start, c10[2].start) + x.slice(c10[3].start)),
     // labels intact, one tutorial link wrong — the only mutant the label comparison cannot see
     'wrong tutorial link': mutate((x) => x.replace('href="/integrations/cursor"', 'href="/integrations/curso"')),
+    // cards intact, one link outside them changed — only the link comparison sees it
+    'wrong setup link': mutate((x) => x.replace(/(BUILD:home-step-1-desktop:start -->[\s\S]*?href=")[^"]*/, '$1https://example.com/guide')),
   };
   for (const [name, mutant] of Object.entries(mutants)) {
     mustFire++;
     if (mutant === page10) { fails.push(`check10 mutation "${name}" did not change the page`); continue; }
-    const r = checkLandingGrid(mutant, proj10);
+    const r = checkLandingGrid(mutant, proj10, regions10);
     if (r.indeterminate || r.problems.length === 0) fails.push(`check10 must be RED on a ${name}`);
   }
   // A redesign that changes the card markup makes the pattern match NOTHING: that is "cannot verify",
   // never a pass and never a mismatch report about cards that were simply not recognised.
   mustFire++;
-  const restyled = checkLandingGrid(page10.split('border-radius:14px;background:oklch(0.18 0.014 265 / 0.55)').join('border-radius:16px;background:var(--card)'), proj10);
+  const restyled = checkLandingGrid(page10.split('border-radius:14px;background:oklch(0.18 0.014 265 / 0.55)').join('border-radius:16px;background:var(--card)'), proj10, regions10);
   if (!restyled.indeterminate) fails.push('check10 must be INDETERMINATE when no card is recognised');
+  mustFire++;
+  const unmarked = checkLandingGrid(page10.replace('<!-- BUILD:home-step-1-desktop:start -->', ''), proj10, regions10);
+  if (!unmarked.indeterminate) fails.push('check10 must be INDETERMINATE when a marked region is gone');
+
+  // ── CHECK 11 (C-CLIENT-REGIONS): the filler's own two-way self-test.
+  mustFire++;
+  for (const f of clientRegionsSelfTest().fails) fails.push(`check11: ${f}`);
 
   // token → exit-code mapping. Asserting the token alone is not enough: a
   // re-coded mapping would leave every token assertion green.
@@ -1239,7 +1271,12 @@ if (!blFiles || blFiles.length === 0) {
 
 // CHECK 10 — C-LANDING-GRID-PARITY: the homepage grid (baked out of band) equals the SoT projection.
 {
-  const proj = landingGridOrder(landingClientRows(registry));
+  const clients = loadClients();
+  if (!clients) {
+    console.error('✗ check 10 (C-LANDING-GRID-PARITY): the client routes are not built — run `npm run build`.');
+    verdictAndExit('INDETERMINATE');
+  }
+  const proj = landingGridOrder(landingClientRows(registry, clients.routes));
   let page;
   try {
     page = readFileSync(join(ROOT, 'landing', 'index.html'), 'utf8');
@@ -1247,17 +1284,33 @@ if (!blFiles || blFiles.length === 0) {
     console.error(`✗ check 10 could not read landing/index.html: ${e && e.message}`);
     verdictAndExit('INDETERMINATE');
   }
-  const r10 = checkLandingGrid(page, proj);
+  const r10 = checkLandingGrid(page, proj, homeRegions(registry, clients.routes));
   if (r10.indeterminate) {
     console.error(`✗ check 10 (C-LANDING-GRID-PARITY): ${r10.indeterminate}`);
     verdictAndExit('INDETERMINATE');
   }
   if (r10.problems.length) {
     failed = true;
-    console.error('  ✗ check 10 (C-LANDING-GRID-PARITY): the homepage #quickstart grid no longer equals MCP_CLIENTS — re-bake the whole section with render-jsx-static.mjs (never splice it):');
+    console.error('  ✗ check 10 (C-LANDING-GRID-PARITY): the homepage #quickstart no longer equals the client rows — run `npm run clients:build`:');
     for (const p of r10.problems) console.error(`      ${p}`);
   } else {
-    console.log(`✓ check 10 (C-LANDING-GRID-PARITY): desktop ${r10.counts.desktop} + mobile ${r10.counts.mobile} cards = the ${proj.length}-row projection, every tutorial link present.`);
+    console.log(`✓ check 10 (C-LANDING-GRID-PARITY): desktop ${r10.counts.desktop} + mobile ${r10.counts.mobile} cards = the ${proj.length}-row projection, every tutorial and setup link present.`);
+  }
+}
+
+// CHECK 11 — C-CLIENT-REGIONS: README, the tutorials, /faq and the homepage say what the client rows say.
+{
+  const r11 = await checkClientRegions();
+  if (r11.verdict === 'INDETERMINATE') {
+    console.error(`✗ check 11 (C-CLIENT-REGIONS): ${r11.why}`);
+    verdictAndExit('INDETERMINATE');
+  }
+  if (r11.verdict === 'DRIFT') {
+    failed = true;
+    console.error(`  ✗ check 11 (C-CLIENT-REGIONS): ${r11.drifted.length} file(s) differ from the client rows — run \`npm run clients:build\` and commit:`);
+    for (const f of r11.drifted) console.error(`      ${f}`);
+  } else {
+    console.log(`✓ check 11 (C-CLIENT-REGIONS): ${r11.regions} filled region(s) equal the client rows.`);
   }
 }
 

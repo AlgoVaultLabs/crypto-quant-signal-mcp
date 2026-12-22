@@ -153,6 +153,13 @@
  * glm-zcode copy fix after CLIENT_CLAIM_DRIFT (ZCode's button is "New", Headers (optional) is a
  * JSON field, a pasted config goes through the JSON tab). Line diff checked before regenerating:
  * EXACTLY 4 lines change (57, 230, 234, 235), all glm-zcode; 425 non-empty lines before and after.
+ *
+ * FIXTURE MAINTENANCE — LANDING-CLIENT-SETUP-ROUTES-W1 (2026-12-22): regenerated for the client
+ * routes, and the render now matches what /docs shows: both names of a renamed client, and every
+ * row a program may switch in its `ok` state, so a nightly switch to the safe line does not turn
+ * this red. Line diff checked before regenerating: 24 lines
+ * leave and 26 arrive, all in the claude-desktop, cursor, cline, codex and glm-zcode rows; every
+ * other row is unchanged. 425 -> 427 non-empty lines.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -160,6 +167,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
 import AI_AGENTS from '../../src/lib/integrations-data/ai-agents.js';
+import { withLabels, withRouteState } from '../../src/lib/integrations-data/client-routes.js';
 import { renderIntegrationH2, normalizeHtml } from '../../src/lib/integrations-data/render.js';
 import { MCP_USAGE_HTML } from '../../src/lib/mcp-usage-docs.js';
 
@@ -178,7 +186,11 @@ const FIXTURE_PATH = join(__dirname, '..', 'fixtures', 'mcp-usage-html-pre-refac
  */
 describe('mcp-usage-docs byte-equivalence (C1 refactor contract)', () => {
   const renderedWithoutExchangeKits = renderIntegrationH2({
-    mcpClients: MCP_CLIENTS,
+    mcpClients: withLabels({
+      ...MCP_CLIENTS,
+      entries: MCP_CLIENTS.entries.map((e) =>
+        e.routeState.by === 'nightly' ? withRouteState(e, { ...e.routeState, state: 'ok' }) : e),
+    }),
     aiAgents: AI_AGENTS,
     exchangeKits: null,
   });
@@ -201,8 +213,8 @@ describe('mcp-usage-docs byte-equivalence (C1 refactor contract)', () => {
 
   it('preserves the original MCP-client table rows', () => {
     expect(renderedWithoutExchangeKits).toContain('Claude Desktop');
-    expect(renderedWithoutExchangeKits).toContain('Cursor');
-    expect(renderedWithoutExchangeKits).toContain('Cline (VSCode)');
+    expect(renderedWithoutExchangeKits).toContain('Grok Build (formerly Cursor)');
+    expect(renderedWithoutExchangeKits).toContain('>Cline<');
     expect(renderedWithoutExchangeKits).toContain('Claude Code');
     expect(renderedWithoutExchangeKits).toContain('Plain HTTP / curl');
   });

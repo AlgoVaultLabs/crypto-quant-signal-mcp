@@ -121,11 +121,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -152,7 +151,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer YOUR_API_KEY" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {
@@ -326,11 +325,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -357,7 +355,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer YOUR_API_KEY" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {
@@ -551,11 +549,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -582,7 +579,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer YOUR_API_KEY" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {
@@ -776,11 +773,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -807,7 +803,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer YOUR_API_KEY" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {
@@ -1001,11 +997,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -1032,7 +1027,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer YOUR_API_KEY" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {
@@ -1226,11 +1221,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -1257,7 +1251,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer YOUR_API_KEY" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {
@@ -1409,11 +1403,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -1440,7 +1433,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer YOUR_API_KEY" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {
@@ -1592,11 +1585,10 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="tg-connect"><div class="label">Connect to Telegram bot</div><p>Get regime alerts + trade calls pushed to your Telegram, with your paid quota honored automatically.</p><p>In Telegram: open @algovaultofficialbot, tap 🔑 Sign In and paste your key.</p><a href="https://t.me/algovaultofficialbot?start=auth_av_live_070707070707070707070707" target="_blank" rel="noopener" class="tg-btn">📱 Connect @algovaultofficialbot</a></div>
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
-    <p>In Claude, add a custom connector: <code>https://api.algovault.com/mcp</code>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed.</p>
-    <p>When Claude asks, click Connect and sign in with this email.</p>
-    <p>Added AlgoVault before? Remove it and add it again this way.</p>
-    <p>On a paid plan? Sign in with your subscription email and your plan applies.</p>
+    <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
+    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>On a paid plan? Use your subscription email and your plan applies.</p>
+    <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
   <div class="claude-connect">
     <h2>Use AlgoVault in ChatGPT</h2>
@@ -1623,7 +1615,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
     <pre>claude mcp add --transport http --scope project algovault "https://api.algovault.com/mcp" \\
   --header "Authorization: Bearer av_live_070707070707070707070707" \\
   --header "X-AlgoVault-Track-Token:chan-welcome"</pre>
-    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Cursor</p>
+    <p style="color:#c9d1d9;font-size:13px;margin:16px 0 6px">Grok Build (formerly Cursor)</p>
     <pre>{
   "mcpServers": {
     "algovault": {

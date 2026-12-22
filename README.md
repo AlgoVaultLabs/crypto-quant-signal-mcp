@@ -44,16 +44,11 @@
 
 No code. No install. No API key to start — sign in free when you need more. The server speaks Streamable HTTP at `https://api.algovault.com/mcp` — any [Model Context Protocol](https://github.com/modelcontextprotocol) client connects directly.
 
-**1. Add the connector.** In Claude → Customize → Connectors → + → Add custom connector:
+<!-- MCP_CLIENTS_README_STEP1:start -->
+**1. Add AlgoVault to your client.** Give it this URL: `https://api.algovault.com/mcp`. The table below has the exact step.
 
-| Field | Value |
-|---|---|
-| Name | `Crypto Quant Signal` |
-| URL | `https://api.algovault.com/mcp` |
-
-If Claude asks how to sign in, choose **Sign in when needed**. When Claude asks, click **Connect** and sign in with your email.
-
-![Add Connector](https://raw.githubusercontent.com/AlgoVaultLabs/crypto-quant-signal-mcp/main/docs/screenshots/Add-Connector.png)
+If Claude asks how to sign in, choose **Sign in when needed**. When Claude asks, sign in with your email.
+<!-- MCP_CLIENTS_README_STEP1:end -->
 
 **2. Ask for a call.** In plain language:
 
@@ -142,17 +137,17 @@ AlgoVault is drop-in for every MCP-spec client, every major agent framework, and
 <!-- MCP_CLIENTS_README_TABLE:start -->
 | Client | Config |
 |---|---|
-| **Claude Desktop** | Customize → Connectors → + → Add custom connector → `https://api.algovault.com/mcp` |
+| **Claude Desktop** | Remote MCP server: `https://api.algovault.com/mcp` · [Anthropic's guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) |
 | **Claude Code** (CLI) | `claude mcp add --transport http crypto-quant-signal https://api.algovault.com/mcp` |
-| **Cursor** | `~/.cursor/mcp.json` → `mcpServers` block → `url: "https://api.algovault.com/mcp"` |
-| **Cline** | VS Code Cline extension → MCP server settings → add Streamable HTTP server |
+| **Grok Build** (formerly Cursor) | `~/.cursor/mcp.json` → `mcpServers` block → `url: "https://api.algovault.com/mcp"` |
+| **Cline** | `cline mcp add algovault https://api.algovault.com/mcp --transport http --yes`, or `cline_mcp_settings.json` → `"type": "streamableHttp"` + the URL |
 | **Codex** (OpenAI CLI) | `~/.codex/config.toml` → `[mcp_servers.algovault]` table + `url = "https://api.algovault.com/mcp"` (or `codex mcp` CLI) |
-| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` → `mcpServers.algovault.serverUrl = "https://api.algovault.com/mcp"` |
+| **Devin Desktop** (formerly Windsurf) | `~/.config/devin/mcp_config.json` → `mcpServers.algovault` → `"url": "https://api.algovault.com/mcp"`, `"transport": "http"` |
 | **Continue.dev** | `config.yaml` → `mcpServers: [{ name: algovault, type: streamable-http, url: "https://api.algovault.com/mcp" }]` |
 | Any other MCP-spec-compliant client | Configure the Streamable HTTP transport with URL `https://api.algovault.com/mcp` |
 <!-- MCP_CLIENTS_README_TABLE:end -->
 
-**Agent plugin hosts.** The npm package ships `plugin.json`, `mcp.json` and `.cursor-plugin/plugin.json`, so an Agent-Plugins-compatible host — Cursor included — can read the server definition out of the installed package instead of being handed a config block to paste.
+**Agent plugin hosts.** The npm package ships `plugin.json`, `mcp.json` and `.cursor-plugin/plugin.json`, so an Agent-Plugins-compatible host can read the server definition out of the installed package instead of being handed a config block to paste.
 
 **Agent frameworks.** First-party tutorials pair AlgoVault with each framework's canonical MCP adapter — copy-pasteable demo code, no SDK.
 
@@ -289,7 +284,7 @@ Pro 6-month is currently $129 — limited-time pricing; subscribe now and renewa
 
 **Upgrading from v1.34.x** — additive. One tool was added, `get_support_resistance_zones` (Beta), with the route `POST /x402/get_support_resistance_zones`; no tool or tool parameter was renamed or removed. On 30m and 1h, `get_trade_call` now follows the same rule as 3m, so a call there can take the opposite side of the raw reading; `_receipts.rule_variant` reads `"fade"` when it does.
 
-> **Refresh your MCP client to pick up this release.** MCP clients cache `tools/list` at session start — Claude.ai/Desktop: toggle the connector off+on; Cursor/Cline: restart the MCP server connection.
+> **Refresh your MCP client to pick up this release.** MCP clients cache the tool list at session start. Start a new session, or reconnect AlgoVault, to see new tools.
 
 ---
 

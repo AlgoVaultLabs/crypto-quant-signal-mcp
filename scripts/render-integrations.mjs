@@ -6,6 +6,11 @@
  * Run from signal-MCP repo root:
  *   node scripts/render-integrations.mjs            # default --source ~/git/algovault-skills
  *   node scripts/render-integrations.mjs --source /path/to/algovault-skills
+ *   node scripts/render-integrations.mjs --only cursor,cline        # those pages, no other
+ *
+ * An MCP-client page's name and its generated parts come from the client's row; a change to the row
+ * or its state reaches the page through scripts/build_client_regions.mjs, which imports
+ * renderArticle() and pageDates() from here. Running this file renders; importing it does not.
  *
  * Output: landing/integrations/{binance,okx,bybit,bitget}.html
  *
@@ -75,6 +80,8 @@ const MCP_CLIENTS = ['claude-desktop', 'claude-code', 'cursor', 'cline',
 const ALL_TARGETS = [...EXCHANGES, ...FRAMEWORKS, ...MCP_CLIENTS];
 
 const args = process.argv.slice(2);
+const only = args.includes('--only') ? (args[args.indexOf('--only') + 1] ?? '').split(',').filter(Boolean) : null;
+const TARGETS = only ? ALL_TARGETS.filter((t) => only.includes(t)) : ALL_TARGETS;
 const sourceArg = args[args.indexOf('--source') + 1];
 // BINANCE-AGENT-OS-TRUTH-AND-PAGE-W1 CH2 R0 — the default used to be
 // `join(homedir(), 'git', 'algovault-skills')`. That path does NOT exist:
@@ -171,13 +178,19 @@ const dateModifiedCache = new Map();
  * REFUSES on empty output. No fallback to SNAPSHOT.date, to datePublished, or to file mtime:
  * a guessed modification date is precisely the defect this function exists to retire, and a
  * plausible-looking wrong date is harder to notice than a refusal.
+ *
+ * A source with uncommitted edits is being changed today, so today is its date: the edit and the
+ * page it renders can then land in one commit.
  */
 function sourceModifiedDate(slug) {
   if (dateModifiedCache.has(slug)) return dateModifiedCache.get(slug);
   const srcPath = getSrcPath(slug);
   const owner = srcPath.startsWith(ROOT) ? ROOT : SOURCE_REPO;
   let out = '';
+  let edited = '';
   try {
+    edited = execFileSync('git', ['-C', owner, 'status', '--porcelain', '--', srcPath],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     out = execFileSync('git', ['-C', owner, 'log', '-1', '--format=%aI', '--', srcPath],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (err) {
@@ -196,7 +209,7 @@ function sourceModifiedDate(slug) {
       `         produce this. Commit the source or point --source at the repo that owns it.`,
     );
   }
-  const date = out.slice(0, 10);
+  const date = edited ? new Date().toISOString().slice(0, 10) : out.slice(0, 10);
   dateModifiedCache.set(slug, date);
   return date;
 }
@@ -291,9 +304,6 @@ const DISPLAY_NAMES = {
   llamaindex: 'LlamaIndex',
   maf: 'Microsoft Agent Framework',
   crewai: 'CrewAI',
-  // INTEGRATIONS-FULL-STACK-W1 C4 MCP clients
-  'claude-desktop': 'Claude Desktop',
-  'claude-code': 'Claude Code',
   // OPS-INTEGRATIONS-VENUE-PAGES-W1 — labels VERBATIM from capabilities.ts EXCHANGES.
   gateio: 'Gate.io',   // NOT the title-cased fallback "Gateio"
   hyperliquid: 'Hyperliquid',
@@ -303,18 +313,21 @@ const DISPLAY_NAMES = {
   // BINANCE-AGENT-OS-TRUTH-AND-PAGE-W1 — without this the title-cased fallback renders
   // "Binance-agent-os".
   'binance-agent-os': 'Binance Agent OS',
-  cursor: 'Cursor',
-  cline: 'Cline (VSCode)',
-  // Labels VERBATIM from src/lib/integrations-data/mcp-clients.ts displayName.
-  // Needed here because the title-cased fallback renders "Kimi" and "Glm-zcode".
-  codex: 'Codex',
-  kimi: 'Kimi Code',
-  'glm-zcode': 'ZCode (GLM)',
-  // LANDING-DSH-CLIENT-SURFACE-W1 — same reason as binance-agent-os above: the title-cased
-  // fallback renders "Deepseek-harness", which gets the vendor's own capitalisation wrong on
-  // the <title>, the OG tags and the H1.
-  'deepseek-harness': 'DeepSeek Harness',
 };
+
+// The MCP clients' names come from their rows (mcp-clients.ts). A renamed client's title carries both
+// names; the sentences after it use the new one.
+const CLIENT_ROWS = new Map(require(join(ROOT, 'dist', 'lib', 'integrations-data', 'mcp-clients.js')).default
+  .entries.map((e) => [e.slug, e]));
+const { clientLabel } = require(join(ROOT, 'dist', 'lib', 'integrations-data', 'client-routes.js'));
+
+function displayName(slug) {
+  return CLIENT_ROWS.get(slug)?.displayName ?? DISPLAY_NAMES[slug] ?? (slug.charAt(0).toUpperCase() + slug.slice(1));
+}
+function titleName(slug) {
+  const row = CLIENT_ROWS.get(slug);
+  return row ? clientLabel(row) : displayName(slug);
+}
 
 // NAV-PLATFORM-GENERATOR-W1 (A1): canonicalNavHtml() RETIRED. The per-page integration nav is
 // now the ONE unified nav — injected by scripts/build_nav.mjs from src/lib/site-nav.ts
@@ -430,8 +443,7 @@ function wrapH2InTierStatCard(bodyHtml) {
 }
 
 function pageTitle(exchange) {
-  const display = DISPLAY_NAMES[exchange] ?? (exchange.charAt(0).toUpperCase() + exchange.slice(1));
-  return `AlgoVault × ${display} — Build Verifiable AI Trading Agents`;
+  return `AlgoVault × ${titleName(exchange)} — Build Verifiable AI Trading Agents`;
 }
 
 // WEBSITE-REFRESH-W1 C1 — number snapshot for the initial render.
@@ -540,7 +552,8 @@ function normaliseTrackRecordBody(bodyHtml) {
   return out;
 }
 
-function techArticleSchema(exchange, display) {
+/** The two dates in a page's structured data. */
+export function pageDates(exchange) {
   // WEBSITE-REFRESH-W1 follow-up: replaced HowTo (deprecated by Google for
   // SERP rich results in Aug 2023) with TechArticle, which IS rich-result
   // eligible. The HowTo was valid markup but produced "No items detected"
@@ -562,14 +575,19 @@ function techArticleSchema(exchange, display) {
       `Re-derive with: git log --diff-filter=A --format=%aI -- landing/integrations/${exchange}.html | tail -1`,
     );
   }
+  return { published: `${published}T00:00:00+00:00`, modified: `${modified}T15:00:00+00:00` };
+}
+
+function techArticleSchema(exchange, display) {
+  const { published, modified } = pageDates(exchange);
   const canonical = `https://algovault.com/integrations/${exchange}`;
   return {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "headline": `AlgoVault × ${display} - Build Verifiable AI Trading Agents`,
+    "headline": `AlgoVault × ${titleName(exchange)} - Build Verifiable AI Trading Agents`,
     "url": canonical,
-    "datePublished": `${published}T00:00:00+00:00`,
-    "dateModified": `${modified}T15:00:00+00:00`,
+    "datePublished": published,
+    "dateModified": modified,
     "author": { "@type": "Organization", "name": "AlgoVault Labs", "url": "https://algovault.com" },
     "publisher": { "@type": "Organization", "name": "AlgoVault Labs", "url": "https://algovault.com", "logo": { "@type": "ImageObject", "url": "https://algovault.com/logo.png", "width": 512, "height": 512 } },
     "image": { "@type": "ImageObject", "url": "https://algovault.com/logo.png", "width": 512, "height": 512 },
@@ -614,9 +632,9 @@ function techArticleSchema(exchange, display) {
 // nothing to do with integrations. `exchange` is the slug. Kept as a JS comment, never an HTML
 // one: check-rendered-comment-hygiene.mjs blocks a developer note reaching View Source, and
 // landing/integrations/** is its BLOCKING surface.
-function htmlShell(exchange, bodyHtml) {
+function htmlShell(exchange, articleHtml) {
   const title = pageTitle(exchange);
-  const display = DISPLAY_NAMES[exchange] ?? (exchange.charAt(0).toUpperCase() + exchange.slice(1));
+  const display = displayName(exchange);
   const description = `Pair AlgoVault MCP's verifiable, Merkle-anchored composite verdict across our supported exchanges with ${display}'s agent execution kit. Free testnet demo — zero real-money risk in any code path.`;
   const canonical = `https://algovault.com/integrations/${exchange}`;
   const techArticle = JSON.stringify(techArticleSchema(exchange, display), null, 2);
@@ -686,12 +704,12 @@ ${NAV_REGION_MARKERS}
     <div class="bg-radial-accent"></div>
     <div class="bg-noise"></div>
     <div style="position:relative;z-index:1">
-      <div class="placeholder-cap" style="margin-bottom:14px">· ${exchange} integration</div>
+      <div class="placeholder-cap" style="margin-bottom:14px">· ${CLIENT_ROWS.get(exchange)?.formerNames?.length ? display.toLowerCase() : exchange} integration</div>
       <p class="quotable-fact" style="background: rgba(16,185,129,0.05); border-left: 3px solid #10b981; padding: 12px 16px; margin: 0 0 24px; border-radius: 0 4px 4px 0; color: #6ee7b7; font-size: 0.95em;" itemscope itemtype="https://schema.org/Claim">
         <span itemprop="claimReviewed">AlgoVault has <strong style="color:#a7f3d0"><span data-tr-field="pfe_wr">${SNAPSHOT.pfeWr}</span></strong>+ PFE Win Rate across <strong style="color:#a7f3d0"><span data-tr-field="call_count">${SNAPSHOT.callCount}</span></strong>+ signal calls, each Merkle-anchored on Base L2 (verifiable at <a href="/track-record" itemprop="url" style="color:#d4b255">algovault.com/track-record</a>).</span>
       </p>
       <article>
-${wrapH2InTierStatCard(stripInternalHeadingAnnotations(stripTLDRSection(stripSnapshotBlock(bodyHtml))))}
+${articleHtml}
       </article>
     </div>
   </div>
@@ -737,10 +755,9 @@ function substitutePricingTokens(md, srcPath) {
   return out;
 }
 
-async function renderOne(exchange) {
-  const srcPath = getSrcPath(exchange);
-  const dstPath = join(TARGET_DIR, `${exchange}.html`);
-  let mdSource = substitutePricingTokens(await readFile(srcPath, 'utf8'), srcPath);
+/** A tutorial's markdown as the page's article: what goes between <article> and </article>. */
+export function renderArticle(exchange, markdown, srcPath = `${exchange}.md`) {
+  let mdSource = substitutePricingTokens(markdown, srcPath);
 
   // SEO-STRIP-TRACKING-PARAMS-W1: strip the utm_* tracking triple from the
   // INTERNAL algovault.com/track-record link in the rendered (web) mirror.
@@ -821,13 +838,21 @@ async function renderOne(exchange) {
   // upstream sources were corrected in the same wave, but this makes the class
   // structurally unable to return the next time someone edits a tutorial there.
   bodyHtml = normaliseTrackRecordBody(bodyHtml);
+  return wrapH2InTierStatCard(stripInternalHeadingAnnotations(stripTLDRSection(stripSnapshotBlock(bodyHtml))));
+}
 
-  const html = htmlShell(exchange, bodyHtml);
+async function renderOne(exchange) {
+  const srcPath = getSrcPath(exchange);
+  const dstPath = join(TARGET_DIR, `${exchange}.html`);
+  const html = htmlShell(exchange, renderArticle(exchange, await readFile(srcPath, 'utf8'), srcPath));
   await writeFile(dstPath, html);
   console.log(`[render] ${exchange}.md -> landing/integrations/${exchange}.html (${html.length} bytes)`);
 }
 
 async function main() {
+  if (only && (!only.length || TARGETS.length !== only.length)) {
+    throw new Error(`[render] --only wants known slugs, comma-separated. Unknown: ${only.filter((t) => !ALL_TARGETS.includes(t)).join(', ') || '(none given)'}`);
+  }
   await mkdir(TARGET_DIR, { recursive: true });
   // OPS-INTEGRATIONS-LIVE-SOT-W1: read the numbers ONCE, before any page
   // renders, so all 16 mirrors carry an identical, live snapshot.
@@ -852,15 +877,17 @@ async function main() {
   //
   // sourceModifiedDate() memoises, so this costs one `git log` per slug and the loop below reuses
   // every answer.
-  for (const slug of ALL_TARGETS) sourceModifiedDate(slug);
+  for (const slug of TARGETS) sourceModifiedDate(slug);
 
-  for (const slug of ALL_TARGETS) {
+  for (const slug of TARGETS) {
     await renderOne(slug);
   }
-  console.log(`[render] OK — ${ALL_TARGETS.length} HTML mirrors written (${EXCHANGES.length} exchanges + ${FRAMEWORKS.length} frameworks + ${MCP_CLIENTS.length} mcp-clients)`);
+  console.log(`[render] OK — ${TARGETS.length} HTML mirrors written${only ? ` (${TARGETS.join(', ')})` : ` (${EXCHANGES.length} exchanges + ${FRAMEWORKS.length} frameworks + ${MCP_CLIENTS.length} mcp-clients)`}`);
 }
 
-main().catch((err) => {
-  console.error('[render] FATAL:', err);
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error('[render] FATAL:', err);
+    process.exit(1);
+  });
+}

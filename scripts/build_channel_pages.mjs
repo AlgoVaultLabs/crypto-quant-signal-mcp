@@ -132,7 +132,7 @@ function projectedContentCss(templateHtml) {
 
 /** Per-channel SEO keywords (routing/discovery terms — no volatile counts). */
 const KEYWORDS = {
-  mcp: 'MCP, Model Context Protocol, AI agent, Claude, Cursor, crypto trade calls, MCP server',
+  mcp: 'MCP, Model Context Protocol, AI agent, Claude, Grok Build, crypto trade calls, MCP server',
   'rest-api': 'REST API, HTTP API, x402, pay-per-call, USDC, Base, crypto trade calls, API key',
   webhooks: 'webhooks, push notifications, trade call events, regime shift, HMAC, real-time',
 };

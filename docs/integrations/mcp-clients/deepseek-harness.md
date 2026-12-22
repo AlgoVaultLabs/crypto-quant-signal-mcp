@@ -1,9 +1,12 @@
 # Connect AlgoVault to DeepSeek Harness
 
+<!-- BUILD:client-deepseek-harness-intro:start -->
 Give your `dsh` agent live trade verdicts. One step: patch one config file.
 
 > *Verified 2026-08-29 against `dsh` 0.1.1-rc.2 and <https://github.com/deepseek-ai/deepseek-harness>. DSH ships prereleases only, and its README says to expect compatibility-breaking changes.*
+<!-- BUILD:client-deepseek-harness-intro:end -->
 
+<!-- BUILD:client-deepseek-harness-setup:start -->
 ## Prerequisites
 
 `dsh` installed. Nothing else — you already have the MCP bridge.
@@ -37,6 +40,7 @@ Edit `~/.dsh/profiles/<name>/cordis.patch.yml` for one profile, or `~/.dsh/cordi
 **Do not edit `cordis.yml`.** It exists, but DSH rewrites it on every boot; its own header says to edit `cordis.patch.yml` instead.
 
 **The `- insert:` wrapper is required.** An entry without it is treated as an id-targeted override of an existing row. A missing id is skipped with a warning, so a pasted bare `- id: / name: / config:` block mounts nothing and looks like it worked. The bridge's own README shows the unwrapped form because it documents the plugin config shape, not a `cordis.patch.yml` edit — copy the wrapped form above.
+<!-- BUILD:client-deepseek-harness-setup:end -->
 
 ## Step 2 — call it
 
@@ -54,6 +58,7 @@ It invokes `get_trade_call` and returns the call, a confidence score, the market
 
 Discovery is asynchronous, so wait for the `mcp__algovault__*` tools to appear before sending the first prompt. A new `dsh` session picks up the entry; a host restart is not needed.
 
+<!-- BUILD:client-deepseek-harness-paid:start -->
 ## Paid tier
 
 Add one line to the same `headers` block:
@@ -65,6 +70,7 @@ Add one line to the same `headers` block:
 ```
 
 `headers` is a plain string-to-string dict. Without a key you get 20 calls a month. A free key gives 200 a month and 100 a day, on every coin and timeframe.
+<!-- BUILD:client-deepseek-harness-paid:end -->
 
 ## What DSH does not bridge
 
@@ -74,20 +80,24 @@ AlgoVault publishes its track record as an MCP resource. Inside DSH that resourc
 
 ## Troubleshooting
 
+<!-- BUILD:client-deepseek-harness-trouble:start -->
 - **Nothing mounted, no error** — the patch entry is missing its `- insert:` wrapper. DSH read it as an override of a row that does not exist and skipped it.
 - **Your edit vanished** — you edited `cordis.yml`. DSH rewrites that file on boot. Move the entry to `cordis.patch.yml`.
 - **"My bundle lists no MCP dependency"** — expected, and not a problem. The bridge comes from the `dsh` CLI's dependency closure, not from a bundle. Skip straight to the patch entry.
 - **Tools appear a moment late** — discovery is asynchronous. Wait for the `mcp__algovault__*` names before prompting.
 - **`401 unauthorized`** — check the key shape (`av_live_...`). On free tier, remove the `Authorization` header entirely.
 - **Tools missing after a restart** — confirm the profile you patched is the profile you launched.
+<!-- BUILD:client-deepseek-harness-trouble:end -->
 
 ## FAQ
 
+<!-- BUILD:client-deepseek-harness-faq:start -->
 **Do I need to install a plugin first?** No. `dsh` ships `@deepseek-ai/dsh-mcp-client` as its own dependency, and the patch entry above resolves it from the profile's Node parent walk. The config entry is the whole job.
 
 **Free tier OK?** Yes. Drop the `Authorization` header: 20 calls a month without a key; a free key gives 200 a month and 100 a day.
 
 **One profile or all?** `~/.dsh/profiles/<name>/cordis.patch.yml` patches one. `~/.dsh/cordis.patch.yml` patches every profile.
+<!-- BUILD:client-deepseek-harness-faq:end -->
 
 **Is this the same as the DeepSeek model path?** No. [The DeepSeek row](/integrations) covers pointing a harness you already run at DeepSeek's Anthropic-compatible endpoint. This page is DeepSeek's own runtime connecting to AlgoVault directly.
 

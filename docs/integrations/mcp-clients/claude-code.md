@@ -1,9 +1,12 @@
 # Connect AlgoVault to Claude Code
 
+<!-- BUILD:client-claude-code-intro:start -->
 Wire AlgoVault into your Claude Code CLI as a project-scoped MCP server. Commit `.mcp.json` so every teammate gets the same setup.
+<!-- BUILD:client-claude-code-intro:end -->
 
 ## Setup
 
+<!-- BUILD:client-claude-code-setup:start -->
 **One-liner (recommended):**
 
 ```bash
@@ -33,6 +36,7 @@ This writes `.mcp.json` in your repo root. Commit it; teammates clone, run `clau
 ```
 
 Set `AV_API_KEY` in your shell or `.envrc`.
+<!-- BUILD:client-claude-code-setup:end -->
 
 ## Example: get a BTC trade call
 
@@ -57,18 +61,22 @@ The gated order tools and the options (check age, `WAIT` handling, your own orde
 
 ## Troubleshooting
 
+<!-- BUILD:client-claude-code-trouble:start -->
 - **"Server not initialized" on first call** — Claude Code expects the 3-step MCP handshake; the `http` transport handles this automatically. If you see this error, your `.mcp.json` `type` might be set to `sse` instead of `http`.
 - **`AV_API_KEY` not set in env** — Claude Code reads from the shell that launched it. Use direnv or set the key in `~/.zshrc`.
 - **`.mcp.json` not picked up** — Claude Code reads `.mcp.json` from the CWD at session start. Restart Claude Code from the repo root.
 - **`403 Forbidden`** — your key is expired or wrong tier. Visit `algovault.com/account` to verify.
+<!-- BUILD:client-claude-code-trouble:end -->
 
 ## FAQ
 
+<!-- BUILD:client-claude-code-faq:start -->
 **Project scope vs user scope?** Project (`.mcp.json` in repo root) shares with the team. User (`~/.claude/mcp.json`) is private.
 
 **Free tier works?** Yes. Drop the `--header` arg from `claude mcp add`: 20 calls a month without a key; a free key gives 200 (100/day), all coins + timeframes.
 
 **Multiple MCP servers?** Yes — repeat `claude mcp add` per server.
+<!-- BUILD:client-claude-code-faq:end -->
 
 **How does this differ from Claude Desktop?** Claude Code is the CLI; Claude Desktop is the chat app. Both run on the same Claude family but use separate config files.
 

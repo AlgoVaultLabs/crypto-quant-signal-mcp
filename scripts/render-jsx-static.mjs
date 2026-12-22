@@ -37,7 +37,7 @@ import { JSDOM } from 'jsdom';
 import babel from '@babel/core';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
-import { landingClientRows } from './lib/landing-client-rows.mjs';
+import { fillHomeRegions } from './build_client_regions.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -50,13 +50,14 @@ const { renderThemeBlock } = require(path.join(REPO_ROOT, 'dist', 'lib', 'site-t
 // CONVERSION-SURFACES-W2 CH2 — C4 comes from the copy SoT, never typed here (Build Rule 4).
 const { COPY_BUTTON_IDLE_LABEL, COPY_BUTTON_COPIED_LABEL, COPY_BUTTON_COPIED_MS } =
   require(path.join(REPO_ROOT, 'dist', 'lib', 'conversion-copy.js'));
-// LANDING-MCP-CLIENT-REGISTRY-W1: the quickstart client grid is DATA-driven from
-// the one MCP-client SoT (compiled dist/lib/integrations-data/mcp-clients.js).
-// The vault JSX owns the card layout and never names a client, so adding client
-// #12 is a registry row and nothing else.
+// The quickstart's client steps and grid come from the MCP-client rows. The vault JSX draws empty
+// marked regions and never names a client; fillHomeRegions() fills them.
 const MCP_CLIENTS_SOT = require(
   path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'mcp-clients.js')
 ).default;
+const CLIENT_ROUTES = require(
+  path.join(REPO_ROOT, 'dist', 'lib', 'integrations-data', 'client-routes.js')
+);
 // OPS-RECORDING-GATE-TRUTH-W1: the recording gate every public floor claim states.
 const { MIN_TRACKABLE_CONFIDENCE } = require(path.join(REPO_ROOT, 'dist', 'lib', 'published-population.js'));
 const VAULT_DESIGN = '/Users/tank/My Drive/Obsidian Vault/AlgoVault MCP/Design/AlgoVault Landing Hero v1';
@@ -308,9 +309,6 @@ function injectUseCasesLogos(html) {
     }
   );
 }
-
-// LANDING-MCP-CLIENTS-CLAIMS-W1: landingClientRows() moved verbatim to scripts/lib/landing-client-rows.mjs
-// (imported above) so CHECK 10 of check-mcp-client-copy.mjs can import it without running this file.
 
 function preserveQuickstartAnchor(html) {
   // Existing landing/index.html has internal-page links href="#quickstart". JSX TryIn30 renders
@@ -2253,7 +2251,7 @@ async function main() {
         src,
         path.join(VAULT_DESIGN, 'v1-landing-rest.jsx'),
         [
-          'AlgoVaultLandingRest', 'TryIn30', 'ClientCard', 'TradFiCallout', 'ThreeTools', 'UseCases', 'LiveVerdict',
+          'AlgoVaultLandingRest', 'TryIn30', 'TradFiCallout', 'ThreeTools', 'UseCases', 'LiveVerdict',
           'LiveTrackRecord', 'TamperProof', 'TrustBand', 'SimplePricing', 'ForDevelopers', 'FAQ', 'LandingFooter',
           'LRBlock', 'LREyebrow', 'LRH2', 'LRLead', 'Pill', 'Check', 'Bullet', 'FAQItem'
         ]
@@ -2266,10 +2264,9 @@ async function main() {
       const wt = renderToString(React.createElement(bfExports.WhenToUse, { mobile }));
       const vs = renderToString(React.createElement(bfExports.VsRawAPIs, { mobile }));
       // Render in spec order, SKIP TradFiCallout (architect mandate Q-W10 spec rule 10).
+      // The JSX draws empty client regions; the rows fill them, as `npm run clients:build` does later.
       const try30 = preserveQuickstartAnchor(
-        renderToString(
-          React.createElement(exports.TryIn30, { mobile, clients: landingClientRows(MCP_CLIENTS_SOT) })
-        )
+        fillHomeRegions(renderToString(React.createElement(exports.TryIn30, { mobile })), MCP_CLIENTS_SOT, CLIENT_ROUTES)
       );
       // LANDING-SECTION-REORDER-W1: ThreeTools ("3 tools, One verdict.") REMOVED from the page (not rendered).
       const uc = injectUseCasesLogos(stripUseCasesDate(renderToString(React.createElement(exports.UseCases, { mobile }))));

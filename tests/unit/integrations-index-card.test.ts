@@ -30,6 +30,10 @@ function parseGrid(surface: Surface): Document {
   return new JSDOM(`<!doctype html><body><div class="grid" id="g">${renderIndexGrid(surface)}</div></body>`).window.document;
 }
 
+/** An MCP client's summary may link its install link or its vendor's guide. */
+const summaryLinks = (entry: { setupSummary: string }): string[] =>
+  [...new JSDOM(entry.setupSummary).window.document.querySelectorAll('a')].map((a) => a.getAttribute('href')!);
+
 const plausibleOnclick = (surfaceType: string, slug: string): string =>
   `if(window.plausible)plausible('Integration View',{props:{surface:'${surfaceType}',slug:'${slug}',source:'integrations_index',medium:'card'}})`;
 
@@ -59,19 +63,18 @@ describe.each(SURFACES)('renderIndexGrid(%s) — stretched-link cards', (_name, 
     expect(doc.querySelectorAll('a a').length).toBe(0);
   });
 
-  it('a demo entry carries exactly 2 links (card-link, card-secondary); every other entry exactly 1', () => {
+  it('a card carries its card-link, plus one card-secondary per link in its summary and one for its demo', () => {
     entries.forEach((entry, i) => {
-      const links = [...kids[i].querySelectorAll('a')];
+      const primary = kids[i].querySelectorAll('a.card-link');
+      expect(primary.length).toBe(1);
+      expect(primary[0].getAttribute('href')).toBe(entry.fullTutorialUrl);
+      const rest = [...kids[i].querySelectorAll('a')].filter((a) => a !== primary[0]);
       const demo = EXCHANGE_DEMO_URL[entry.slug];
-      expect(links.length).toBe(demo ? 2 : 1);
-      expect(links[0].classList.contains('card-link')).toBe(true);
-      expect(links[0].getAttribute('href')).toBe(entry.fullTutorialUrl);
-      if (demo) {
-        expect(links[1].classList.contains('card-secondary')).toBe(true);
-        expect(links[1].getAttribute('href')).toBe(demo);
-        expect(links[1].hasAttribute('onclick')).toBe(false);
+      expect(rest.map((a) => a.getAttribute('href'))).toEqual([...summaryLinks(entry), ...(demo ? [demo] : [])]);
+      for (const a of rest) {
+        expect(a.classList.contains('card-secondary'), entry.slug).toBe(true);
+        expect(a.hasAttribute('onclick')).toBe(false);
       }
-      expect(kids[i].querySelectorAll('.card-link').length).toBe(1);
     });
   });
 
@@ -102,8 +105,9 @@ describe('EXCHANGE_DEMO_URL', () => {
     expect(parseGrid(EXCHANGE_KITS).querySelectorAll('a.card-secondary').length).toBe(demos);
   });
 
-  it('the MCP-client and AI-agent grids carry no secondary link', () => {
-    expect(parseGrid(MCP_CLIENTS).querySelectorAll('.card-secondary').length).toBe(0);
+  it('the MCP-client grid carries only the links its rows give, and the AI-agent grid none', () => {
+    const fromRows = MCP_CLIENTS.entries.filter((e) => e.hasDedicatedPage).flatMap(summaryLinks);
+    expect(parseGrid(MCP_CLIENTS).querySelectorAll('.card-secondary').length).toBe(fromRows.length);
     expect(parseGrid(AI_AGENTS).querySelectorAll('.card-secondary').length).toBe(0);
   });
 });

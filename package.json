@@ -48,6 +48,8 @@
     "claims:evidence": "node scripts/emit-claim-evidence.mjs",
     "claims:evidence:check": "node scripts/emit-claim-evidence.mjs --check",
     "claims:evidence:selftest": "node scripts/emit-claim-evidence.mjs --self-test",
+    "clients:build": "npm run build:landing && node scripts/build_client_regions.mjs",
+    "clients:check": "node scripts/build_client_regions.mjs --check",
     "readme:clients": "node scripts/build_readme_mcp_clients.mjs",
     "readme:clients:check": "node scripts/build_readme_mcp_clients.mjs --check",
     "assets:version": "node scripts/build_asset_versions.mjs",

@@ -2,10 +2,13 @@
 
 Give Codex a composite trade verdict in one call. Works in the Codex CLI and the IDE extension.
 
-> *Config verified 2026-10-01 against <https://learn.chatgpt.com/docs/extend/mcp>.*
+<!-- BUILD:client-codex-verified:start -->
+> *Config verified 2026-12-22 against <https://learn.chatgpt.com/docs/extend/mcp>.*
+<!-- BUILD:client-codex-verified:end -->
 
 ## Setup
 
+<!-- BUILD:client-codex-setup:start -->
 Codex reads MCP servers from `~/.codex/config.toml`. Add a table for AlgoVault:
 
 ```toml
@@ -21,9 +24,8 @@ Set `AV_API_KEY` in your shell for paid tier. On free tier, delete the `bearer_t
 
 `codex mcp add algovault --url "https://api.algovault.com/mcp?src=docs"` adds the free tier from the CLI; the paid tier's `bearer_token_env_var` is set in `config.toml`, as above.
 
-### IDE extension
-
-Open settings, choose **MCP servers**, add a server, pick **Streamable HTTP**, and paste the same URL. The extension and the CLI read separate config, so set up whichever you use.
+The ChatGPT desktop app, the Codex CLI and the IDE extension share this file, so you add AlgoVault once.
+<!-- BUILD:client-codex-setup:end -->
 
 ## Example: get a BTC trade call
 
@@ -48,16 +50,20 @@ The gated order tools, a one-project install and how to remove it are in the [RE
 
 ## Troubleshooting
 
+<!-- BUILD:client-codex-trouble:start -->
 - **AlgoVault tools not listed** — restart Codex. `config.toml` is read at startup.
 - **`401 unauthorized`** — check the key shape (`av_live_…`). To try 20 calls without a key, remove `bearer_token_env_var`.
 - **TOML parse error** — header names contain a hyphen, so they must stay quoted inside `[mcp_servers.algovault.http_headers]`.
 - **Network timeout** — AlgoVault is hosted at `api.algovault.com`. Check VPN or firewall rules.
+<!-- BUILD:client-codex-trouble:end -->
 
 ## FAQ
 
+<!-- BUILD:client-codex-faq:start -->
 **Free tier OK?** Yes. Drop `bearer_token_env_var`: 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.
 
-**CLI and IDE together?** Yes. They keep separate config, so add the block in both if you use both.
+**CLI and IDE together?** Yes. They share one config file, so add the block once.
+<!-- BUILD:client-codex-faq:end -->
 
 **Does it need OAuth?** No. AlgoVault takes a bearer token, or nothing at all on free tier.
 
