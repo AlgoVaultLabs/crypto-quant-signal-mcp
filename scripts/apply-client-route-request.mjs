@@ -19,7 +19,8 @@
  * A phase that hands over to the next one ends with CLIENT_ROUTE_APPLY_STEP=COMMIT|CHECK_LIVE|PROVEN|
  * START_OVER. The one that ends the run prints
  * CLIENT_ROUTE_APPLY_VERDICT=LIVE|NOTHING_TO_DO|REFUSED|NOT_LIVE|INDETERMINATE:
- *   LIVE           the deploy succeeded and the live pages say what main says.
+ *   LIVE           the live pages say what main says. If the deploy run did not succeed, the reason and
+ *                  a ::warning:: line name it: a check after the pages have shipped can still fail.
  *   NOTHING_TO_DO  the request is empty, or main and the live pages already have it.
  *   REFUSED        the request breaks a rule, or the change would turn main red. Nothing was pushed.
  *   NOT_LIVE       main has the change and the live pages do not. The switch script pages for it.
@@ -290,8 +291,9 @@ async function readLivePage(url) {
 
 /**
  * GITHUB_TOKEN's push started no deploy, and the drift canary pages when main is ahead of the site for
- * more than 30 minutes, so this comes right after it. Only `success` is a deploy: a run that GitHub
- * skipped, because it was not for main, ends as `skipped`.
+ * more than 30 minutes, so this comes right after it. The live pages decide, however the run ended: it
+ * can fail after it shipped them. Its commit decides nothing: GitHub may record the one before the
+ * switch, while the host builds origin/main.
  * @returns {Promise<Outcome>}
  */
 export async function deploy({
@@ -344,25 +346,45 @@ export async function deploy({
     return '';
   };
 
+  /** What the live pages still miss, once the deploy has had its time to settle. */
+  const missing = async (conclusion) => {
+    let late = [];
+    for (const pause of SETTLE_PAUSES) {
+      await sleep(pause);
+      late = await read();
+      if (!late.length) break;
+    }
+    if (conclusion === 'success') return late;
+    // No page speaks for a README-only client, so there only a run that succeeded counts.
+    const unseen = asked.filter((slug) => !LIVE_PAGES.some(({ file }) => markersIn(files(file))[slug]));
+    return [...late, ...unseen.map((slug) => `${slug}: on no page this can read`)];
+  };
+  const how = (conclusion) => `deploy run ${id} ${conclusion ? `ended ${conclusion}` : 'did not end in time'}`;
+
   let conclusion = await conclusionOf(1);
-  if (conclusion && conclusion !== 'success' && conclusion !== 'skipped') {
-    log(`deploy run ${id} ended ${conclusion}; running its failed jobs once more`);
+  // `skipped` is a run that was not for main. Running it again would skip it again.
+  const failed = Boolean(conclusion) && conclusion !== 'success' && conclusion !== 'skipped';
+  let late = await missing(conclusion).catch((e) => {
+    if (!failed) throw e;
+    return [e instanceof Error ? e.message : String(e)]; // a bad deploy can take the site down
+  });
+  if (failed && late.length) {
+    log(`${how(conclusion)} and ${late.join('; ')}; running its failed jobs once more`);
     try {
       await api('POST', `runs/${id}/rerun-failed-jobs`);
     } catch (e) {
-      return { verdict: 'NOT_LIVE', why: `deploy run ${id} ended ${conclusion} and could not be run again (${e instanceof Error ? e.message : e})` };
+      return { verdict: 'NOT_LIVE', why: `${how(conclusion)} and could not be run again (${e instanceof Error ? e.message : e})` };
     }
     conclusion = await conclusionOf(2);
+    late = await missing(conclusion);
   }
-  if (conclusion !== 'success') return { verdict: 'NOT_LIVE', why: `deploy run ${id} ${conclusion ? `ended ${conclusion}` : 'did not end in time'}` };
 
-  let late = [];
-  for (const pause of SETTLE_PAUSES) {
-    await sleep(pause);
-    late = await read();
-    if (!late.length) return { verdict: 'LIVE', why: `deploy run ${id}; the live pages have ${asked.join(', ')} as main has` };
-  }
-  return { verdict: 'NOT_LIVE', why: `deploy run ${id} succeeded, but ${late.join('; ')}` };
+  if (late.length) return { verdict: 'NOT_LIVE', why: `${conclusion === 'success' ? `deploy run ${id} succeeded, but` : `${how(conclusion)} and`} ${late.join('; ')}` };
+  const shown = `the live pages have ${asked.join(', ')} as main has`;
+  if (conclusion === 'success') return { verdict: 'LIVE', why: `deploy run ${id}; ${shown}` };
+  const why = `${how(conclusion)}, but ${shown}`;
+  log(`::warning::${why}`);
+  return { verdict: 'LIVE', why };
 }
 
 async function main([phase, ...flags]) {

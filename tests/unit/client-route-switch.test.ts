@@ -456,13 +456,14 @@ describe('apply-client-route-request — the deploy and the live pages', () => {
   /** A GitHub that starts run 7 and then answers each read of it from `reads`; pages that show `live` after it. */
   function world({ starts = [{ workflow_run_id: 7 }] as Answer[], reads = [done('success')] as Answer[], rerun = {} as Answer, before = 'ok', after = 'safe' } = {}) {
     const calls: string[] = [];
+    const lines: string[] = [];
     let slept = 0;
     let shown = before;
     const next = (list: Answer[]) => { const a = list.length > 1 ? list.shift()! : list[0]; if (a instanceof Error) throw a; return a; };
     return {
-      calls, sleptMinutes: () => slept / 60_000,
+      calls, lines, sleptMinutes: () => slept / 60_000,
       args: {
-        asked: ['kimi'], log: () => {}, files: () => page('safe', 'kimi') + page('ok', 'cline'),
+        asked: ['kimi'], log: (line: string) => { lines.push(line); }, files: () => page('safe', 'kimi') + page('ok', 'cline'),
         sleep: async (ms: number) => { slept += ms; },
         readPage: async () => page(shown, 'kimi') + page('ok', 'cline'),
         api: async (method: string, p: string, body?: object) => {
@@ -507,7 +508,7 @@ describe('apply-client-route-request — the deploy and the live pages', () => {
 
   it('only success is a deploy: a skipped run is not, and is not run again', async () => {
     const w = world({ reads: [done('skipped')] });
-    expect(await deploy({ pushed: true, ...w.args })).toMatchObject({ verdict: 'NOT_LIVE', why: 'deploy run 7 ended skipped' });
+    expect(await deploy({ pushed: true, ...w.args })).toMatchObject({ verdict: 'NOT_LIVE', why: expect.stringContaining('deploy run 7 ended skipped') });
     expect(w.calls).toEqual([START, 'GET runs/7']);
   });
 
@@ -516,15 +517,48 @@ describe('apply-client-route-request — the deploy and the live pages', () => {
     expect(await deploy({ pushed: true, ...w.args })).toMatchObject({ verdict: 'LIVE' });
     expect(w.calls.filter((c) => c.startsWith('POST'))).toEqual([START, 'POST runs/7/rerun-failed-jobs']);
     const red = world({ reads: [done('failure'), done('timed_out', 2)] });
-    expect(await deploy({ pushed: true, ...red.args })).toMatchObject({ verdict: 'NOT_LIVE', why: 'deploy run 7 ended timed_out' });
+    expect(await deploy({ pushed: true, ...red.args })).toMatchObject({ verdict: 'NOT_LIVE', why: expect.stringContaining('deploy run 7 ended timed_out') });
     expect(red.calls.filter((c) => c.endsWith('rerun-failed-jobs'))).toHaveLength(1);
     const no = world({ reads: [done('cancelled')], rerun: new Error('HTTP 403') });
     expect(await deploy({ pushed: true, ...no.args })).toMatchObject({ verdict: 'NOT_LIVE' });
   });
 
+  it('a run that failed after it shipped the pages is live: they are read first, and it is not run again', async () => {
+    const w = world({ before: 'safe', reads: [done('failure')] });
+    expect(await deploy({ pushed: true, ...w.args })).toMatchObject({ verdict: 'LIVE', why: expect.stringContaining('deploy run 7 ended failure') });
+    expect(w.calls).toEqual([START, 'GET runs/7']);
+    expect(w.lines.filter((l) => l.startsWith('::warning::'))).toEqual([expect.stringContaining('deploy run 7 ended failure')]);
+    const green = world();
+    await deploy({ pushed: true, ...green.args });
+    expect(green.lines.join('\n')).not.toContain('::warning::');
+  });
+
+  it('a run that failed with the pages behind is run once more, then it is not live', async () => {
+    const w = world({ reads: [done('failure'), done('failure', 2)] });
+    expect(await deploy({ pushed: true, ...w.args })).toMatchObject({
+      verdict: 'NOT_LIVE', why: expect.stringMatching(/deploy run 7 ended failure.*kimi on https:\/\/algovault\.com\/integrations: ok, not safe/) });
+    expect(w.calls).toEqual([START, 'GET runs/7', 'POST runs/7/rerun-failed-jobs', 'GET runs/7']);
+  });
+
+  it('a run that never ended is live when the pages are, and is named', async () => {
+    const w = world({ before: 'safe', reads: [{ status: 'in_progress' }] });
+    expect(await deploy({ pushed: true, ...w.args })).toMatchObject({ verdict: 'LIVE', why: expect.stringContaining('deploy run 7 did not end in time') });
+    expect(w.lines.filter((l) => l.startsWith('::warning::'))).toHaveLength(1);
+    expect(w.calls.filter((c) => c.startsWith('POST'))).toEqual([START]);
+  });
+
+  it('a failed run that left the pages unreadable is run once more; still unreadable is unknown', async () => {
+    const down = async () => { throw new Error('HTTP 502'); };
+    const w = world({ reads: [done('failure'), done('success', 2)] });
+    const back = async () => { if (!w.calls.some((c) => c.endsWith('rerun-failed-jobs'))) throw new Error('HTTP 502'); return page('safe', 'kimi'); };
+    expect(await deploy({ pushed: true, ...w.args, readPage: back })).toMatchObject({ verdict: 'LIVE' });
+    const never = world({ reads: [done('failure'), done('failure', 2)] });
+    await expect(deploy({ pushed: true, ...never.args, readPage: down })).rejects.toThrow('cannot be read (HTTP 502)');
+  });
+
   it('a deploy that never ends is not live, and a GitHub that stops answering is unknown', async () => {
     const stuck = world({ reads: [{ status: 'queued' }] });
-    expect(await deploy({ pushed: true, ...stuck.args })).toMatchObject({ verdict: 'NOT_LIVE', why: 'deploy run 7 did not end in time' });
+    expect(await deploy({ pushed: true, ...stuck.args })).toMatchObject({ verdict: 'NOT_LIVE', why: expect.stringContaining('deploy run 7 did not end in time') });
     expect(stuck.sleptMinutes()).toBeGreaterThanOrEqual(150);
     expect(stuck.sleptMinutes()).toBeLessThan(200);
     // Both attempts share the time: the job that waits has a ceiling of its own.
@@ -559,6 +593,9 @@ describe('apply-client-route-request — the deploy and the live pages', () => {
   it('a client only the README shows is live with the deploy', async () => {
     const w = world();
     expect(await deploy({ pushed: true, ...w.args, asked: ['windsurf'] })).toMatchObject({ verdict: 'LIVE' });
+    // No page can speak for it, so a run that failed leaves nothing to judge by.
+    const red = world({ before: 'safe', reads: [done('failure'), done('failure', 2)] });
+    expect(await deploy({ pushed: true, ...red.args, asked: ['kimi', 'windsurf'] })).toMatchObject({ verdict: 'NOT_LIVE', why: expect.stringContaining('windsurf') });
   });
 
   it('asks GitHub in the version it was written for, and shows an error without the token', async () => {
