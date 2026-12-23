@@ -252,6 +252,27 @@ describe('engine — degradation', () => {
     expect(getAssetClass('SNDK', 'GATE')).toBe('EQUITY');
     expect(_getAssetClassLedgerForTest()!.failed).toEqual(['MEXC']);
   });
+
+  it.each<[string, () => Promise<ReturnType<typeof venueRecord>[]>]>([
+    ['an answer without a contract', async () => []],
+    ['a read that throws', async () => { throw new Error('MEXC 503'); }],
+  ])('%s is a failed read: listed as failed, and no class moves', async (_what, broken) => {
+    let mexc = async () => [venueRecord('MEXC', 'TOYOTASTOCK_USDT', 'jpstocks'), venueRecord('MEXC', 'BTC_USDT', '')];
+    _setDetectorsForTest({
+      BITGET: async () => [venueRecord('BITGET', 'TOYOTAUSDT', 'isRwa'), venueRecord('BITGET', 'BTCUSDT', '')],
+      MEXC: () => mexc(),
+    });
+    // Bitget's own tag says only "stock"; that Toyota is a Tokyo one, MEXC's list says.
+    const classes = () => [getAssetClass('TOYOTA', 'BITGET'), getAssetClass('TOYOTA', 'MEXC'), getAssetClass('BTC', 'BITGET'), getAssetClass('BTC', 'MEXC')];
+    await _warmForTest();
+    expect(_getAssetClassLedgerForTest()!.failed).toEqual([]);
+    const before = classes();
+    expect(before).toEqual(['INTL_EQUITY', 'INTL_EQUITY', 'CRYPTO', 'CRYPTO']);
+    mexc = broken;
+    await _warmForTest();
+    expect(_getAssetClassLedgerForTest()!.failed).toEqual(['MEXC']);
+    expect(classes()).toEqual(before);
+  });
 });
 
 describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)', () => {

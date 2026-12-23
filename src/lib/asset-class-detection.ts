@@ -993,8 +993,8 @@ export async function warmAssetClasses(): Promise<void> {
 }
 
 /**
- * Fetch every field venue's records (in parallel), skipping `skip` (retired venues). A venue whose
- * fetch throws is listed in `failed` and contributes nothing — never blocks the others.
+ * Fetch every field venue's records (in parallel), skipping `skip` (retired venues). A venue whose fetch
+ * throws or finds no contract is listed in `failed` and contributes nothing — never blocks the others.
  */
 export async function collectVenueRecords(
   skip: ReadonlySet<string> = new Set(),
@@ -1005,10 +1005,11 @@ export async function collectVenueRecords(
   const records: Partial<Record<FieldVenue, VenueRecord[]>> = {};
   const failed: FieldVenue[] = [];
   results.forEach((r, i) => {
-    if (r.status === 'fulfilled') records[venues[i]] = r.value;
+    if (r.status === 'fulfilled' && r.value.length > 0) records[venues[i]] = r.value;
     else {
+      const why = r.status === 'fulfilled' ? 'it lists nothing' : r.reason instanceof Error ? r.reason.message : r.reason;
       failed.push(venues[i]);
-      console.debug(`[asset-class] ${venues[i]} detector failed (fail-open): ${r.reason instanceof Error ? r.reason.message : r.reason}`);
+      console.debug(`[asset-class] ${venues[i]} detector failed (fail-open): ${why}`);
     }
   });
   return { records, failed };

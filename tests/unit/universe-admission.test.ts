@@ -339,6 +339,45 @@ describe('PARITY — both derivations admit the identical set from ONE fixture',
     expect((await fetchAsterCoins(0)).slice().sort()).toEqual(['BTC', 'NVO']);
   });
 
+  describe('BYBIT — its list in two pages, as it came with `limit=500` on 2026-12-23 (945 contracts), cut to both ends of each page', () => {
+    const PAGE_2 = '&cursor=first%253D0GUSDT%2526last%253DMARAUSDT';
+    const bybitPage = (statuses: Record<string, string>, nextPageCursor = '') =>
+      ({ retCode: 0, result: { category: 'linear', list: Object.entries(statuses).map(([symbol, status]) => ({ symbol, status })), nextPageCursor } });
+    const routes = (secondPage: Route): Record<string, Route> => ({
+      // OPENAI is a pre-market contract: Bybit's main list leaves it out, its tickers don't.
+      'market/tickers': { result: { list: ['0GUSDT', 'MARAUSDT', 'MARSCOINUSDT', 'ZSUSDT', 'OPENAIUSDT'].map((symbol, i) => ({ symbol, openInterest: String(9 - i), lastPrice: '1' })) } },
+      [PAGE_2]: secondPage, // before the list's own address, which it contains
+      'instruments-info?category=linear&limit=1000': bybitPage({ '0GUSDT': 'Trading', MARAUSDT: 'Trading' }, 'first%3D0GUSDT%26last%3DMARAUSDT'),
+    });
+    async function reasons(secondPage: Route): Promise<{ kept: string[]; why: string[]; asked: number }> {
+      const calls = routeFetch(routes(secondPage));
+      const eu = await import('../../src/lib/exchange-universe.js');
+      const kept = (await eu.fetchVenueUniverse('BYBIT')).map((a) => a.coin);
+      return { kept, why: eu.getLastAdmission('BYBIT', 'sot')!.decisions.map((d) => d.decision.reason), asked: calls.filter((u) => u.includes('instruments-info')).length };
+    }
+
+    it('each contract is judged by its own status, whichever page it is on; a pre-market one stays, as before', async () => {
+      expect(await reasons(bybitPage({ MARSCOINUSDT: 'Trading', ZSUSDT: 'Trading' }))).toEqual({
+        kept: ['0G', 'MARA', 'MARSCOIN', 'ZS', 'OPENAI'],
+        why: ['admitted', 'admitted', 'admitted', 'admitted', 'admission_field_absent'],
+        asked: 2,
+      });
+    });
+
+    it('one that Bybit has switched off leaves, on the second page too', async () => {
+      expect((await reasons(bybitPage({ MARSCOINUSDT: 'Delivering', ZSUSDT: 'Trading' }))).kept).toEqual(['0G', 'MARA', 'ZS', 'OPENAI']);
+    });
+
+    it('a second page that fails leaves its contracts admitted without a status, as before, and the log says so', async () => {
+      expect(await reasons(new Error('ECONNRESET'))).toEqual({
+        kept: ['0G', 'MARA', 'MARSCOIN', 'ZS', 'OPENAI'],
+        why: ['admitted', 'admitted', 'admission_field_absent', 'admission_field_absent', 'admission_field_absent'],
+        asked: 2,
+      });
+      expect(logs.filter((l) => l.includes('BYBIT') && l.includes('page 2') && l.includes('ECONNRESET'))).toHaveLength(1);
+    });
+  });
+
   it('OPS-ALARM-OWNER-DERIVATION-W1: admitVenueRows records its LAST decision list per (venue, side), read-only', async () => {
     const aster = {
       'fapi/v1/ticker/24hr': [

@@ -25,7 +25,8 @@ import type { PromotedVenueId } from './capabilities.js';
 import { normalizeBinanceCoin } from './coin-overrides.js';
 import {
   ADMISSION_SOURCES, admitRows, formatAdmissionLine, gateList, isStatusKind, resolveAdmissionMode,
-  type AdmissionDecision, type AdmissionMode, type AdmissionRow, type AdmissionSide, type AdmissionTally, type StatusMap,
+  type AdmissionDecision, type AdmissionMode, type AdmissionRow, type AdmissionSide, type AdmissionTally,
+  type StatusFields, type StatusMap,
 } from './universe-admission.js';
 
 export interface ExchangeAsset {
@@ -178,6 +179,7 @@ export function admissionMode(): AdmissionMode {
 
 // ── Each exchange's last good contract list (OPS-ASSET-CLASS-TOTALITY-W2; read by `venue-listing.ts`) ──
 
+/** What one address of a list answered with, all its pages together. */
 interface ListPage { contracts: StatusMap; readAt: number }
 
 /** Address → the last whole list it answered with, and when we asked. A failed or partial read never replaces one: how
@@ -185,19 +187,40 @@ interface ListPage { contracts: StatusMap; readAt: number }
 const lastGoodLists = new Map<string, ListPage>();
 /** A list is read again from this share of its validity on, so it is renewed before it runs out. */
 const LIST_REFRESH_SHARE = 0.8;
+/** Bybit's 945 contracts fit on one page today; an exchange that names more than ten is going round in circles. */
+const LIST_MAX_PAGES = 10;
 
-/** One read of one address of an exchange's list: THE request behind both admission's status and the listing gate. */
-async function readContractList(venue: ExchangeId, url: string): Promise<ListPage & { whole: boolean }> {
+/** One read of one address of an exchange's list, page after page: THE requests behind both admission's status and the
+ *  listing gate. Throws when the first page fails. `cut` = why it ended before the last page, null for a whole list. */
+async function readContractList(venue: ExchangeId, url: string): Promise<ListPage & { cut: string | null }> {
   const list = gateList(venue);
   if (!list) throw new Error(`${venue} declares no contract list`);
   const readAt = Date.now();
-  const payload = await upstreamFetch<unknown>(
-    { ...VENUE_FETCH_CONFIGS[venue], transientRetries: 0 },
-    { url, weightHint: 1 },
-  );
-  const contracts = list.parse(payload);
-  // No exchange lists nothing, so an empty main answer is a fault; an extra address may well be empty.
-  return { contracts, readAt, whole: list.isWhole(payload) && (contracts.size > 0 || url !== list.urls[0]) };
+  const contracts = new Map<string, StatusFields>();
+  const asked: string[] = [];
+  const cutHere = (why: string) => ({ contracts, readAt, cut: `page ${asked.length}: ${why}` });
+  let next: string | null = url;
+  while (next !== null) {
+    if (asked.includes(next)) return cutHere('names one we have read');
+    if (asked.length === LIST_MAX_PAGES) return cutHere('is not the last');
+    asked.push(next);
+    try {
+      const payload: unknown = await upstreamFetch<unknown>(
+        { ...VENUE_FETCH_CONFIGS[venue], transientRetries: 0 },
+        { url: next, weightHint: 1 },
+      );
+      const page = list.parse(payload);
+      // No exchange lists nothing, or names a page with nothing on it (Bybit refuses a bad cursor that way), so an empty
+      // page is a fault; an extra address may well be empty.
+      if (page.size === 0 && (next !== url || url === list.urls[0])) return cutHere('empty');
+      for (const [contract, fields] of page) contracts.set(contract, fields);
+      next = list.nextPage(payload, url);
+    } catch (err) {
+      if (next === url) throw err;
+      return cutHere(err instanceof Error ? err.message : String(err));
+    }
+  }
+  return { contracts, readAt, cut: null };
 }
 
 /** The exchange's last good list, from memory only: a page per address, main list first, as old as its oldest page.
@@ -218,8 +241,8 @@ export async function refreshVenueList(venue: ExchangeId): Promise<void> {
   if (!list || (last && Date.now() - last.readAt < list.cacheTtlMs * LIST_REFRESH_SHARE)) return;
   const pages: Array<[string, ListPage]> = [];
   for (const url of [...list.urls].reverse()) {
-    const { whole, ...page } = await readContractList(venue, url);
-    if (!whole) throw new Error(`${venue} answered with part of its list`);
+    const { cut, ...page } = await readContractList(venue, url);
+    if (cut !== null) throw new Error(`${venue} answered with part of its list (${cut})`);
     pages.push([url, page]);
   }
   for (const [url, page] of pages) lastGoodLists.set(url, page);
@@ -259,8 +282,9 @@ export async function venueStatus(
   const url = decl.url;
   const load = (async (): Promise<{ map: StatusMap | null; state: AdmissionTally['status'] }> => {
     try {
-      const { whole, ...page } = await readContractList(venue, url);
-      if (whole) lastGoodLists.set(url, page); // the gate's list is never older than admission's
+      const { cut, ...page } = await readContractList(venue, url);
+      if (cut === null) lastGoodLists.set(url, page); // the gate's list is never older than admission's
+      else console.warn(`[universe-admission] ${venue} status known for part of its list (${cut}) — admitting the rest`);
       const map = page.contracts;
       admissionStatusCache.set(venue, { map, state: 'ok', expiresAt: Date.now() + decl.cacheTtlMs });
       return { map, state: 'ok' };

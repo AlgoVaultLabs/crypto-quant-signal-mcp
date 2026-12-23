@@ -55,8 +55,9 @@ interface ContractList {
   cacheTtlMs: number;
   /** true = the exchange says this contract is gone for good. A pause, a closed session or a later start is not. */
   isDelisted: (fields: StatusFields, nowMs: number) => boolean;
-  /** false = this payload is only part of the list. Left out where the exchange always answers in one piece. */
-  isWhole?: (payload: unknown) => boolean;
+  /** The address of the page after this one, given the list's own address; null after the last. Left out where the
+   *  exchange always answers in one piece. */
+  nextPage?: (payload: unknown, url: string) => string | null;
   /** Addresses of contracts the exchange keeps out of its main answer. Only the gate reads them. */
   alsoAt?: readonly string[];
 }
@@ -209,7 +210,10 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     parse: (p) => keyed(rowsAt(p, ['result', 'list']), 'symbol', ['status', 'contractType']),
     isTradeable: (f) => enumerated(f.status, ['Trading'], ['PreLaunch', 'Delivering', 'Closed']),
     isDelisted: (f) => f.status === 'Closed',
-    isWhole: (p) => !(p as { result?: { nextPageCursor?: unknown } } | null)?.result?.nextPageCursor,
+    nextPage: (p, url) => {
+      const cursor = (p as { result?: { nextPageCursor?: string } }).result?.nextPageCursor;
+      return cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : null;
+    },
     // Bybit's main answer leaves out its pre-market contracts, stocks among them (6 traded there on 2026-12-22).
     alsoAt: ['https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000&status=PreLaunch'],
     describe: "instruments-info status === 'Trading'",
@@ -380,7 +384,7 @@ export interface GateList {
   /** The main list first, then the addresses of the contracts it leaves out. */
   urls: readonly string[];
   parse: (payload: unknown) => Map<string, StatusFields>;
-  isWhole: (payload: unknown) => boolean;
+  nextPage: (payload: unknown, url: string) => string | null;
   isTradeable: (fields: StatusFields, nowMs: number) => boolean | null;
   isDelisted: (fields: StatusFields, nowMs: number) => boolean;
   cacheTtlMs: number;
@@ -395,7 +399,7 @@ export function gateList(venue: ExchangeId): GateList | null {
   return {
     urls: [main, ...(decl.alsoAt ?? [])],
     parse: decl.parse,
-    isWhole: decl.isWhole ?? (() => true),
+    nextPage: decl.nextPage ?? (() => null),
     isTradeable: decl.kind === 'none' ? () => true : decl.isTradeable,
     isDelisted: decl.isDelisted,
     cacheTtlMs: decl.cacheTtlMs,

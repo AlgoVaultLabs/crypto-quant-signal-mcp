@@ -138,6 +138,13 @@ const SERVED: Record<Exclude<(typeof PROMOTED_VENUE_IDS)[number], 'HL'>, Served>
   WEEX: { url: 'https://api-contract.weex.com/capi/v3/market/exchangeInfo', wrap: underSymbols, open: (symbol) => ({ symbol }), stock: 'Stocks' },
 };
 const BYBIT_PRELAUNCH = `${SERVED.BYBIT.url}&status=PreLaunch`;
+/** Bybit's own answer with `limit=500` on 2026-12-23, 945 contracts on two pages, cut to both ends of each page. The
+ *  cursor comes percent-encoded and goes back encoded once more. */
+const BYBIT_CURSOR = 'first%3D0GUSDT%26last%3DMARAUSDT';
+const BYBIT_PAGE_2 = `${SERVED.BYBIT.url}&cursor=first%253D0GUSDT%2526last%253DMARAUSDT`;
+const bybitPage = (symbols: string[], nextPageCursor = '', status = 'Trading') =>
+  ({ retCode: 0, retMsg: 'OK', result: { category: 'linear', list: symbols.map((symbol) => ({ symbol, status })), nextPageCursor } });
+const bybitFirstPage = () => bybitPage(['0GUSDT', 'MARAUSDT'], BYBIT_CURSOR);
 type Listed = keyof typeof SERVED;
 const LISTED = Object.keys(SERVED) as Listed[];
 
@@ -425,6 +432,62 @@ describe('the lists themselves', () => {
     await read('BINANCE');
     await expect(refreshVenueList('BYBIT')).rejects.toThrow('504');
     expect(refusal('RIVN', 'BYBIT')).toBeNull();
+  });
+
+  it('Bybit\'s list goes on past its first page: the contracts of every page are on it, and the pre-market ones', async () => {
+    net.at.set(SERVED.BYBIT.url, bybitFirstPage);
+    net.at.set(BYBIT_PAGE_2, () => bybitPage(['MARSCOINUSDT', 'ZSUSDT']));
+    net.at.set(BYBIT_PRELAUNCH, () => bybitPage(['OPENAIUSDT'], 'more', 'PreLaunch')); // one page today; if it grows, the same way
+    net.at.set(`${BYBIT_PRELAUNCH}&cursor=more`, () => bybitPage(['BPUSDT'], '', 'PreLaunch'));
+    await read('BYBIT');
+    expect(['0G', 'MARA', 'MARSCOIN', 'ZS', 'OPENAI', 'BP', 'RIVN'].map((coin) => readListing(coin, 'BYBIT').state))
+      .toEqual(['trading', 'trading', 'trading', 'trading', 'listed', 'listed', 'absent']);
+    expect(net.asked).toEqual([BYBIT_PRELAUNCH, `${BYBIT_PRELAUNCH}&cursor=more`, SERVED.BYBIT.url, BYBIT_PAGE_2]);
+  });
+
+  it.each<[string, () => unknown, number]>([
+    ['fails', () => { throw new Error('504'); }, 2],
+    ['is refused inside the answer', () => ({ ...bybitPage([]), retCode: 10001, retMsg: 'params error: cursor is invalid' }), 2],
+    ['names itself as the next one', () => bybitPage(['MARSCOINUSDT', 'ZSUSDT'], BYBIT_CURSOR), 4],
+  ])('Bybit\'s second page %s: part of a list, so the last good one stays', async (_what, secondPage, known) => {
+    world({ BINANCE: ['RIVN'] });
+    await read('BINANCE', 'BYBIT');
+    vi.setSystemTime(NOW + 0.8 * TTL);
+    net.at.set(SERVED.BYBIT.url, bybitFirstPage);
+    net.at.set(BYBIT_PAGE_2, secondPage);
+    await expect(refreshVenueList('BYBIT')).rejects.toThrow('BYBIT answered with part of its list');
+    expect(net.asked.filter((url) => url === BYBIT_PAGE_2)).toHaveLength(1);
+    expect(await venueStatus('BYBIT', undefined)).toMatchObject({ state: 'ok', map: { size: known } }); // admission takes what it got
+    expect(lastVenueList('BYBIT')?.readAt).toBe(NOW);
+    expect(refusal('RIVN', 'BYBIT')?.suggestedVenues).toEqual(['BINANCE']);
+  });
+
+  it('ten pages are a whole list, and an eleventh is never asked for', async () => {
+    const page = (n: number): string => (n === 1 ? SERVED.BYBIT.url : `${SERVED.BYBIT.url}&cursor=${n}`);
+    const servePages = (count: number): void => {
+      for (let n = 1; n <= count; n++) net.at.set(page(n), () => bybitPage([`COIN${n}USDT`], n < count ? String(n + 1) : ''));
+    };
+    servePages(10);
+    await read('BYBIT');
+    expect(readListing('COIN10', 'BYBIT').state).toBe('trading');
+    vi.setSystemTime(NOW + 0.8 * TTL);
+    servePages(11);
+    await expect(refreshVenueList('BYBIT')).rejects.toThrow('BYBIT answered with part of its list');
+    expect(net.asked).toContain(page(10));
+    expect(net.asked).not.toContain(page(11));
+  });
+
+  it('a list that fits on one page costs one request, and is as old as that request', async () => {
+    const [bybit, okx] = [SERVED.BYBIT, SERVED.OKX];
+    net.at.set(okx.url, () => {
+      vi.setSystemTime(NOW + 5_000); // it took five seconds to answer
+      return okx.wrap([rowOn('OKX', 'BTC')]);
+    });
+    await read('OKX');
+    expect(lastVenueList('OKX')?.readAt).toBe(NOW);
+    await read(...LISTED);
+    expect([...net.asked].sort()).toEqual([...LISTED.map((e) => SERVED[e].url), BYBIT_PRELAUNCH].sort());
+    expect(net.asked.filter((url) => url.startsWith(bybit.url))).toEqual([BYBIT_PRELAUNCH, bybit.url]);
   });
 
   it('what admission reads counts only as a whole list, and for Bybit only with the other half', async () => {
