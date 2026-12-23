@@ -176,8 +176,9 @@ export function loadSchema(p: string = schemaPath()): EnvelopeSchema {
     if (!isDefault || (code !== 'ENOENT' && code !== 'ENOTDIR')) throw err;
     if (!announcedMirror) {
       announcedMirror = true;
+      // Its OWN tag: `[detector-envelope]` marks the record alone, and the canary reads the LAST line that holds it.
       console.error(
-        `[detector-envelope] schema SoT absent at ${p}; using the embedded mirror `
+        `[detector-envelope-schema] schema SoT absent at ${p}; using the embedded mirror `
         + '(pinned field-for-field by tests/unit/detector-envelope.test.ts). '
         + 'Expected inside the runtime image, which COPYs no ops/ path.',
       );

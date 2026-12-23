@@ -56,6 +56,7 @@ import {
 } from './directional-labeler.js';
 import { T_DIAG_END, withinTCap } from './ads1/spec.js';
 import { servedCandleStepMs, SERVED_VENUES, CRON_TIMEFRAMES } from '../lib/tf-support.js';
+import { maturityHorizonS } from '../lib/pfe-mae.js';
 import { sloHoursFor as defaultSloHoursFor, isFullPanelVenue, FRESHNESS_BARRIER_SPEC, FULL_PANEL_VENUES } from '../lib/venue-slo-tiers.js';
 // The ONE reach table: the outcome queue, the census and this labeler — its expiry relabel AND its horizon-first
 // worklist — read src/lib/venue-candle-reach.ts (OPS-CANDLE-REQUEST-OWNER-DERIVATION-W1 CH3 retired the second
@@ -333,6 +334,24 @@ export interface PrioritizedGroup {
 }
 
 /**
+ * Which signals the labeler is asked to label at all — the ONE list (alias `s`). The worklist (`buildGroupsSql`) and
+ * the capacity measure (`buildVenueServiceSql`) both project from it, so "due" can never mean a row the worklist
+ * would not offer.
+ */
+const LABELABLE_SIGNAL_SQL: readonly string[] = [
+  "s.signal IN ('BUY','SELL')",
+  's.pfe_return_pct IS NOT NULL',
+  "s.timeframe <> '1m'", // retired lane (OPS-1M-SEED-DECOM-W1) — never labeled
+  // OPS-BITMART-RETIRE-W1: exclude RETIRED venues from the labeler. A retired venue (e.g. BitMart, whose
+  // kline API went dead at its 2026-08-26 trading halt) still has historical unlabeled signals; without
+  // this the rotation keeps visiting it, the dead API errors dominate its writes, the A2 circuit-breaker
+  // trips, and outcome=venue-circuit-break voids the whole nightly capacity claim. Data-driven off
+  // venues.status — deletes/mutates NO rows; the retired venue's unlabeled signals simply stay unlabeled
+  // (a frozen, disclosed coverage hole, not an ongoing shortfall).
+  "s.exchange NOT IN (SELECT exchange_id FROM venues WHERE status = 'retired')",
+];
+
+/**
  * The group work-list with its order data in ONE aggregate. The eligibility filters are
  * processGroup's own (BUY/SELL, pfe present, the recency window) plus the rotation's (no 1m, not
  * retired) — verbatim, so the list can never admit a row the labeler would not label. Every finite pair
@@ -359,18 +378,7 @@ export function buildGroupsSql(opts: {
   const hzCte = hz.length
     ? `WITH hz(exchange, timeframe, cut) AS (VALUES ${hz.join(', ')}) `
     : 'WITH hz(exchange, timeframe, cut) AS (SELECT CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS BIGINT) WHERE 1 = 0) ';
-  const where: string[] = [
-    "s.signal IN ('BUY','SELL')",
-    's.pfe_return_pct IS NOT NULL',
-    "s.timeframe <> '1m'", // retired lane (OPS-1M-SEED-DECOM-W1) — never labeled
-    // OPS-BITMART-RETIRE-W1: exclude RETIRED venues from the labeler. A retired venue (e.g. BitMart, whose
-    // kline API went dead at its 2026-08-26 trading halt) still has historical unlabeled signals; without
-    // this the rotation keeps visiting it, the dead API errors dominate its writes, the A2 circuit-breaker
-    // trips, and outcome=venue-circuit-break voids the whole nightly capacity claim. Data-driven off
-    // venues.status — deletes/mutates NO rows; the retired venue's unlabeled signals simply stay unlabeled
-    // (a frozen, disclosed coverage hole, not an ongoing shortfall).
-    "s.exchange NOT IN (SELECT exchange_id FROM venues WHERE status = 'retired')",
-  ];
+  const where: string[] = [...LABELABLE_SIGNAL_SQL];
   const params: unknown[] = [];
   if (opts.venue) { params.push(opts.venue); where.push(`s.exchange = $${params.length}`); }
   if (opts.coin) { params.push(opts.coin); where.push(`s.coin = $${params.length}`); }
@@ -687,29 +695,100 @@ export async function runVenueRotation<G extends { exchange: string; coin: strin
 }
 
 /**
- * OPS-LABEL-FRESHNESS-W1 R2 — capacity-honesty. After an SLO-ordered run, quantify whether
- * a venue was left UNREACHED that will breach its OWN tier SLO before the next nightly.
+ * Capacity-honesty (OPS-LABEL-FRESHNESS-W1 R2): will a venue breach its OWN tier SLO before the next nightly?
  *
- * OPS-MONITORING-SIGNAL-CONTRACT-W1 CH3 — AND SAY SO ONLY WHEN THE RUN EARNED IT.
+ * ANSWERED FROM WHAT IS LABELLED, never from what one run did (OPS-LABEL-CAPACITY-TRUTH-W1). Until 2026-12-23 a
+ * venue was "in danger" when THIS run had not reached it. A night can have several runs: after a deploy stops the
+ * nightly, the interlock launches a catch-up with whatever budget is left. On 2026-12-23 that was 1 minute, the run
+ * reached 3 of 15 venues, and the page named BITGET, which two earlier runs of the same night had labelled in full.
+ * Five nights in 116 named majors that were 80–95% labelled; three more named nobody while KUCOIN, cut a few
+ * groups in and so "reached", had 0% of its due rows. Same root as the 2026-08-22 page, where only the run outcome was fixed.
  *
- * THE INCIDENT: on 2026-08-22 this function published `est_venue_min_short=26` as a structural
- * capacity verdict from a run SIGTERM'd at 46.6 of 210 minutes — 22% of budget, 163 minutes
- * unspent, 4 of 17 venues reached. It could not have known better: it read only `s.venue` and
- * `s.elapsedS`, never `s.outcome`, and the emit gate asked "were budgets CONFIGURED" rather than
- * "did the budget EXPIRE". A run killed 163 minutes early is evidence of nothing about capacity.
- *
- * It now derives the RUN OUTCOME and returns a verdict with it. A non-conclusive outcome yields
- * `INDETERMINATE` — never silence. The truncation stays fully visible; only the conclusion the
- * run did not reach is withheld. `estVenueMinShort` is still REPORTED, because it is a
- * measurement; what it may no longer do is arrive labelled as a capacity ceiling.
+ * So a venue is judged by its own rows: of the signals whose label came DUE in the 24 h before the run began, how
+ * many are labelled by the time the run ends, whichever run wrote them (`VenueService`, read after the rotation).
+ * The run contributes two things only it knows: whether it finished (`runOutcome`; a stopped run still yields
+ * INDETERMINATE, never a capacity claim — OPS-MONITORING-SIGNAL-CONTRACT-W1 CH3) and how long a venue takes.
  */
+export interface VenueService {
+  /** Labelable signals whose label came due inside the service window. */
+  due: number;
+  /** … of those, how many carry a label now. */
+  labelled: number;
+  /** Newest labelled signal (epoch s). null = none in the scanned range, which is longer than every SLO. */
+  newestLabelled: number | null;
+}
+
+/** One nightly's worth of due rows: the cadence of the job being judged. */
+export const SERVICE_WINDOW_H = 24;
+
+/**
+ * Below this labelled share of its due rows a venue was NOT served. One half, because the measured distribution has
+ * two humps and nothing near the middle: over the 85 conclusive runs from 2026-09-27 to 12-23 the five FULL venues
+ * sat at 90–100% in 417 of 425 cases and below one half in 2. A run lasts up to 3.5 h of the 24, so rows that came
+ * due after a venue's turn are normal; a floor near 90% would fail a healthy night on its own duration. Revisit if
+ * the nightly's budget ever passes a third of the window.
+ */
+export const UNSERVED_BELOW = 0.5;
+
+/** The pool's own 120 s limit is longer than the ~60 s a stopped run has left before Docker kills it. */
+const SERVICE_READ_TIMEOUT_MS = 20_000;
+
+/**
+ * Per venue: rows due in the window, rows of those labelled, newest labelled row. PURE. `due` uses the ONE maturity
+ * horizon (`maturityHorizonS`) and the worklist's own eligibility list. The scan reaches one horizon past the window
+ * so that the slowest timeframe's due rows are in it, which also makes `newest_labelled` exact for 5 days.
+ */
+export function buildVenueServiceSql(runStartSec: number): { text: string; params: unknown[] } {
+  const to = Math.floor(runStartSec);
+  const from = to - SERVICE_WINDOW_H * 3600;
+  const horizons = Object.keys(EVAL_CANDLES).map((tf) => {
+    const horizonS = maturityHorizonS(tf);
+    if (horizonS === null) throw new Error(`labelled timeframe ${tf} has no maturity horizon`);
+    return { tf, horizonS };
+  });
+  const scanFrom = from - Math.max(...horizons.map((h) => h.horizonS));
+  const due = `s.created_at + mh.horizon_s > ${from} AND s.created_at + mh.horizon_s <= ${to}`;
+  const labelled = 'd.signal_id IS NOT NULL';
+  const text =
+    `WITH mh(timeframe, horizon_s) AS (VALUES ${horizons.map((h) => `('${h.tf}', ${h.horizonS})`).join(', ')}) ` +
+    `SELECT s.exchange, ` +
+    `COUNT(*) FILTER (WHERE ${due}) AS due, ` +
+    `COUNT(*) FILTER (WHERE ${due} AND ${labelled}) AS labelled, ` +
+    `MAX(s.created_at) FILTER (WHERE ${labelled}) AS newest_labelled ` +
+    `FROM signals s ` +
+    `JOIN mh ON mh.timeframe = s.timeframe ` +
+    `LEFT JOIN directional_labels d ON d.signal_id = s.id AND d.barrier_spec = '${FRESHNESS_BARRIER_SPEC}' ` +
+    `WHERE ${LABELABLE_SIGNAL_SQL.join(' AND ')} AND s.created_at > ${scanFrom} ` +
+    `GROUP BY s.exchange`;
+  return { text, params: [] };
+}
+
+/** PG returns COUNT and MAX as strings, SQLite as numbers. */
+export function toVenueService(
+  rows: ReadonlyArray<{ exchange: string; due: string | number; labelled: string | number; newest_labelled: string | number | null }>,
+): Map<string, VenueService> {
+  return new Map(rows.map((r) => [r.exchange, {
+    due: Number(r.due),
+    labelled: Number(r.labelled),
+    newestLabelled: r.newest_labelled === null ? null : Number(r.newest_labelled),
+  }]));
+}
+
+async function loadVenueService(runStartSec: number): Promise<Map<string, VenueService>> {
+  const { text, params } = buildVenueServiceSql(runStartSec);
+  return toVenueService(await dbQuery(text, params));
+}
+
 export interface CapacityShortfall {
   shortfall: boolean;
-  unreachedInDanger: string[];
+  /** Unserved AND past its own SLO before the next nightly. The evidence strings project from this one list. */
+  unservedInDanger: Array<{ venue: string; labelledPct: number }>;
+  /** Due rows behind the verdict, over the judged venues: its denominator. 0 = nothing was measured. */
+  dueRows: number;
   estVenueMinShort: number;
   /** The run's effective outcome, from the per-venue summaries plus the real budget state. */
   runOutcome: string;
-  /** PASS = measured, in-SLO · FAIL = measured, short · INDETERMINATE = the run did not finish. */
+  /** PASS = measured, in-SLO · FAIL = measured, short · INDETERMINATE = the run did not finish, or nothing was due. */
   verdict: Verdict;
   /**
    * OPS-BITMART-RETIRE-W1 R2 — venues excluded from the capacity verdict because their own breaker
@@ -734,51 +813,52 @@ export function deriveRunOutcome(summaries: VenueRunSummary[], budgetExpired: bo
   }
   return 'complete';
 }
-export function detectCapacityShortfall(
-  summaries: VenueRunSummary[],
-  venueOrder: string[],
-  frontier: Map<string, number>,
-  nowSec: number,
-  sloHoursFor: (venue: string) => number = defaultSloHoursFor,
-  nextRunIntervalH = 24,
-  // TRAILING + OPTIONAL so every existing caller and test keeps working unchanged — the
-  // enum-widening rule: never insert a required param mid-signature.
-  budgetExpired = false,
-): CapacityShortfall {
+/** `service` is REQUIRED: without the labels there is no way to ask the question, and no route to fall back on. */
+export function detectCapacityShortfall(input: {
+  summaries: VenueRunSummary[];
+  venueOrder: string[];
+  service: ReadonlyMap<string, VenueService>;
+  measuredAtSec: number;
+  budgetExpired: boolean;
+  sloHoursFor?: (venue: string) => number;
+  nextRunIntervalH?: number;
+}): CapacityShortfall {
+  const { summaries, venueOrder, service, measuredAtSec, budgetExpired } = input;
+  const sloHoursFor = input.sloHoursFor ?? defaultSloHoursFor;
+  const nextRunIntervalH = input.nextRunIntervalH ?? 24;
   // OPS-BITMART-RETIRE-W1 R2 — the estate's vacuity rule applied per-input: a venue whose OWN breaker
   // tripped (venue-error / venue-circuit-break) is INDETERMINATE for THAT venue, not for the corpus.
-  // Exclude those venues from the capacity verdict AND from the run-outcome derivation (they were
-  // "reached" but not measured, and would otherwise count as danger OR — via deriveRunOutcome — void
-  // the whole nightly claim, which is exactly what BitMart did on 2026-08-27). The excluded venues are
+  // Exclude those venues from the capacity verdict AND from the run-outcome derivation (via deriveRunOutcome
+  // one of them would void the whole nightly claim, which is exactly what BitMart did on 2026-08-27). They are
   // reported separately so the alert names its subject. A SIGTERM ('stopped') or a global-budget expiry
-  // still voids the run — those decapitate the rotation and are not a single venue's fault.
+  // still voids the run — those decapitate the rotation and are not a single venue's fault. The median below
+  // keeps ALL summaries: a broken venue's truncated duration is a minor, pre-existing input to it.
   const excluded = summaries.filter((s) => s.outcome === 'venue-error' || s.outcome === 'venue-circuit-break');
   const excludedSet = new Set(excluded.map((s) => s.venue));
-  // Derive the RUN outcome from the MEASURABLE venues only: a venue whose own breaker tripped is
-  // INDETERMINATE for THAT venue, not for the corpus, so it must not flip the whole run to a
-  // non-conclusive outcome and void the nightly capacity claim (BitMart did exactly this on 2026-08-27).
-  // The reached/unreached/danger/median math is left over ALL summaries — a broken venue was still
-  // reached (so it is not falsely counted "in danger"), and its truncated duration is a minor,
-  // pre-existing input to the median. Only the corpus-voiding decision is scoped to the measurable set.
   const measured = summaries.filter((s) => !excludedSet.has(s.venue));
 
-  const reached = new Set(summaries.map((s) => s.venue));
-  const unreached = venueOrder.filter((v) => !reached.has(v));
-  const inDanger = unreached.filter((v) => {
-    const projectedLagH = (nowSec - (frontier.get(v) ?? 0)) / 3600 + nextRunIntervalH;
-    return projectedLagH > sloHoursFor(v);
+  const judged = venueOrder.filter((v) => !excludedSet.has(v));
+  const dueRows = judged.reduce((n, v) => n + (service.get(v)?.due ?? 0), 0);
+  const unservedInDanger = judged.flatMap((venue) => {
+    const s = service.get(venue);
+    if (!s || s.due === 0 || s.labelled / s.due >= UNSERVED_BELOW) return []; // nothing due, or served
+    const lagH = s.newestLabelled === null ? Infinity : (measuredAtSec - s.newestLabelled) / 3600;
+    return lagH + nextRunIntervalH > sloHoursFor(venue)
+      ? [{ venue, labelledPct: Math.floor((100 * s.labelled) / s.due) }]
+      : [];
   });
   const durations = summaries.map((s) => s.elapsedS / 60).filter((m) => m > 0).sort((a, b) => a - b);
   const median = durations.length ? durations[Math.floor(durations.length / 2)] : 45;
-  const shortfall = inDanger.length > 0;
+  const shortfall = unservedInDanger.length > 0;
   const runOutcome = deriveRunOutcome(measured, budgetExpired);
   const conclusive = runOutcome === 'complete' || runOutcome === 'global-budget' || runOutcome === 'venue-budget';
   return {
     shortfall,
-    unreachedInDanger: inDanger,
-    estVenueMinShort: Math.round(inDanger.length * median),
+    unservedInDanger,
+    dueRows,
+    estVenueMinShort: Math.round(unservedInDanger.length * median),
     runOutcome,
-    verdict: conclusive ? (shortfall ? 'FAIL' : 'PASS') : 'INDETERMINATE',
+    verdict: !conclusive || dueRows === 0 ? 'INDETERMINATE' : shortfall ? 'FAIL' : 'PASS',
     excludedVenues: excluded.map((s) => ({ venue: s.venue, outcome: s.outcome })),
   };
 }
@@ -2012,33 +2092,18 @@ async function main(): Promise<void> {
     );
   }, 'dwr-backfill');
 
-  // Capacity-honesty (Objective #2), now under the DETECTOR_ENVELOPE contract (CH3).
-  //
-  // The emit gate WAS `if (cli.timeBudgetMin !== undefined)` — "were budgets configured", which
-  // is true on every nightly and says nothing about whether this run finished. It is now the
-  // real question, asked of the real budget: did it EXPIRE. And the envelope is emitted on every
-  // budgeted run, not only on a shortfall, because a run that could not measure must SAY so —
-  // silence is what let a truncated night look like a clean one.
+  // Capacity-honesty, on EVERY budgeted run and not only on a shortfall: a run that could not measure must SAY so —
+  // silence is what let a truncated night look like a clean one. `budgetExpired` is read here, before the read
+  // below can use up the last seconds of a run that did finish.
   if (cli.timeBudgetMin !== undefined) {
-    // THE DETECTOR MAY NOT KILL THE RUN IT DESCRIBES.
-    //
-    // Measured 2026-08-26: `buildEnvelope` threw ENOENT here on every nightly since 2026-08-22,
-    // AFTER the rotation had completed and written its rows — so a fully successful 100-minute
-    // label pass exited 1, `nightly-carry-labeler` logged `STEP directional-labels FAILED`, and
-    // the `DONE` line never printed. OPS-DETECTOR-ENVELOPE-RUNTIME-W1 removed that specific cause
-    // (the embedded mirror in detector-envelope.ts), but the SHAPE is the defect: a guard on a
-    // path that has already done its work REFUSES, it does not THROW.
-    //
-    // A failure here is deliberately NOT laundered into a pass. Emitting nothing is exactly what
-    // `directional-label-freshness.py` reads as `CAPACITY_SIGNAL INDETERMINATE`, so the dark case
-    // stays visible to the consumer that already alerts on it — while the labeling work, which is
-    // a different question entirely, keeps its own honest exit code.
-    try {
-      emitCapacityEnvelope(cli, budget, summaries, venueOrder, frontier, nowSec);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[detector-envelope] REFUSING: could not build the capacity envelope: ${msg}`);
-    }
+    await reportCapacity({
+      budgetMin: cli.timeBudgetMin,
+      budgetExpired: budget.globalExpired(),
+      startMs: budget.startMs,
+      summaries,
+      venueOrder,
+      v1CutUnwritable: cov.v1CutUnwritable,
+    });
   }
 
   // Cardinalities only (LRW-Q7-D): no win / loss / timeout / same-candle tally — see the Coverage interface.
@@ -2046,37 +2111,45 @@ async function main(): Promise<void> {
   console.log(`[${ts()}] DONE ${JSON.stringify({ ...cov, noKlinesByVenue: Object.fromEntries(noKlinesByVenue) })}`);
 }
 
-/**
- * Capacity-honesty (Objective #2), under the DETECTOR_ENVELOPE contract (CH3). Extracted from
- * `main` by OPS-DETECTOR-ENVELOPE-RUNTIME-W1 so the emission has a seam its caller can refuse at.
- */
-function emitCapacityEnvelope(
-  cli: { timeBudgetMin?: number },
-  budget: { globalExpired: () => boolean; startMs: number },
-  summaries: VenueRunSummary[],
-  venueOrder: string[],
-  frontier: Map<string, number>,
-  nowSec: number,
-): void {
-  const budgetExpired = budget.globalExpired();
-  const cap = detectCapacityShortfall(summaries, venueOrder, frontier, nowSec, defaultSloHoursFor, 24, budgetExpired);
-  const startedAt = new Date(budget.startMs).toISOString();
+export interface CapacityReportInput {
+  budgetMin: number;
+  budgetExpired: boolean;
+  startMs: number;
+  summaries: VenueRunSummary[];
+  venueOrder: string[];
+  v1CutUnwritable: number;
+}
+
+/** The capacity record under the DETECTOR_ENVELOPE contract (CH3). PURE: the labels and the clock are arguments. */
+export function buildCapacityEnvelope(
+  input: CapacityReportInput & { service: ReadonlyMap<string, VenueService>; producedAtMs: number },
+) {
+  const { startMs, producedAtMs, summaries, venueOrder } = input;
+  const cap = detectCapacityShortfall({
+    summaries, venueOrder, service: input.service, budgetExpired: input.budgetExpired,
+    measuredAtSec: Math.floor(producedAtMs / 1000),
+  });
+  const startedAt = new Date(startMs).toISOString();
   const env = buildEnvelope({
     detector: 'directional-label-capacity',
-    // The run's IDENTITY, derived from its own start instant — the consumer re-derives the
-    // same string from the log's last `DWR backfill start` line, so a marker from an earlier
-    // run cannot masquerade as this one's.
+    // The run's IDENTITY, derived from its own start instant — the consumer compares it with the
+    // log's last `[detector-run] run_id=` line, so a record from an earlier run cannot masquerade as this one's.
     runId: `dwr-${startedAt}`,
     runStartedAt: startedAt,
     runOutcome: cap.runOutcome,
-    producedAt: new Date(nowSec * 1000).toISOString(),
-    observationWindow: { from: startedAt, to: new Date(nowSec * 1000).toISOString() },
+    // Produced when it is made, about the window its rows were DUE in. Both stamps used to be one clock read taken
+    // before the rotation: the record was hours old at birth and its window ended before it began.
+    producedAt: new Date(producedAtMs).toISOString(),
+    observationWindow: { from: new Date(startMs - SERVICE_WINDOW_H * 3_600_000).toISOString(), to: startedAt },
     verdict: cap.verdict,
-    // EVIDENCE, not narrative. Every value here is measured by this run, and the schema caps
-    // string values at a word count that no sentence about mechanism can fit inside.
+    // EVIDENCE, not narrative. Every value here is measured, and the schema caps string values at a
+    // word count that no sentence about mechanism can fit inside.
     evidence: {
-      unreached_in_danger: cap.unreachedInDanger.join(',') || 'none',
-      unreached_count: cap.unreachedInDanger.length,
+      // The key keeps its name: the canary installed on the host reads the venues to page about from it.
+      unreached_in_danger: cap.unservedInDanger.map((v) => v.venue).join(',') || 'none',
+      unreached_count: cap.unservedInDanger.length,
+      labelled_pct: cap.unservedInDanger.map((v) => `${v.venue}:${v.labelledPct}`).join(',') || 'none',
+      due_rows: cap.dueRows,
       est_venue_min_short: cap.estVenueMinShort,
       venues_reached: summaries.length,
       venues_total: venueOrder.length,
@@ -2086,23 +2159,54 @@ function emitCapacityEnvelope(
       excluded_reason: cap.excludedVenues.map((e) => e.outcome).join(',') || 'none',
       excluded_count: cap.excludedVenues.length,
       rotation: venueOrder.join('>'),
-      elapsed_min: Math.round(((Date.now() - budget.startMs) / 60_000) * 10) / 10,
-      budget_min: cli.timeBudgetMin,
-      budget_expired: budgetExpired,
+      elapsed_min: Math.round(((producedAtMs - startMs) / 60_000) * 10) / 10,
+      budget_min: input.budgetMin,
+      budget_expired: input.budgetExpired,
     },
   });
   // EDGE-LABELER-RACE-WINDOW-V2-W1 CH4 (ruling Q-B, rider 3): the run's counted class the race-integrity canary's twin
   // identity needs, as a top-level `counts` BESIDE `evidence` — never inside it, because `render_body` forwards every
   // evidence key into DIRECTIONAL_LABEL_CAPACITY_SHORTFALL's body, and that consumer stays byte-unchanged. Both
   // validators accept an additional top-level key (no required field, no rule names it); a test pins it.
-  const out: typeof env & { counts: { v1CutUnwritable: number } } = { ...env, counts: { v1CutUnwritable: cov.v1CutUnwritable } };
-  // Refuse to emit a signal we would ourselves reject. A producer that can publish a
-  // non-conforming envelope makes the consumer's validation the only guard, and one guard is
-  // how the class returns.
-  if (!isConforming(out)) {
-    console.error(`[detector-envelope] REFUSING to emit a non-conforming envelope for ${out.detector}`);
-  } else {
-    console.log(`[detector-envelope] ${JSON.stringify(out)}`);
+  return { ...env, counts: { v1CutUnwritable: input.v1CutUnwritable } };
+}
+
+/**
+ * Read the labels, print ONE `[detector-envelope]` line. THE DETECTOR MAY NOT KILL THE RUN IT DESCRIBES.
+ *
+ * Measured 2026-08-26: `buildEnvelope` threw ENOENT here on every nightly since 2026-08-22, AFTER the rotation had
+ * completed and written its rows — so a fully successful 100-minute label pass exited 1, `nightly-carry-labeler`
+ * logged `STEP directional-labels FAILED`, and the `DONE` line never printed. A guard on a path that has already done
+ * its work REFUSES, it does not THROW — nor may it hang, so the read has its own time cap.
+ *
+ * A refusal is deliberately NOT laundered into a pass, nor into the old guess from the route: no record is exactly
+ * what `directional-label-freshness.py` reads as `CAPACITY_SIGNAL INDETERMINATE`. And it carries ITS OWN tag. That
+ * canary takes the last line holding `[detector-envelope]`, so any other line under the record's tag is read as the
+ * record when it lands last — which blinded it on 8 mornings (2026-09-06 → 11-30).
+ */
+export async function reportCapacity(
+  input: CapacityReportInput,
+  readService: (runStartSec: number) => Promise<ReadonlyMap<string, VenueService>> = loadVenueService,
+  readTimeoutMs: number = SERVICE_READ_TIMEOUT_MS,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const read = readService(Math.floor(input.startMs / 1000));
+    read.catch(() => {}); // it may still fail after the cap has fired; that must not crash the process
+    const cap = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`label read exceeded ${readTimeoutMs} ms`)), readTimeoutMs);
+    });
+    const service = await Promise.race([read, cap]);
+    const env = buildCapacityEnvelope({ ...input, service, producedAtMs: Date.now() });
+    // Refuse to emit a signal we would ourselves reject. A producer that can publish a non-conforming envelope makes
+    // the consumer's validation the only guard, and one guard is how the class returns.
+    if (!isConforming(env)) throw new Error('the envelope does not conform to its own schema');
+    console.log(`[detector-envelope] ${JSON.stringify(env)}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[detector-envelope-refused] no capacity record for this run: ${msg}`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

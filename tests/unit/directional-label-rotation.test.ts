@@ -24,6 +24,7 @@ import {
   partitionByVenue,
   runVenueRotation,
   type VenueRunSummary,
+  type VenueService,
 } from '../../src/scripts/backfill-directional-labels.js';
 import { buildSteps } from '../../src/scripts/nightly-carry-labeler.js';
 
@@ -293,28 +294,31 @@ describe('runVenueRotation graceful-stop (R2 A1 — SIGTERM checkpoint at bounda
   });
 });
 
+/** What the labels say about one venue: `pct` of 1,000 due rows labelled, newest label `ageH` hours before `now`. */
+const served = (now: number, pct: number, ageH: number): VenueService =>
+  ({ due: 1000, labelled: pct * 10, newestLabelled: now - ageH * 3600 });
+
 describe('detectCapacityShortfall (R2 — capacity signal fires at the shortfall)', () => {
   const NOW = 1_800_000_000;
-  const h = (hrs: number) => NOW - hrs * 3600;
-  it('flags an UNREACHED venue that will breach before the next nightly', () => {
-    const frontier = new Map<string, number>([
-      ['BINANCE', h(2)],  // reached, fresh
-      ['BITGET', h(20)],  // UNREACHED major: 20h + 24h next-run = 44h > 24h SLO → in danger
-      ['MEXC', h(10)],    // UNREACHED long-tail: 10 + 24 = 34h < 72h → safe
+  it('flags an UNSERVED venue that will breach before the next nightly', () => {
+    const service = new Map([
+      ['BINANCE', served(NOW, 99, 2)], // served
+      ['BITGET', served(NOW, 0, 20)],  // UNSERVED major: 20h + 24h next-run = 44h > 24h SLO → in danger
+      ['MEXC', served(NOW, 0, 10)],    // UNSERVED long-tail: 10 + 24 = 34h < 72h → safe
     ]);
     const summaries = [{ venue: 'BINANCE', groupsDone: 5, groupsTotal: 5, outcome: 'complete' as const, elapsedS: 600 }];
-    const cap = detectCapacityShortfall(summaries, ['BINANCE', 'BITGET', 'MEXC'], frontier, NOW);
+    const cap = detectCapacityShortfall({ summaries, venueOrder: ['BINANCE', 'BITGET', 'MEXC'], service, measuredAtSec: NOW, budgetExpired: false });
     expect(cap.shortfall).toBe(true);
-    expect(cap.unreachedInDanger).toEqual(['BITGET']);
+    expect(cap.unservedInDanger).toEqual([{ venue: 'BITGET', labelledPct: 0 }]);
     expect(cap.estVenueMinShort).toBeGreaterThan(0);
   });
 
-  it('no shortfall when every unreached venue stays in-SLO until the next run', () => {
-    const frontier = new Map<string, number>([['HL', h(1)], ['GATE', h(5)]]);
+  it('no shortfall when every unserved venue stays in-SLO until the next run', () => {
+    const service = new Map([['HL', served(NOW, 99, 1)], ['GATE', served(NOW, 0, 5)]]);
     const summaries = [{ venue: 'HL', groupsDone: 1, groupsTotal: 1, outcome: 'complete' as const, elapsedS: 60 }];
-    const cap = detectCapacityShortfall(summaries, ['HL', 'GATE'], frontier, NOW);
+    const cap = detectCapacityShortfall({ summaries, venueOrder: ['HL', 'GATE'], service, measuredAtSec: NOW, budgetExpired: false });
     expect(cap.shortfall).toBe(false);
-    expect(cap.unreachedInDanger).toEqual([]);
+    expect(cap.unservedInDanger).toEqual([]);
   });
 });
 
@@ -334,7 +338,6 @@ describe('orderVenuesByStaleness (legacy utility retained)', () => {
  */
 describe('CH3 D1 — a run that did not finish cannot publish a capacity conclusion', () => {
   const NOW = 1_755_000_000;
-  const frontier = new Map<string, number>();           // every venue never labeled -> in danger
   const order = ['EDGEX', 'BITMART', 'OKX', 'HL', 'BINANCE', 'BITGET', 'BYBIT'];
   /** The real 2026-08-22 rotation, verbatim: 4 venues reached, HL stopped at the SIGTERM. */
   const INCIDENT: VenueRunSummary[] = [
@@ -343,24 +346,28 @@ describe('CH3 D1 — a run that did not finish cannot publish a capacity conclus
     { venue: 'OKX', groupsDone: 438, groupsTotal: 438, outcome: 'complete', elapsedS: 455 },
     { venue: 'HL', groupsDone: 214, groupsTotal: 335, outcome: 'stopped', elapsedS: 1819 },
   ];
+  /** That night's labels: the four visited venues served, the three behind the stop not at all. */
+  const service = new Map(order.map((v) => [v, served(NOW, ['BINANCE', 'BITGET', 'BYBIT'].includes(v) ? 0 : 95, 30)]));
+  const judge = (summaries: VenueRunSummary[], budgetExpired: boolean, over: Partial<Parameters<typeof detectCapacityShortfall>[0]> = {}) =>
+    detectCapacityShortfall({ summaries, venueOrder: order, service, measuredAtSec: NOW, budgetExpired, ...over });
 
   it('AC3.1 — the 2026-08-22 fixture yields INDETERMINATE', () => {
-    const cap = detectCapacityShortfall(INCIDENT, order, frontier, NOW, undefined, 24, false);
+    const cap = judge(INCIDENT, false);
     expect(cap.runOutcome).toBe('stopped');
     expect(cap.verdict).toBe('INDETERMINATE');
   });
 
   it('reproduces est_venue_min_short=26 exactly — the number is still MEASURED, just not a claim', () => {
-    // 3 unreached-in-danger x median([7.58, 8.70, 30.32]) = 3 x 8.70 = 26.1 -> 26.
-    const cap = detectCapacityShortfall(INCIDENT, order, frontier, NOW, undefined, 24, false);
-    expect(cap.unreachedInDanger).toEqual(['BINANCE', 'BITGET', 'BYBIT']);
+    // 3 unserved-in-danger x median([7.58, 8.70, 30.32]) = 3 x 8.70 = 26.1 -> 26.
+    const cap = judge(INCIDENT, false);
+    expect(cap.unservedInDanger.map((v) => v.venue)).toEqual(['BINANCE', 'BITGET', 'BYBIT']);
     expect(cap.estVenueMinShort).toBe(26);
     expect(cap.shortfall).toBe(true);   // the shortfall is REAL; the capacity CONCLUSION is not
   });
 
   it('AC3.2 — a genuinely budget-expired run still yields FAIL', () => {
     const finished = INCIDENT.map((s) => (s.outcome === 'stopped' ? { ...s, outcome: 'global-budget' as const } : s));
-    const cap = detectCapacityShortfall(finished, order, frontier, NOW, undefined, 24, true);
+    const cap = judge(finished, true);
     expect(cap.runOutcome).toBe('global-budget');
     expect(cap.verdict).toBe('FAIL');
   });
@@ -370,18 +377,19 @@ describe('CH3 D1 — a run that did not finish cannot publish a capacity conclus
     // venue's OWN breaker. The capacity question WAS answered for every measurable venue → conclusive,
     // with the broken venue named + excluded (INDETERMINATE for-that-input, never for-the-corpus).
     const circuitOnly = INCIDENT.map((s) => (s.outcome === 'stopped' ? { ...s, outcome: 'complete' as const } : s));
-    const order4 = ['EDGEX', 'BITMART', 'OKX', 'HL']; // only the reached venues → nothing unreached in danger
-    const freshFrontier = new Map(order4.map((v) => [v, NOW]));
-    const cap = detectCapacityShortfall(circuitOnly, order4, freshFrontier, NOW, undefined, 24, false);
+    const order4 = ['EDGEX', 'BITMART', 'OKX', 'HL'];
+    // BITMART's own rows are unlabelled: only its exclusion keeps it out of the verdict.
+    const labels = new Map(service).set('BITMART', served(NOW, 0, 90));
+    const cap = judge(circuitOnly, false, { venueOrder: order4, service: labels });
     expect(cap.runOutcome).toBe('complete');       // NOT 'venue-circuit-break' — the poison venue was excluded
     expect(cap.verdict).toBe('PASS');              // the corpus verdict stands, conclusive
     expect(cap.excludedVenues).toEqual([{ venue: 'BITMART', outcome: 'venue-circuit-break' }]);
   });
 
   it('a complete run with nothing in danger yields PASS, not silence', () => {
-    const fresh = new Map(order.map((v) => [v, NOW - 60]));
+    const fresh = new Map(order.map((v) => [v, served(NOW, 99, 1)]));
     const all: VenueRunSummary[] = order.map((v) => ({ venue: v, groupsDone: 1, groupsTotal: 1, outcome: 'complete', elapsedS: 60 }));
-    const cap = detectCapacityShortfall(all, order, fresh, NOW, undefined, 24, false);
+    const cap = judge(all, false, { service: fresh });
     expect(cap.verdict).toBe('PASS');
     expect(cap.shortfall).toBe(false);
   });
@@ -408,7 +416,7 @@ describe('CH3 — the consumer refuses what it cannot stand behind', () => {
   const PYDIR = path.join(REPO_ROOT, 'ops/monitoring');
 
   /** Run forward_capacity_signal over a fixture log; report whether a page was sent, and its body. */
-  function forward(envelope: Record<string, unknown> | null, opts: { runId?: string; stillBreaching?: string[] | null; attempted?: string[] | null } = {}) {
+  function forward(envelope: Record<string, unknown> | null, opts: { runId?: string; stillBreaching?: string[] | null; attempted?: string[] | null; after?: string[] } = {}) {
     const dir = mkdtempSync(path.join(tmpdir(), 'ch3-'));
     const wrapper = path.join(dir, 'fake-wrapper.sh');
     const captured = path.join(dir, 'body.txt');
@@ -420,6 +428,7 @@ describe('CH3 — the consumer refuses what it cannot stand behind', () => {
       `[detector-run] run_id=${runId}`,
       '[2026-08-22T02:33:26.139Z] DWR backfill start — 13499 groups over 17 venues',
       ...(envelope ? [`[detector-envelope] ${JSON.stringify(envelope)}`] : []),
+      ...(opts.after ?? []),
     ].join('\n'));
     const sb = opts.stillBreaching === undefined ? 'None'
       : opts.stillBreaching === null ? 'None' : JSON.stringify(opts.stillBreaching);
@@ -435,7 +444,7 @@ describe('CH3 — the consumer refuses what it cannot stand behind', () => {
     if (r.status !== 0) throw new Error(`driver failed: ${r.stderr}`);
     const sent = JSON.parse(r.stdout.trim().split('\n').pop() as string).sent as boolean;
     const body = existsSync(captured) ? readFileSync(captured, 'utf8') : '';
-    return { sent, body };
+    return { sent, body, log: r.stdout + r.stderr };
   }
 
   const base = (over: Record<string, unknown> = {}) => ({
@@ -467,6 +476,27 @@ describe('CH3 — the consumer refuses what it cannot stand behind', () => {
     expect(body).toContain('outcome=stopped');
     expect(body).toContain('Action: none');       // no capacity wave is dispatched
     expect(body).not.toContain('OPS-LABEL-CAPACITY-W');
+  });
+
+  /**
+   * OPS-LABEL-CAPACITY-TRUTH-W1 — the canary takes the LAST line holding `[detector-envelope]` as the record. On 8
+   * mornings (2026-09-06 → 11-30) that line was the producer's own notice, so the record above it was never read.
+   */
+  const NOTICE = 'schema SoT absent at /app/ops/monitoring/detector-envelope.schema.json; using the embedded mirror';
+
+  it('a producer notice AFTER the record leaves the record readable; under the record tag it blinds the canary', { timeout: 30_000 }, () => {
+    const fail = base({ verdict: 'FAIL', run_outcome: 'global-budget' });
+    expect(forward(fail, { after: [`[detector-envelope-schema] ${NOTICE}`] }).sent).toBe(true);
+    const blinded = forward(fail, { after: [`[detector-envelope] ${NOTICE}`] });
+    expect(blinded.sent).toBe(false);
+    expect(blinded.log).toContain('not parseable');
+  });
+
+  it('a run that refused its record reads as "emitted none", never as a broken one', { timeout: 30_000 }, () => {
+    const { sent, log } = forward(null, { after: ['[detector-envelope-refused] no capacity record for this run: label read exceeded 20000 ms'] });
+    expect(sent).toBe(false);
+    expect(log).toContain('CAPACITY_SIGNAL INDETERMINATE');
+    expect(log).not.toContain('not parseable');
   });
 
   it('AC3.2 — a genuinely budget-expired run DOES page, and names the wave', { timeout: 30_000 }, () => {

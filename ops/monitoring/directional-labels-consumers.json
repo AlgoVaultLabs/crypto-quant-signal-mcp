@@ -11,15 +11,15 @@
    "id": "labeler-worklist",
    "repo": "crypto-quant-signal-mcp",
    "path": "src/scripts/backfill-directional-labels.ts",
-   "symbol": "buildGroupsSql / loadVenueFrontier",
+   "symbol": "buildGroupsSql / loadVenueFrontier / buildVenueServiceSql",
    "kind": "backfill",
    "spec_pinned": "FRESHNESS_BARRIER_SPEC (-v1)",
    "owner": "OPS-BDIR-V3-PANEL-READINESS-W1",
    "migration_wave": "none — keyed on -v1 by ruling LRW-Q6; the writer races -v2 beside every -v1 attempt",
    "status": "pinned-v1",
    "liveness": "nightly (nightly-carry-labeler step 3)",
-   "verified": "origin/main 2057833d (2026-10-14)",
-   "note": "the writer of both families; its -v1-keyed worklist is the registered retry contract"
+   "verified": "origin/main b3fd9ef4 (2026-12-23)",
+   "note": "the writer of both families; its -v1-keyed worklist is the registered retry contract; its capacity record counts due and labelled rows (cardinalities only, no label column)"
   },
   {
    "id": "labeler-expiry",

@@ -490,6 +490,8 @@ describe('DETECTOR_ENVELOPE — an absent SoT is answered by the mirror, loudly'
         expect(m.loadSchema()).toEqual(m.EMBEDDED_SCHEMA);
         // Silence here would be the dark-guard shape: a substitution nobody can see in a log.
         expect(spy.mock.calls.flat().join(' ')).toContain('using the embedded mirror');
+        // ...under its own tag: the canary reads the last `[detector-envelope]` line as the record.
+        expect(spy.mock.calls.flat().join(' ')).not.toContain('[detector-envelope]');
         // Announced ONCE per process, not once per call — the cache makes the second call free.
         const before = spy.mock.calls.length;
         m.loadSchema();
