@@ -39,6 +39,16 @@
  * reports INDETERMINATE. A STABLE `403` or `405` is a different thing entirely: it is a permanent,
  * reproducible answer, so it stays an allowlist entry with a measured reason.
  *
+ * One 403 is not an answer about the link at all: Cloudflare's challenge page, which it marks with
+ * `cf-mitigated: challenge`
+ * (https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/).
+ * It is a bot check that a browser gets past. Measured 2026-12-23 on the README's claude.ai link, with
+ * this file's UA: curl got it on signal-1 and on a laptop, HEAD and GET; this gate on that laptop got
+ * 200. So it is INDETERMINATE, never OK and never FAIL, and it is not asked again: a retry seconds
+ * later meets the same check. A 403 without that header still FAILs.
+ * claude.ai gets no allowlist entry: the README drops that link when Claude's row shows its safe
+ * line, and an entry for a URL the README lacks turns the suite red and would stop that switch.
+ *
  * ── The allowlist is a DECISION LIST ────────────────────────────────────────
  * Keyed by exact URL, every entry carrying a `reason`. An entry without one is INDETERMINATE, not
  * a silent pass — the estate's standing convention, because an exemption whose justification lives
@@ -161,6 +171,9 @@ export function countImages(md) {
   );
 }
 
+/** Cloudflare's challenge page came back instead of the link's own answer. */
+const isChallenge = (r) => r.cfMitigated === 'challenge';
+
 /**
  * The whole verdict rule for ONE probed URL, as a pure function of what came back.
  *
@@ -169,7 +182,7 @@ export function countImages(md) {
  * and this — the part that DECIDES — is called directly by both.
  *
  * @param {string} u
- * @param {{status:number|null, retryAfter:string|null, networkError:string|null}} r
+ * @param {{status:number|null, retryAfter:string|null, networkError:string|null, cfMitigated?:string|null}} r
  * @returns {{verdict:'OK'|'FAIL'|'INDETERMINATE', note:string}}
  */
 export function classify(u, r) {
@@ -185,6 +198,9 @@ export function classify(u, r) {
   }
   if (r.status == null) {
     return { verdict: 'INDETERMINATE', note: 'no status returned' };
+  }
+  if (isChallenge(r)) {
+    return { verdict: 'INDETERMINATE', note: `HTTP ${r.status} (cf-mitigated: challenge) — Cloudflare's bot check answered, not the link` };
   }
   if (r.retryAfter != null || TRANSPORT_STATUSES.has(r.status)) {
     return { verdict: 'INDETERMINATE', note: `HTTP ${r.status}${r.retryAfter != null ? ` (Retry-After: ${r.retryAfter})` : ''} — rate-limit/overload class, not a broken link` };
@@ -205,6 +221,14 @@ export function retryAfterMs(header) {
   return 0;
 }
 
+/** What a response says, as the plain record `classify` reads. */
+const recordOf = (res) => ({
+  status: res.status,
+  retryAfter: res.headers.get('retry-after'),
+  networkError: null,
+  cfMitigated: res.headers.get('cf-mitigated'),
+});
+
 /** HEAD, falling back to GET. Returns a plain record; never throws. */
 async function fetchOnce(u) {
   for (const method of ['HEAD', 'GET']) {
@@ -218,7 +242,7 @@ async function fetchOnce(u) {
         signal: ctl.signal,
       });
       clearTimeout(timer);
-      const rec = { status: res.status, retryAfter: res.headers.get('retry-after'), networkError: null };
+      const rec = recordOf(res);
       // A HEAD rejection is often the server disliking the verb, not the resource. Only retry with
       // GET when HEAD looks unhappy; a healthy HEAD is the answer.
       if (method === 'HEAD' && res.status >= 400) continue;
@@ -237,7 +261,7 @@ async function fetchOnce(u) {
   try {
     const res = await fetch(u, { method: 'GET', redirect: 'follow', headers: { 'user-agent': UA, accept: '*/*' }, signal: ctl.signal });
     clearTimeout(timer);
-    return { status: res.status, retryAfter: res.headers.get('retry-after'), networkError: null };
+    return recordOf(res);
   } catch (err) {
     clearTimeout(timer);
     const msg = err && err.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : String(err?.cause?.code ?? err?.message ?? err);
@@ -245,12 +269,12 @@ async function fetchOnce(u) {
   }
 }
 
-/** Probe one URL, retrying ONCE through the transport class. */
+/** Probe one URL, retrying ONCE through the transport class. A challenge is not in it. */
 export async function probe(u, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
   let rec = await fetchOnce(u);
   const first = classify(u, rec);
   const isTransport = rec.networkError != null || rec.retryAfter != null || (rec.status != null && TRANSPORT_STATUSES.has(rec.status));
-  if (first.verdict === 'INDETERMINATE' && isTransport) {
+  if (first.verdict === 'INDETERMINATE' && isTransport && !isChallenge(rec)) {
     await sleep(retryAfterMs(rec.retryAfter) || 1000);
     rec = await fetchOnce(u);
   }
@@ -330,8 +354,12 @@ async function selfTest() {
     '/retry-after': { status: 200, headers: { 'retry-after': '1' } },
     '/hostile-retry-after': { status: 503, headers: { 'retry-after': '3600' } },
     '/head-hates-me': { status: 405, getStatus: 200 },
+    '/challenged': { status: 403, headers: { 'cf-mitigated': 'challenge' } },
+    '/challenged-retry-after': { status: 403, headers: { 'cf-mitigated': 'challenge', 'retry-after': '1' } },
   };
+  const asked = {}; // requests per path, so a retry can be seen
   const server = http.createServer((req, res) => {
+    asked[req.url] = (asked[req.url] ?? 0) + 1;
     const r = routes[req.url];
     if (!r) return res.writeHead(404).end();
     const status = req.method === 'GET' && r.getStatus ? r.getStatus : r.status;
@@ -424,13 +452,27 @@ async function selfTest() {
     check('classify 425', classify('https://x.test', { status: 425, retryAfter: null, networkError: null }).verdict, 'INDETERMINATE');
     check('classify DNS failure', classify('https://x.test', { status: null, retryAfter: null, networkError: 'ENOTFOUND' }).verdict, 'INDETERMINATE');
 
-    // 11 — every shipped allowlist entry carries a reason. An exemption list that has quietly lost
+    // 11 — a Cloudflare challenge page says nothing about the link, so it is INDETERMINATE and is not
+    // asked again: HEAD, GET, done. The same 403 without the header is a broken link. An allowlisted
+    // URL stays OK behind a challenge, and a challenge never hides a broken link beside it.
+    for (const at of ['/challenged', '/challenged-retry-after']) {
+      const challenged = await run(`[a](${base}${at})`, (u) => probe(u, () => Promise.resolve()));
+      check(`403 + cf-mitigated: challenge ⇒ INDETERMINATE (${at})`, challenged.verdict, 'INDETERMINATE');
+      check(`a challenge is not retried (${at})`, asked[at], 2);
+    }
+    check('the same 403 without the header ⇒ FAIL', (await run(`[a](${base}/forbidden)`)).verdict, 'FAIL');
+    check('a challenge beside a broken link ⇒ FAIL', (await run(`[a](${base}/challenged) [b](${base}/gone)`)).verdict, 'FAIL');
+    EXPECTED_STATUS.set(`${base}/challenged`, { status: 403, reason: 'self-test fixture' });
+    check('allowlisted 403 behind a challenge ⇒ PASS', (await run(`[a](${base}/challenged)`)).verdict, 'PASS');
+    EXPECTED_STATUS.delete(`${base}/challenged`);
+
+    // 12 — every shipped allowlist entry carries a reason. An exemption list that has quietly lost
     // its justifications is the failure mode this assertion exists for.
     for (const [u, e] of EXPECTED_STATUS) {
       check(`allowlist entry has a reason: ${u}`, typeof e.reason === 'string' && e.reason.length > 20, true);
     }
 
-    // 12 — TOKEN → EXIT-CODE MAPPING. Asserting the token alone left a sibling gate fully green
+    // 13 — TOKEN → EXIT-CODE MAPPING. Asserting the token alone left a sibling gate fully green
     // after its INDETERMINATE mapping was re-coded to 0; assert the map itself.
     check('PASS ⇒ 0', EXIT.PASS, 0);
     check('FAIL ⇒ 1', EXIT.FAIL, 1);
@@ -450,7 +492,7 @@ async function selfTest() {
     console.log(`${TOKEN}=FAIL`);
     return EXIT.FAIL;
   }
-  console.log(`✓ self-test passed — ${total} assertions across 12 scenarios (must-fire, must-not-fire, vacuity, transport boundary, token→exit map).`);
+  console.log(`✓ self-test passed — ${total} assertions across 13 scenarios (must-fire, must-not-fire, vacuity, transport boundary, challenge, token→exit map).`);
   console.log(`${TOKEN}=PASS`);
   return EXIT.PASS;
 }
