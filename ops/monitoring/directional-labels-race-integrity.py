@@ -4,7 +4,7 @@
 The race-window defect, if it ever returns, shows up in exactly two places:
 - a `-v2` row whose race crossed a hole (`race_gap_candles` != 0);
 - a `-v1` row with no `-v2` twin that no counted class explains.
-This canary watches both, on each nightly labeler run, after the run ends.
+This canary watches both, over everything one night labelled, after the nightly labeler ends.
 
 THE SEAL (ruling Q-A = A, 2026-10-14). Every row the nightly writes lies inside the B-DIR v3 FULL sealed
 holdout (`created_at > T_DIAG_END`). Above T_CAP the holdout admits CARDINALITIES ONLY. So this file's SQL
@@ -13,7 +13,17 @@ and no other column of any table. No disagreement rate, decided share, flip coun
 column is read. `tests/unit/directional-labels-race-integrity.test.ts` asserts that allow-list over
 `--print-sql`, so the seal is a gate, not a sentence.
 
-CHECKS, per labeler run (its `[detector-run]` line → its DONE line):
+THE NIGHT (OPS-LABEL-RACE-WHOLE-NIGHT-W1). A deploy stops the nightly labeler and starts a catch-up run, so one
+night can be several runs. The night is every labeler run after the last `STEP raw-incremental START` line, which
+only the scheduled nightly prints. Judging the last run alone said PASS on 210 of the 66,847 rows of 2026-12-23.
+  - The identity is computed per run: its counters are in that run's DONE line. (1b), (2) and the sample read the
+    whole night, first run start → last run end.
+  - (0) coverage: a run is COVERED when it ended conclusively, wrote its DONE line and its identity could be
+    evaluated. Every other run (stopped by a deploy, killed, no counter) leaves its rows uncovered → INDETERMINATE.
+    `night_rows_covered` of `night_rows` records the share. A stopped run that did write a DONE line has its residual
+    printed (`night_residuals`), and is still not covered.
+
+CHECKS:
   (1) twin identity, in SIGNALS (ruling Q-B = B):  M − (R − v1CutUnwritable) = 0
         M = signals with a `-v1` row written in the run and no `-v2` row by its end
         R = v2Refused + v2Deferred + v2UnreachableDepth + v2UnreachableHistory (the DONE line)
@@ -32,14 +42,14 @@ CHECKS, per labeler run (its `[detector-run]` line → its DONE line):
 
 VERDICT LADDER and PAGING (rider 2; the runbook contract, DETECTOR_ENVELOPE):
 - FAIL outranks INDETERMINATE, which outranks PASS.
-- A labeler run whose `run_outcome` is not conclusive forces INDETERMINATE.
+- A night with no covered run forces INDETERMINATE: the contract allows no conclusion without a conclusive run.
+  With one, a defect found in the night's rows is a FAIL, and uncovered rows alone are INDETERMINATE.
 - INDETERMINATE never pages.
-- The first ARMING_REPORT_ONLY_RUNS labeler runs carrying the counter are report-only: printed and
-  recorded, no page.
+- The first ARMING_REPORT_ONLY_RUNS nights carrying the counter are report-only: printed and recorded, no page.
 - After that, DIRECTIONAL_LABELS_RACE_INTEGRITY pages on PAGE_AFTER_CONSECUTIVE_FAILS consecutive FAIL
-  runs, through send_telegram.sh (CRITICAL_PERSISTENT — the only severity it delivers — and its 24 h
+  nights, through send_telegram.sh (CRITICAL_PERSISTENT — the only severity it delivers — and its 24 h
   cooldown).
-- Each run is evaluated alone, never across a preempt / catch-up pair.
+- A night counts once, under the id of its first run, however many catch-up runs follow it.
 
 OUTPUT: per-check lines, one DETECTOR_ENVELOPE line (carrying `seal` and the identity as evidence text),
 one result line in canary-results.jsonl (pulled into the vault by monitoring-results-sync.sh), and the
@@ -111,8 +121,13 @@ PAGE_AFTER_CONSECUTIVE_FAILS = 2
 R_FIELDS = ("v2Refused", "v2Deferred", "v2UnreachableDepth", "v2UnreachableHistory")
 PRINTED_FIELDS = ("v2HeldBack", "v2HeldBackReleased", "v2NoV1Twin", "v2Labeled", "written", "budgetSkips", "errors")
 CUT_FIELD = "v1CutUnwritable"
+# What is read per run; everything else is read once, over the night.
+RUN_READS = ("m_signals", "v1_rows", "v2_rows_by_spec")
 SPEC_RE = re.compile(r"^tau[0-9.]+-floor[0-9.]+-v2$")
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$")
+
+NIGHTLY_START = "[nightly-carry-labeler] STEP raw-incremental START"
+CONCLUSIVE = ("complete", "venue-budget", "global-budget")
 
 PASS, FAIL, IND = "PASS", "FAIL", "INDETERMINATE"
 EXIT = {PASS: 0, FAIL: 1, IND: 3}
@@ -125,43 +140,48 @@ def log(msg):
 # ── the producer's record (pure) ─────────────────────────────────────────────────────────────────────
 
 
-def parse_run(text):
-    """PURE. The LAST labeler run in the log, as {run_id, started_at, ended_at, done, outcome} or an
-    {"error": why}. Each run is read alone: its scope starts at its own `[detector-run]` line, so a
-    preempted run and its catch-up are never mixed."""
-    lines = text.splitlines()
-    start = None
-    for i in range(len(lines) - 1, -1, -1):
-        if lines[i].startswith("[detector-run] run_id=dwr-"):
-            start = i
-            break
-    if start is None:
-        return {"error": "no-labeler-run-in-log"}
-    run_id = lines[start].split("run_id=", 1)[1].strip()
-    started_at = run_id[len("dwr-"):]
-    if not ISO_RE.match(started_at):
+def parse_run(lines):
+    """PURE. One labeler run from its own lines (the first is its `[detector-run]` line), as {run_id, started_at,
+    ended_at, done, outcome}. A run without a readable DONE line carries `error` and no `done`."""
+    run_id = lines[0].split("run_id=", 1)[1].strip()
+    run = {"run_id": run_id, "started_at": run_id[len("dwr-"):], "outcome": "unknown"}
+    if not ISO_RE.match(run["started_at"]):
         return {"error": "unparseable-run-id"}
-    done = ended_at = outcome = None
-    for line in lines[start + 1:]:
-        if line.startswith("[detector-run] run_id="):
-            break  # a newer process: never mix two runs
+    outcome = None
+    for line in lines[1:]:
         if line.startswith("[detector-envelope] {") and outcome is None:
             try:
                 env = json.loads(line.split("[detector-envelope]", 1)[1].strip())
             except ValueError:
-                return {"error": "unparseable-labeler-envelope", "run_id": run_id}
+                return {**run, "error": "unparseable-labeler-envelope"}
             if env.get("run_id") == run_id:
                 outcome = env.get("run_outcome")
         m = re.match(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)\] DONE (\{.*\})\s*$", line)
-        if m and done is None:
+        if m:
             try:
                 done = json.loads(m.group(2))
             except ValueError:
-                return {"error": "unparseable-done-line", "run_id": run_id}
-            ended_at = m.group(1)
-    if done is None:
-        return {"error": "no-done-line", "run_id": run_id, "started_at": started_at}
-    return {"run_id": run_id, "started_at": started_at, "ended_at": ended_at, "done": done, "outcome": outcome or "unknown"}
+                return {**run, "error": "unparseable-done-line"}
+            return {**run, "ended_at": m.group(1), "done": done, "outcome": outcome or "unknown"}
+    return {**run, "error": "no-done-line"}
+
+
+def parse_night(text, now_iso):
+    """PURE. Every labeler run since the last scheduled nightly started, as {run_id, started_at, ended_at, runs} or
+    {"error": why}. The night carries its first run's id. It ends at its last run's DONE line, or now without one."""
+    lines = text.splitlines()
+    first = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(NIGHTLY_START)), None)
+    if first is None:
+        return {"error": "no-nightly-start-in-log"}
+    heads = [i for i in range(first, len(lines)) if lines[i].startswith("[detector-run] run_id=")]
+    runs = [parse_run(lines[i:j]) for i, j in zip(heads, heads[1:] + [len(lines)])
+            if lines[i].startswith("[detector-run] run_id=dwr-")]
+    if not runs:
+        return {"error": "no-labeler-run-since-the-nightly-started"}
+    if any("run_id" not in r for r in runs):
+        return {"error": "unparseable-run-id"}
+    return {"run_id": runs[0]["run_id"], "started_at": runs[0]["started_at"],
+            "ended_at": runs[-1].get("ended_at") or now_iso, "runs": runs}
 
 
 # ── the four-column reads (pure builders; --print-sql emits exactly these) ───────────────────────────
@@ -235,31 +255,27 @@ def parse_recount(out):
 # ── the decision (pure) ──────────────────────────────────────────────────────────────────────────────
 
 
-def judge(run, db, recount, now_s):
-    """PURE. `run` = parse_run(); `db` = {name: rows} or {"error": why}; `recount` = (spec, gaps) or
-    {"error": why}. Returns {verdict, checks: {name: (verdict, detail)}, metrics}."""
-    checks = {}
-    metrics = {"seal": SEAL_TEXT, "identity": IDENTITY_TEXT}
+def _one(db, name):
+    rows = db.get(name) or []
+    return int(rows[0][0]) if rows and rows[0] and rows[0][0].strip().lstrip("-").isdigit() else None
+
+
+def _by_spec(db):
+    return {row[0]: int(row[1]) for row in (db.get("v2_rows_by_spec") or []) if len(row) == 2 and row[1].isdigit()}
+
+
+def _rows(db):
+    """PURE. Rows of both families in the window `db` was read over, or None when unread."""
+    v1 = _one(db, "v1_rows")
+    return None if v1 is None else v1 + sum(_by_spec(db).values())
+
+
+def judge_identity(run, m):
+    """PURE. (1) the twin identity of ONE run, in signals: (verdict, detail, metrics)."""
     if "error" in run:
-        checks["run"] = (IND, run["error"])
-        return {"verdict": IND, "checks": checks, "metrics": metrics}
+        return IND, run["error"], {}
     done = run["done"]
-    metrics.update({"run_id": run["run_id"], "run_outcome": run["outcome"]})
-    for f in R_FIELDS + PRINTED_FIELDS:
-        if isinstance(done.get(f), int):
-            metrics[f] = done[f]
-    if "error" in db:
-        checks["db"] = (IND, db["error"])
-        return {"verdict": IND, "checks": checks, "metrics": metrics}
-
-    def one(name):
-        rows = db.get(name) or []
-        return int(rows[0][0]) if rows and rows[0] and rows[0][0].strip().lstrip("-").isdigit() else None
-
-    m, v1_rows, gap_nz = one("m_signals"), one("v1_rows"), one("v2_gap_nonzero")
-    metrics.update({"m_signals": m, "v1_rows": v1_rows, "v2_gap_nonzero": gap_nz})
-
-    # (1) the twin identity, in signals
+    checks, metrics = {}, {}
     missing_r = [f for f in R_FIELDS if not isinstance(done.get(f), int)]
     if missing_r:
         checks["identity"] = (IND, "done-line-lacks:" + ",".join(missing_r))
@@ -273,11 +289,64 @@ def judge(run, db, recount, now_s):
         r = sum(done[f] for f in R_FIELDS)
         cut = done[CUT_FIELD]
         residual = m - (r - cut)
-        metrics.update({"r_signals": r, CUT_FIELD: cut, "residual": residual})
+        metrics = {"r_signals": r, CUT_FIELD: cut, "residual": residual}
         checks["identity"] = (PASS if residual == 0 else FAIL, f"M={m} R={r} cut={cut} residual={residual}")
+    return (*checks["identity"], metrics)
 
-    # (1b) spec-set completeness: the run's -v2 rows per τ are equal
-    by_spec = {row[0]: int(row[1]) for row in (db.get("v2_rows_by_spec") or []) if len(row) == 2 and row[1].isdigit()}
+
+def judge(night, db, recount, now_s):
+    """PURE. `night` = parse_night(); `db` = {name: rows over the night, "runs": [{name: rows over that run}]} or
+    {"error": why}; `recount` = (spec, gaps) or {"error": why}. Returns {verdict, checks: {name: (verdict, detail)},
+    metrics, outcome}; `outcome` is the run_outcome the verdict stands on."""
+    checks = {}
+    metrics = {"seal": SEAL_TEXT, "identity": IDENTITY_TEXT}
+    if "error" in night:
+        checks["run"] = (IND, night["error"])
+        return {"verdict": IND, "checks": checks, "metrics": metrics, "outcome": "unknown"}
+    runs = night["runs"]
+    open_runs = [r for r in runs if "error" in r or r["outcome"] not in CONCLUSIVE]
+    outcome = open_runs[0]["outcome"] if open_runs else runs[-1]["outcome"]
+    metrics.update({"run_id": night["run_id"], "run_outcome": outcome, "night_runs": len(runs),
+                    "night_outcomes": ",".join(r["outcome"] for r in runs)})
+    for f in R_FIELDS + PRINTED_FIELDS:
+        vals = [r["done"][f] for r in runs if isinstance(r.get("done", {}).get(f), int)]
+        if vals:
+            metrics[f] = sum(vals)
+    if "error" in db:
+        checks["db"] = (IND, db["error"])
+        return {"verdict": IND, "checks": checks, "metrics": metrics, "outcome": outcome}
+
+    v1_rows, gap_nz = _one(db, "v1_rows"), _one(db, "v2_gap_nonzero")
+
+    # (1) the twin identity per run, and (0) which of the night's rows stand behind a verdict
+    judged = [(r, d, *judge_identity(r, _one(d, "m_signals"))) for r, d in zip(runs, db["runs"])]
+    covered = [j for j in judged if j[0] not in open_runs and j[2] != IND]
+    ms = [_one(d, "m_signals") for r, d, *_ in judged if "error" not in r]
+    metrics.update({"m_signals": sum(ms) if ms and None not in ms else None, "v1_rows": v1_rows, "v2_gap_nonzero": gap_nz})
+    for f in ("r_signals", CUT_FIELD):
+        vals = [j[4][f] for j in judged if f in j[4]]
+        if vals:
+            metrics[f] = sum(vals)
+    residuals = [j[4].get("residual") for j in judged]
+    metrics["night_residuals"] = ",".join("none" if x is None else str(x) for x in residuals)
+    # never a sum: +1 in one run and −1 in another are two defects, not none
+    known = [x for x in residuals if x is not None]
+    if known:
+        metrics["residual"] = max(known, key=abs)
+    bad = [j for j in covered if j[2] == FAIL]
+    detail = "; ".join(j[3] if len(judged) == 1 else f"{j[0]['run_id']} [{j[0]['outcome']}] {j[3]}" for j in judged)
+    unread = any(j[2] == IND for j in judged) or not covered
+    checks["identity"] = (FAIL if bad else IND if unread else PASS, detail)
+    night_rows, covered_rows = _rows(db), sum(_rows(j[1]) or 0 for j in covered)
+    metrics.update({"night_runs_covered": len(covered), "night_rows": night_rows, "night_rows_covered": covered_rows})
+    if night_rows:
+        metrics["night_rows_covered_pct"] = int(10000 * covered_rows / night_rows) / 100  # floored: 100 means all of them
+    whole = len(covered) == len(runs) and covered_rows == night_rows
+    checks["coverage"] = (PASS if whole else IND,
+                          f"{covered_rows} of {night_rows} rows, {len(covered)} of {len(runs)} runs stand behind the verdict")
+
+    # (1b) spec-set completeness: the night's -v2 rows per τ are equal
+    by_spec = _by_spec(db)
     metrics["v2_rows_by_spec"] = ",".join(f"{k}={v}" for k, v in sorted(by_spec.items())) or "none"
     if len(set(by_spec.values())) > 1:
         checks["spec_set"] = (FAIL, f"unequal per-τ -v2 rows: {metrics['v2_rows_by_spec']}")
@@ -312,14 +381,14 @@ def judge(run, db, recount, now_s):
         elif unequal:
             checks["recount"] = (FAIL, f"live recount != stored: {unequal[:5]}")
         elif not sample:
-            checks["recount"] = (PASS, "the run wrote no -v1 row with a gap value (nothing to recount)")
+            checks["recount"] = (PASS, "the night wrote no -v1 row with a gap value (nothing to recount)")
         elif not compared:
             checks["recount"] = (IND, f"no sampled signal recounted ({len(sample)} sampled)")
         else:
             checks["recount"] = (PASS, f"{len(compared)} of {len(sample)} sampled recounted, all equal")
 
     # (3) -v2 freshness, on the deployed derivation's own series name
-    newest = one("v2_freshness")
+    newest = _one(db, "v2_freshness")
     if spec is None or newest is None:
         checks["v2_freshness"] = (IND, "series name or newest row unread")
     else:
@@ -333,16 +402,21 @@ def judge(run, db, recount, now_s):
 
     verdicts = [v for v, _ in checks.values()]
     verdict = FAIL if FAIL in verdicts else IND if IND in verdicts else PASS
-    # DETECTOR_ENVELOPE forcing rule: a run that did not finish its measurement earns no conclusion
-    if run["outcome"] not in ("complete", "venue-budget", "global-budget") and verdict != IND:
-        checks["run_outcome"] = (IND, f"labeler run_outcome={run['outcome']} is not conclusive")
+    # DETECTOR_ENVELOPE forcing rule: without a conclusive run there is no conclusion. With one, a FAIL stands on it.
+    conclusive = [r["outcome"] for r in runs if r not in open_runs]
+    if verdict == FAIL and conclusive:
+        outcome = conclusive[-1]
+    elif verdict != IND and not conclusive:
         verdict = IND
-    return {"verdict": verdict, "checks": checks, "metrics": metrics}
+    if open_runs:
+        checks["run_outcome"] = (IND, "not conclusive: " + "; ".join(f"{r['run_id']} {r.get('error') or r['outcome']}" for r in open_runs))
+    metrics["run_outcome"] = outcome
+    return {"verdict": verdict, "checks": checks, "metrics": metrics, "outcome": outcome}
 
 
 def paging(verdict, run_id, counter_present, state):
-    """PURE. (page: bool, report_only: bool, new_state). Arming counts distinct labeler runs whose DONE line
-    carried the counter; consecutive FAILs count distinct runs; anything but FAIL resets the streak."""
+    """PURE. (page: bool, report_only: bool, new_state). `run_id` is the night's. Arming counts distinct nights whose
+    DONE line carried the counter; consecutive FAILs count distinct nights; anything but FAIL resets the streak."""
     st = {"counter_runs": list(state.get("counter_runs", [])), "fail_streak": list(state.get("fail_streak", []))}
     if counter_present and run_id and run_id not in st["counter_runs"]:
         st["counter_runs"].append(run_id)
@@ -358,10 +432,10 @@ def paging(verdict, run_id, counter_present, state):
     return page, report_only, st
 
 
-def envelope(result, run, produced_at):
+def envelope(result, night, produced_at):
     """The canary's own DETECTOR_ENVELOPE: evidence = scalars + the seal and identity as short text."""
-    started = run.get("started_at") or produced_at
-    ended = run.get("ended_at") or produced_at
+    started = night.get("started_at") or produced_at
+    ended = night.get("ended_at") or produced_at
     ev = {k: v for k, v in result["metrics"].items() if isinstance(v, (int, float, str)) and k not in ("run_id", "run_outcome")}
     for name, (v, _) in result["checks"].items():
         ev[f"check_{name}"] = v
@@ -369,10 +443,9 @@ def envelope(result, run, produced_at):
         "schema_version": 1,
         "detector": DETECTOR,
         "verdict": result["verdict"],
-        "run_id": run.get("run_id") or "none",
+        "run_id": night.get("run_id") or "none",
         "run_started_at": started,
-        "run_outcome": run.get("outcome") if run.get("outcome") in ("complete", "venue-budget", "global-budget",
-                                                                     "venue-error", "venue-circuit-break", "stopped") else "unknown",
+        "run_outcome": result["outcome"] if result["outcome"] in CONCLUSIVE + ("venue-error", "venue-circuit-break", "stopped") else "unknown",
         "produced_at": produced_at,
         "observation_window": {"from": started, "to": ended},
         "evidence": ev,
@@ -393,6 +466,37 @@ def read_db(texts):
             return {"error": f"psql {name} rc={out.returncode}: {out.stderr.strip()[:120]}"}
         rows[name] = parse_rows(out.stdout)
     return rows
+
+
+def read_night(night):
+    """The night's rows, and each finished run's own. One statement is sent once: on a one-run night both windows are
+    the same text, so the share compares a count with itself."""
+    sent = {}
+
+    def read(texts):
+        rows = {}
+        for name, sql in texts.items():
+            if sql not in sent:
+                got = read_db({name: sql})
+                if "error" in got:
+                    return got
+                sent[sql] = got[name]
+            rows[name] = sent[sql]
+        return rows
+
+    texts = sql_texts(night["started_at"], night["ended_at"], None)
+    texts.pop("m_signals")  # a per-run count: a later run's twin would hide an earlier run's missing one
+    db = read(texts)
+    if "error" in db:
+        return db
+    db["runs"] = []
+    for run in night["runs"]:
+        own = {} if "error" in run else sql_texts(run["started_at"], run["ended_at"], None)
+        got = read({k: own[k] for k in RUN_READS if k in own})
+        if "error" in got:
+            return got
+        db["runs"].append(got)
+    return db
 
 
 def run_recount(ids):
@@ -449,36 +553,36 @@ def main():
     try:
         with open(LOG_PATH, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
-        run = parse_run(text)
+        night = parse_night(text, produced_at)
     except OSError as e:
-        run = {"error": f"log-unreadable: {type(e).__name__}"}
-    if "error" in run and run["error"] == "no-done-line" and labeler_alive():
-        run["error"] = "labeler-still-running"
+        night = {"error": f"log-unreadable: {type(e).__name__}"}
+    if "error" not in night and night["runs"][-1].get("error") == "no-done-line" and labeler_alive():
+        night["runs"][-1]["error"] = "labeler-still-running"
     db, recount = {"error": "not-read"}, {"error": "not-read"}
-    if "error" not in run:
+    if "error" not in night:
         sample_ids = []
-        db = read_db(sql_texts(run["started_at"], run["ended_at"], None))
+        db = read_night(night)
         if "error" not in db:
             sample_ids = [int(r[0]) for r in db.get("v1_gap_sample", []) if r and r[0].isdigit()]
         recount = run_recount(sample_ids)
         if "error" not in db and "error" not in recount:
-            extra = read_db({"v2_freshness": sql_texts(run["started_at"], run["ended_at"], recount[0])["v2_freshness"]})
+            extra = read_db({"v2_freshness": sql_texts(night["started_at"], night["ended_at"], recount[0])["v2_freshness"]})
             db = {**db, **extra} if "error" not in extra else {"error": extra["error"]}
-    result = judge(run, db, recount, int(now.timestamp()))
+    result = judge(night, db, recount, int(now.timestamp()))
     for name, (v, detail) in result["checks"].items():
         log(f"CHECK {name} {v} — {detail}")
     log("COUNTS " + " ".join(f"{k}={v}" for k, v in result["metrics"].items() if k not in ("seal", "identity")))
 
-    counter_present = "error" not in run and isinstance(run["done"].get(CUT_FIELD), int)
+    counter_present = any(isinstance(r.get("done", {}).get(CUT_FIELD), int) for r in night.get("runs", []))
     inert = os.environ.get("ALGOVAULT_TG_TEST_INERT") == "1"
     state = load_state()
-    page, report_only, new_state = paging(result["verdict"], run.get("run_id"), counter_present, state)
+    page, report_only, new_state = paging(result["verdict"], night.get("run_id"), counter_present, state)
     if not inert:
         save_state(new_state)
     log(f"PAGING report_only={report_only} counter_runs={len(new_state['counter_runs'])} "
         f"fail_streak={len(new_state['fail_streak'])} page={page}{' (TEST_INERT: state not written)' if inert else ''}")
 
-    env = envelope(result, run, produced_at)
+    env = envelope(result, night, produced_at)
     if de is None:
         log(f"ENVELOPE_UNAVAILABLE {_ENVELOPE_IMPORT_ERROR}")
     else:
@@ -499,7 +603,7 @@ def main():
         ])
         try:
             subprocess.run([TG, ALERT_ID, SEVERITY_DELIVERED, "-"], input=body, text=True, timeout=60)
-            log(f"PAGED {ALERT_ID} run={run.get('run_id')}")
+            log(f"PAGED {ALERT_ID} night={night.get('run_id')}")
         except Exception as e:  # noqa: BLE001
             log(f"PAGE_FAIL_OPEN {type(e).__name__}: {e}")
     metrics = dict(result["metrics"])
@@ -540,7 +644,7 @@ def self_test():
                 f'"run_id":"dwr-{S}","run_outcome":"global-budget"}}')
 
     def log_text(d=done, outcome_line=env_line, with_done=True, extra_run=False):
-        lines = ["[nightly-carry-labeler] STEP directional-labels START", f"[detector-run] run_id=dwr-{S}",
+        lines = [NIGHTLY_START, "[nightly-carry-labeler] STEP directional-labels START", f"[detector-run] run_id=dwr-{S}",
                  "[x] some progress line", outcome_line]
         if with_done:
             lines.append(f"[{E}] DONE {json.dumps(d)}")
@@ -555,8 +659,15 @@ def self_test():
     good_recount = ("tau1.0-floor0.30-v2", {900003: 0, 900002: 2, 900001: 0})
     now_s = 1792000000 + 3600
     # identity on the fixture: M = 1420, R = 114 + 0 + 1 + 1339 = 1454, cut = 34 → residual 0
-    run = parse_run(log_text())
-    ck("parse_run reads the last run alone", run.get("run_id") == f"dwr-{S}" and run.get("ended_at") == E and run.get("outcome") == "global-budget")
+    NOW_ISO = "2026-10-15T07:23:00.000Z"
+
+    def judge(night, db, rc, at):  # one-run fixtures: the run's own reads are the night's
+        own = {k: db[k] for k in RUN_READS if k in db}
+        return globals()["judge"](night, db if "error" in db or "runs" in db else dict(db, runs=[own]), rc, at)
+
+    run = parse_night(log_text(), NOW_ISO)
+    ck("parse_night reads a one-run night", run.get("run_id") == f"dwr-{S}" and run.get("ended_at") == E
+       and [r["outcome"] for r in run.get("runs", [])] == ["global-budget"])
     j = safe(lambda: judge(run, good_db, good_recount, now_s))
     ck("all clean → PASS", isinstance(j, dict) and j["verdict"] == PASS)
     ck("identity residual printed 0", isinstance(j, dict) and j["metrics"].get("residual") == 0 and j["metrics"].get("r_signals") == 1454)
@@ -567,15 +678,51 @@ def self_test():
     bad = dict(good_db, m_signals=[["1419"]])
     ck("residual < 0 → FAIL too (two-sided)", safe(lambda: judge(run, bad, good_recount, now_s)["checks"]["identity"][0]) == FAIL)
     d2 = dict(done); d2.pop("v1CutUnwritable")
-    ck("counter absent (pre-landing run) → INDETERMINATE", safe(lambda: judge(parse_run(log_text(d2)), good_db, good_recount, now_s)["checks"]["identity"][0]) == IND)
+    ck("counter absent (pre-landing run) → INDETERMINATE", safe(lambda: judge(parse_night(log_text(d2), NOW_ISO), good_db, good_recount, now_s)["checks"]["identity"][0]) == IND)
     d3 = dict(done, budgetSkips=2)
-    ck("budgetSkips > 0 → INDETERMINATE", safe(lambda: judge(parse_run(log_text(d3)), good_db, good_recount, now_s)["checks"]["identity"][0]) == IND)
-    ck("no DONE line → INDETERMINATE", safe(lambda: judge(parse_run(log_text(with_done=False)), good_db, good_recount, now_s)["verdict"]) == IND)
-    ck("a newer run without DONE is read alone (preempt/catch-up never mixed)",
-       safe(lambda: parse_run(log_text(extra_run=True)).get("error")) == "no-done-line")
+    ck("budgetSkips > 0 → INDETERMINATE", safe(lambda: judge(parse_night(log_text(d3), NOW_ISO), good_db, good_recount, now_s)["checks"]["identity"][0]) == IND)
+    ck("no DONE line → INDETERMINATE", safe(lambda: judge(parse_night(log_text(with_done=False), NOW_ISO), good_db, good_recount, now_s)["verdict"]) == IND)
+    # the night: 2026-12-23 reduced to its shape — a stopped scheduled run, then a catch-up that completes
+    S2, E2 = "2026-10-15T06:12:00.000Z", "2026-10-15T06:13:00.000Z"
+    zero = {f: 0 for f in done}
+    catch_up = f"[detector-run] run_id=dwr-{S2}\n" + env_line.replace(S, S2) + f"\n[{E2}] DONE {json.dumps(zero)}\n"
     stopped = env_line.replace('"global-budget"', '"stopped"')
+    tiny = {"m_signals": [["0"]], "v1_rows": [["105"]], "v2_rows_by_spec": [[r[0], "35"] for r in good_db["v2_rows_by_spec"]]}
+    both = dict(good_db, v1_rows=[["25778"]], v2_rows_by_spec=[[r[0], "7196"] for r in good_db["v2_rows_by_spec"]],
+                runs=[{k: good_db[k] for k in RUN_READS}, tiny])
+
+    def night_of(first, db=both, rc=good_recount):
+        return safe(lambda: judge(parse_night(first + catch_up, NOW_ISO), db, rc, now_s))
+
+    def swap_run(i, **over):
+        return dict(both, runs=[dict(r, **over) if k == i else r for k, r in enumerate(both["runs"])])
+
+    j = night_of(log_text(outcome_line=stopped))
+    ck("a stopped run + its catch-up → INDETERMINATE, never the catch-up's PASS", isinstance(j, dict) and j["verdict"] == IND
+       and j["checks"]["coverage"][0] == IND and j["outcome"] == "stopped")
+    ck("the covered share is recorded", isinstance(j, dict) and (j["metrics"]["night_rows_covered"], j["metrics"]["night_rows"], j["metrics"]["night_rows_covered_pct"]) == (210, 47366, 0.44))
+    j = night_of(log_text())
+    ck("two complete runs → PASS on all of the night's rows", isinstance(j, dict) and j["verdict"] == PASS and j["metrics"]["night_rows_covered_pct"] == 100)
+    j = night_of(log_text(with_done=False), swap_run(0, m_signals=[], v1_rows=[], v2_rows_by_spec=[]))
+    ck("a run without its DONE line leaves its rows uncovered → INDETERMINATE", isinstance(j, dict) and j["verdict"] == IND
+       and j["outcome"] == "unknown" and j["metrics"]["night_rows_covered"] == 210)
+    ck("rows outside every run of the night → INDETERMINATE", safe(lambda: night_of(log_text(), dict(both, v1_rows=[["25779"]]))["verdict"]) == IND)
+    ck("a complete earlier run's residual → FAIL", safe(lambda: night_of(log_text(), swap_run(0, m_signals=[["1421"]]))["verdict"]) == FAIL)
+    j = night_of(log_text(), dict(both, runs=[dict(both["runs"][0], m_signals=[["1421"]]), dict(tiny, m_signals=[["-1"]])]))
+    ck("opposite residuals in two runs do not cancel", isinstance(j, dict) and j["verdict"] == FAIL and j["metrics"]["residual"] != 0)
+    j = night_of(log_text(outcome_line=stopped), swap_run(0, m_signals=[["1421"]]))
+    ck("a stopped run's residual is shown, not concluded", isinstance(j, dict) and j["verdict"] == IND and j["metrics"]["night_residuals"] == "1,0")
+    j = night_of(log_text(outcome_line=stopped), dict(both, v2_gap_nonzero=[["1"]]))
+    ck("a gap row in a stopped run → FAIL, standing on the conclusive run", isinstance(j, dict) and j["verdict"] == FAIL and j["outcome"] == "global-budget")
+    two_nights = safe(lambda: parse_night(log_text(outcome_line=stopped) + log_text().replace(S, S2).replace(E, E2), NOW_ISO))
+    ck("the previous night is not part of this one", isinstance(two_nights, dict) and [r["run_id"] for r in two_nights.get("runs", [])] == [f"dwr-{S2}"])
+    ck("a nightly that never reached the labeler → error, not last night again",
+       safe(lambda: parse_night(log_text() + NIGHTLY_START + "\n", NOW_ISO)) == {"error": "no-labeler-run-since-the-nightly-started"})
+    ck("no nightly start in the log → error", safe(lambda: parse_night(catch_up, NOW_ISO)) == {"error": "no-nightly-start-in-log"})
+    n = safe(lambda: parse_night(log_text(extra_run=True), NOW_ISO))
+    ck("a last run without DONE keeps the night open to now", isinstance(n, dict) and n.get("ended_at") == NOW_ISO and n["runs"][-1].get("error") == "no-done-line")
     ck("non-conclusive labeler outcome forces INDETERMINATE",
-       safe(lambda: judge(parse_run(log_text(outcome_line=stopped)), good_db, good_recount, now_s)["verdict"]) == IND)
+       safe(lambda: judge(parse_night(log_text(outcome_line=stopped), NOW_ISO), good_db, good_recount, now_s)["verdict"]) == IND)
     bad = dict(good_db, v2_rows_by_spec=[["tau0.5-floor0.30-v2", "7161"], ["tau1.0-floor0.30-v2", "7160"], ["tau2.0-floor0.30-v2", "7161"]])
     ck("unequal per-τ -v2 rows → FAIL", safe(lambda: judge(run, bad, good_recount, now_s)["checks"]["spec_set"][0]) == FAIL)
     bad = dict(good_db, v2_rows_by_spec=[["tau0.5-floor0.30-v2", "7161"], ["tau1.0-floor0.30-v2", "7161"]])
@@ -636,7 +783,7 @@ def self_test():
     else:
         print(f"SELF-TEST: note detector_envelope not importable here ({_ENVELOPE_IMPORT_ERROR}); envelope checks skipped")
 
-    floor = 35 if de is not None else 33
+    floor = 47 if de is not None else 45
     if failed == 0 and passed >= floor:
         print(f"RACE_INTEGRITY_SELFTEST: PASS ({passed} checks)")
         return 0

@@ -221,9 +221,11 @@ record of this wave, together with the registered `-v1` vs `-v2` disagreement re
 carries no figure. That registered read is the one measurement of disagreement; another is a new registered read,
 never a nightly number.
 
-**What watches `-v2`.** `ops/monitoring/directional-labels-race-integrity.py` runs on signal-1 after each nightly
-labeler run. It reads cardinalities only (the sealed holdout above `T_CAP` admits nothing else):
-- every `-v1` row the run wrote has its `-v2` twin, or a class the run counted: M − (R − v1CutUnwritable) = 0;
+**What watches `-v2`.** `ops/monitoring/directional-labels-race-integrity.py` runs on signal-1 after each night's
+labeler runs. It reads cardinalities only (the sealed holdout above `T_CAP` admits nothing else):
+- the verdict covers every row the night wrote: a run stopped by a deploy leaves its rows uncovered, and the verdict
+  is then INDETERMINATE with the covered share recorded;
+- every `-v1` row a run wrote has its `-v2` twin, or a class the run counted: M − (R − v1CutUnwritable) = 0;
 - each τ's `-v2` rows are written together;
 - `race_gap_candles` is 0 on every new `-v2` row;
 - the stored `-v1` gap equals a live recount;

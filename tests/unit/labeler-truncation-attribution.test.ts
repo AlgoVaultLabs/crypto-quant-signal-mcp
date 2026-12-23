@@ -16,8 +16,11 @@
  * SPAWN BUDGET DECLARED on every block — each drives the real Python detector via python3.
  */
 import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { NIGHT, NIGHTLY_START, SINGLE, nightLog } from '../fixtures/labeler-night-2026-12-23.js';
 
 const REPO = path.resolve(__dirname, '../..');
 const PY = path.join(REPO, 'ops/monitoring/labeler_truncation_attribution.py');
@@ -144,5 +147,55 @@ describe('CH1 — the detector self-test passes where it lives', () => {
     const r = spawnSync('python3', [PY, '--self-test'], { encoding: 'utf8' });
     expect(r.stdout).toContain('DETECTOR_ENVELOPE_VERDICT=PASS');
     expect(r.status).toBe(0);
+  });
+});
+
+describe('the verdict covers the whole night, not the last run in the log (OPS-LABEL-RACE-WHOLE-NIGHT-W1)', () => {
+  const NOW = '"2026-12-23T07:00:00Z"';
+  const DEPLOYS = ['2026-12-23T04:08:40+00:00', '2026-12-23T05:08:20+00:00', '2026-12-23T05:58:25+00:00'];
+  const build = (log: string): any => call(`m.build(m.parse_runs(${J(log)}), ${J(DEPLOYS)}, ${NOW})`);
+
+  it('2026-12-23: three stopped runs and a complete catch-up are INDETERMINATE, with the share recorded', { timeout: 30_000 }, () => {
+    const env = build(nightLog(SINGLE, NIGHT));
+    expect({ verdict: env.verdict, outcome: env.run_outcome, id: env.run_id }).toEqual({
+      verdict: 'INDETERMINATE', outcome: 'stopped', id: 'dwr-2026-12-23T02:32:09.271Z',
+    });
+    expect(env.observation_window).toEqual({ from: '2026-12-23T02:32:09.271Z', to: '2026-12-23T06:00:36.869Z' });
+    expect(env.evidence).toMatchObject({
+      night_runs: 4, night_runs_cut: 3, night_cut_by_deploy: 3, night_rows_written: 66847, night_rows_covered_pct: 0.31,
+      attributed_cause: 'deploy-preemption',
+    });
+    expect(call(`de.validate(m.build(m.parse_runs(${J(nightLog(SINGLE, NIGHT))}), ${J(DEPLOYS)}, ${NOW}), de.load_schema())`)).toEqual([]);
+  });
+
+  it('a run that was killed before its DONE line is not complete, wherever it sits in the night', { timeout: 30_000 }, () => {
+    const killed = { ...NIGHT[0], end: null };
+    for (const night of [[killed], [killed, NIGHT[3]], [NIGHT[3], { ...killed, start: '2026-12-23T06:10:00.000Z' }]]) {
+      const env = build(nightLog(night));
+      expect({ verdict: env.verdict, outcome: env.run_outcome }).toEqual({ verdict: 'INDETERMINATE', outcome: 'unknown' });
+      expect(env.evidence.night_rows_covered_pct).toBe(-1); // the killed run's rows are in no log line: the share is unknown
+    }
+  });
+
+  it('a night with one complete run is PASS as before, and an earlier stopped night does not leak into it', { timeout: 30_000 }, () => {
+    const stoppedBefore = NIGHT.map((r) => ({ ...r, start: r.start.replace('12-23', '12-21'), end: r.end!.replace('12-23', '12-21') }));
+    const env = build(nightLog(stoppedBefore, SINGLE));
+    expect({ verdict: env.verdict, outcome: env.run_outcome, id: env.run_id }).toEqual({
+      verdict: 'PASS', outcome: 'complete', id: 'dwr-2026-12-22T02:32:12.557Z',
+    });
+    expect(env.evidence).toMatchObject({ night_runs: 1, night_runs_cut: 0, night_rows_covered_pct: 100, attributed_cause: 'not-truncated' });
+  });
+
+  it('a nightly that started and never reached the labeler is INDETERMINATE, not last night again', { timeout: 30_000 }, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lta-'));
+    try {
+      const log = path.join(dir, 'carry-labeler.log');
+      fs.writeFileSync(log, `${nightLog(SINGLE)}${NIGHTLY_START}\n`);
+      const r = spawnSync('python3', [PY], { encoding: 'utf8', env: { ...process.env, LTA_LABELER_LOG: log } });
+      expect(r.stdout).toContain('DETECTOR_ENVELOPE_VERDICT=INDETERMINATE');
+      expect(r.status).toBe(3);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
