@@ -152,10 +152,12 @@ const http400 = await (async () => {
 
 const at = (ms: number): void => { vi.setSystemTime(ms); };
 const tick = (): Promise<void> => _tickCoinNameJobForTest();
-/** One run at the given number of hours after the first. */
+/** One run at the given number of hours after the first. SQLite never waits, so 76 runs in a row would keep the worker
+ *  from answering vitest for a minute on a loaded machine, and that fails the whole suite. */
 async function runAt(hours: number): Promise<void> {
   at(START + hours * HOUR_MS);
   await tick();
+  await new Promise((resolve) => setImmediate(resolve));
 }
 const records = (): Promise<Record<string, unknown>[]> => dbQuery('SELECT * FROM coin_name_runs ORDER BY hour');
 const lastRecord = async (): Promise<Record<string, unknown>> => (await records()).at(-1)!;
