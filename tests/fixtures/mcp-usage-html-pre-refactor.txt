@@ -19,7 +19,7 @@
       <tbody>
         <tr class="border-b border-white/10">
           <td class="text-white text-sm px-4 py-3 font-medium">Claude Desktop</td>
-          <td class="text-gray-300 text-sm px-4 py-3">Remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code> · <a class="card-secondary text-mint-400 hover:underline" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></td>
+          <td class="text-gray-300 text-sm px-4 py-3"><strong><a class="card-secondary text-mint-400 hover:underline" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=AlgoVault&amp;connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp%3Fsrc%3Ddocs">Add to Claude</a></strong>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></td>
           <td class="text-gray-400 text-sm px-4 py-3">Native Streamable-HTTP MCP. AlgoVault tools (<code class="text-xs">get_trade_call</code>, <code class="text-xs">scan_funding_arb</code>, <code class="text-xs">get_market_regime</code>) callable in any chat.</td>
         </tr>
         <tr class="border-b border-white/10">
@@ -79,8 +79,9 @@
   <details class="bg-navy-700 border border-line rounded-xl mb-3">
     <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">Claude Desktop &mdash; setup walkthrough</summary>
     <div class="px-5 pb-5 pt-2 text-sm text-gray-300 space-y-3">
-      <p>Add AlgoVault as a remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code>. Setup steps: <a class="text-mint-400 hover:underline" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-      <p>If Claude asks how to sign in, choose Sign in when needed. Signing in is free. Use your subscription email and your paid plan applies.</p>
+      <p><strong><a class="text-mint-400 hover:underline" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=AlgoVault&amp;connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp%3Fsrc%3Ddocs">Add to Claude</a></strong></p>
+      <p>Opens Claude with the AlgoVault name and URL filled in. Nothing is added until you confirm. One add covers Claude on the web, desktop and mobile.</p>
+      <p>If Claude asks you to sign in, it's free. Use your subscription email and your paid plan applies.</p>
       <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
       <p><strong>Prefer a config file?</strong> Edit <code class="text-xs bg-navy-800 px-1 rounded">~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code class="text-xs bg-navy-800 px-1 rounded">%APPDATA%\Claude\claude_desktop_config.json</code> (Windows):</p>
       <div class="code-block bg-well border border-line rounded-lg p-4">

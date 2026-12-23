@@ -585,19 +585,19 @@ describe('/welcome (getWelcomePageHtml) — renders the same document', () => {
     expect(states).toMatchInlineSnapshot(`
       {
         "email": {
-          "chars": 2601,
-          "dom": "9f968a90d67ac534",
-          "text": "c81c8a7bf1b3ece4",
+          "chars": 2546,
+          "dom": "b5899caa07261ead",
+          "text": "415189e6d5980bd2",
         },
         "load": {
-          "chars": 2534,
-          "dom": "989f2ca9f1962ca3",
-          "text": "ba9aa1017b63f78e",
+          "chars": 2479,
+          "dom": "aeaf4e88eedcf614",
+          "text": "1af741859090867e",
         },
         "startFree": {
-          "chars": 2638,
-          "dom": "46e5a8f22739c1ce",
-          "text": "8a94ad807040b71f",
+          "chars": 2583,
+          "dom": "1ddbde58339dd652",
+          "text": "46d8a8a05d1ccee2",
         },
       }
     `);
@@ -609,9 +609,9 @@ describe('/welcome (getWelcomePageHtml) — renders the same document', () => {
     expect(textOf(d)).toContain('Pro plan activated');
     expect(fingerprint(d)).toMatchInlineSnapshot(`
       {
-        "chars": 2149,
-        "dom": "270e099d8e8ee5c5",
-        "text": "187f8cbe6508a9c4",
+        "chars": 2094,
+        "dom": "53a474fd70f8830e",
+        "text": "a2b5a3d8e1ef3c56",
       }
     `);
   });

@@ -55,11 +55,9 @@ const CLAUDE_ROW = MCP_CLIENTS.entries.find((e) => e.slug === 'claude-desktop')!
 
 export function claudeConnectLines(row: EvidencedEntry = CLAUDE_ROW, state: RouteState = routeStateOf(row.slug)): readonly string[] {
   const link = state.state === 'ok' ? row.routes.find((r): r is LinkRoute => r.kind === 'link') : undefined;
-  const wayIn = link
-    ? [`**[${link.text}](${installHref(link, 'bare')})**`, 'When Claude asks you to sign in, use this email.']
-    : [safeLines(row, state, 'bare').line, 'If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.'];
   return [
-    ...wayIn,
+    link ? `**[${link.text}](${installHref(link, 'bare')})**` : safeLines(row, state, 'bare').line,
+    'When Claude asks you to sign in, use this email.',
     'On a paid plan? Use your subscription email and your plan applies.',
     "Added AlgoVault before and can't sign in? Remove it and add it again.",
   ].map((line) => inlineHtml(line, BOX_STYLE));

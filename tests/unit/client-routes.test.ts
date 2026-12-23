@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import ts from 'typescript';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { clientPages } from '../../scripts/build_client_regions.mjs';
+import { clientPages, readmeStep1 } from '../../scripts/build_client_regions.mjs';
 import { renderedRowText } from '../../scripts/check-mcp-client-copy.mjs';
 import { homeRegions } from '../../scripts/lib/landing-client-rows.mjs';
 import { tutorialReaderText } from '../../scripts/lib/tutorial-markdown.mjs';
@@ -25,6 +25,7 @@ import MCP_CLIENTS from '../../src/lib/integrations-data/mcp-clients.js';
 import * as readmeModule from '../../src/lib/integrations-data/readme-mcp-clients.js';
 import * as renderModule from '../../src/lib/integrations-data/render.js';
 import type { LinkRoute, RouteState, RouteStateName } from '../../src/lib/integrations-data/types.js';
+import { claudeConnectLines } from '../../src/lib/welcome-page.js';
 
 const { README_ONLY_MCP_CLIENT_ROWS } = readmeModule;
 const ROWS = MCP_CLIENTS.entries;
@@ -154,6 +155,31 @@ describe('the safe line', () => {
   it('drops the guide when the vendor\'s page is gone, and never calls our own host a vendor\'s guide', () => {
     expect(safeLines(kimi, at('safe', { sourceGone: true }), 'docs').line).toBe('Add AlgoVault as a remote MCP server: `https://api.algovault.com/mcp?src=docs`.');
     expect(safeLines(own, at('safe'), 'bare').card).toBe('Remote MCP server: `https://api.algovault.com/mcp`');
+  });
+});
+
+describe('signing in to Claude', () => {
+  // LANDING-CLAUDE-ADD-LINK-W1: Claude pre-selects how to sign in, and signing in first or later both
+  // reach a trade call (tests/integration/oauth-flow.test.ts), so no page names a choice. A switch
+  // to `safe` must not bring the old instruction back.
+  const claude = ROWS.find((r) => r.slug === 'claude-desktop')!;
+  const places = (state: RouteStateName): Record<string, string> => ({
+    walkthrough: withRouteState(claude, at(state)).walkthroughHtml,
+    tutorial: tutorialRegions(claude, at(state)).setup!,
+    readme: readmeStep1({ ...MCP_CLIENTS, entries: ROWS.map((r) => withRouteState(r, at(state))) }, routesModule),
+    welcome: claudeConnectLines(claude, at(state)).join('\n'),
+  });
+
+  it.each(['ok', 'safe'] as const)('%s: every place says the same, and none names a sign-in choice', (state) => {
+    const { walkthrough, tutorial, readme, welcome } = places(state);
+    const free = "If Claude asks you to sign in, it's free.";
+    const plan = `${free} Use your subscription email and your paid plan applies.`;
+    expect(walkthrough).toContain(plan);
+    expect(tutorial).toContain(plan);
+    expect(readme).toContain(free);
+    expect(welcome).toContain('\nWhen Claude asks you to sign in, use this email.\n');
+    expect(welcome.includes('connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp">Add to Claude</a>')).toBe(state === 'ok');
+    for (const [where, text] of Object.entries(places(state))) expect(text, where).not.toMatch(/how to sign in|when needed/i);
   });
 });
 

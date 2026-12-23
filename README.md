@@ -45,9 +45,9 @@
 No code. No install. No API key to start — sign in free when you need more. The server speaks Streamable HTTP at `https://api.algovault.com/mcp` — any [Model Context Protocol](https://github.com/modelcontextprotocol) client connects directly.
 
 <!-- MCP_CLIENTS_README_STEP1:start -->
-**1. Add AlgoVault to your client.** Give it this URL: `https://api.algovault.com/mcp`. The table below has the exact step.
+**1. Add AlgoVault to Claude.** [**Add to Claude**](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AlgoVault&connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp) opens Claude with the name and URL filled in. Nothing is added until you confirm. If Claude asks you to sign in, it's free.
 
-If Claude asks how to sign in, choose **Sign in when needed**. When Claude asks, sign in with your email.
+Another client? Give it this URL: `https://api.algovault.com/mcp`. The table below has the exact step.
 <!-- MCP_CLIENTS_README_STEP1:end -->
 
 **2. Ask for a call.** In plain language:
@@ -137,7 +137,7 @@ AlgoVault is drop-in for every MCP-spec client, every major agent framework, and
 <!-- MCP_CLIENTS_README_TABLE:start -->
 | Client | Config |
 |---|---|
-| **Claude Desktop** | Remote MCP server: `https://api.algovault.com/mcp` · [Anthropic's guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) |
+| **Claude Desktop** | [Add to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AlgoVault&connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp) |
 | **Claude Code** (CLI) | `claude mcp add --transport http crypto-quant-signal https://api.algovault.com/mcp` |
 | **Grok Build** (formerly Cursor) | `~/.cursor/mcp.json` → `mcpServers` block → `url: "https://api.algovault.com/mcp"` |
 | **Cline** | `cline mcp add algovault https://api.algovault.com/mcp --transport http --yes`, or `cline_mcp_settings.json` → `"type": "streamableHttp"` + the URL |

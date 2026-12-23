@@ -100,7 +100,7 @@ export function readmeStep1(surface, routes) {
 Another client? Give it this URL: ${url}. The table below has the exact step.`
     : `**1. Add AlgoVault to your client.** Give it this URL: ${url}. The table below has the exact step.
 
-If Claude asks how to sign in, choose **Sign in when needed**. When Claude asks, sign in with your email.`;
+If Claude asks you to sign in, it's free.`;
 }
 
 const FAQ_SAME_URL = ['claude-code', 'codex', 'cursor', 'cline', 'kimi', 'glm-zcode'];

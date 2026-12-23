@@ -5,11 +5,15 @@ Add AlgoVault's MCP tools to Claude Desktop as a custom connector. ≤5 minutes;
 ## Setup
 
 <!-- BUILD:client-claude-desktop-setup:start -->
-Two ways: add the server by its URL, or edit a config file.
+Two ways. Add to Claude is the quickest.
 
-**1. By URL (recommended).** Add AlgoVault as a remote MCP server: `https://api.algovault.com/mcp?src=docs`. Setup steps: [Anthropic's guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
+**1. Add to Claude (recommended).**
 
-If Claude asks how to sign in, choose Sign in when needed. Signing in is free. Use your subscription email and your paid plan applies.
+**[Add to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=AlgoVault&connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp%3Fsrc%3Ddocs)**
+
+Opens Claude with the AlgoVault name and URL filled in. Nothing is added until you confirm. One add covers Claude on the web, desktop and mobile.
+
+If Claude asks you to sign in, it's free. Use your subscription email and your paid plan applies.
 
 Added AlgoVault before and can't sign in? Remove it and add it again.
 

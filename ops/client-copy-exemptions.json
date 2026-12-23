@@ -3,12 +3,6 @@
   "exemptions": [
     {
       "path": "src/lib/integrations-data/mcp-clients.ts",
-      "rule": "menu-step",
-      "text": "choose Sign in when needed",
-      "reason": "Claude's sign-in label, read back from Claude on 2026-10-28. It goes when Claude's row switches to its install link (version A)."
-    },
-    {
-      "path": "src/lib/integrations-data/mcp-clients.ts",
       "rule": "old-name",
       "text": "Grok Build still uses the Cursor file names.",
       "reason": "It explains why Grok Build's config file is still called ~/.cursor/mcp.json; the vendor renamed the app, not the file."

@@ -421,13 +421,13 @@ tailwind.config = {
     <p class="text-gray-500 text-sm text-center mb-10">Your AlgoVault API key works across every MCP-compatible client. Free tier too &mdash; 20 calls a month without a key; a free key gives 200 (100/day), every coin, every timeframe.</p>
     <div class="grid sm:grid-cols-2 lg:grid-cols-2 gap-4">
 <!-- BUILD:INTEGRATIONS_INDEX_MCP_CLIENTS:start -->
-      <div class="card-hover bg-navy-700 border border-line rounded-xl p-5 relative" data-client="claude-desktop" data-route-state="safe">
+      <div class="card-hover bg-navy-700 border border-line rounded-xl p-5 relative" data-client="claude-desktop" data-route-state="ok">
         <div class="flex items-center gap-3 mb-3">
           <span class="text-mint-400 text-2xl" aria-hidden="true">&#9670;</span>
           <h3 class="text-white font-semibold text-base">Claude Desktop</h3>
         </div>
         <p class="text-gray-400 text-xs mb-3">Native Streamable-HTTP MCP. AlgoVault tools (<code class="text-xs">get_trade_call</code>, <code class="text-xs">scan_funding_arb</code>, <code class="text-xs">get_market_regime</code>) callable in any chat.</p>
-        <p class="text-gray-600 text-xs mb-3">Remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code> · <a class="card-secondary text-mint-400 hover:underline" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></p>
+        <p class="text-gray-600 text-xs mb-3"><strong><a class="card-secondary text-mint-400 hover:underline" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=AlgoVault&amp;connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp%3Fsrc%3Ddocs">Add to Claude</a></strong>, or edit <code class="text-xs bg-navy-800 px-1 rounded">claude_desktop_config.json</code></p>
         <div class="flex items-center gap-3 text-xs">
           <a href="/integrations/claude-desktop"
              onclick="if(window.plausible)plausible('Integration View',{props:{surface:'mcp-client',slug:'claude-desktop',source:'integrations_index',medium:'card'}})"

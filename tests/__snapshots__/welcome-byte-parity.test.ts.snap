@@ -122,7 +122,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
@@ -326,7 +326,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
@@ -550,7 +550,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
@@ -774,7 +774,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
@@ -998,7 +998,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
@@ -1222,7 +1222,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
@@ -1404,7 +1404,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>
@@ -1586,7 +1586,7 @@ exports[`welcome-page byte-parity when UNIFIED_SIGNIN off (legacy layout intact)
   <div class="claude-connect">
     <h2>Use AlgoVault in Claude</h2>
     <p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp</code>. Setup steps: <a style="color:#58a6ff" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic's guide</a>.</p>
-    <p>If Claude asks how to sign in, choose Sign in when needed. When it asks you to sign in, use this email.</p>
+    <p>When Claude asks you to sign in, use this email.</p>
     <p>On a paid plan? Use your subscription email and your plan applies.</p>
     <p>Added AlgoVault before and can't sign in? Remove it and add it again.</p>
   </div>

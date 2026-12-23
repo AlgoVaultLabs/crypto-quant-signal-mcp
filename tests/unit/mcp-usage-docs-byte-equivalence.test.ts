@@ -164,6 +164,11 @@
  * FIXTURE MAINTENANCE — OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 (2026-12-22): no fixture byte changed. Every
  * row now renders in a state pinned here (SAFE_ROWS), where hand rows used to follow the shipped
  * record: a row's state is data, and a switch must not turn this red.
+ *
+ * FIXTURE MAINTENANCE — LANDING-CLAUDE-ADD-LINK-W1 (2026-12-23): regenerated with claude-desktop out
+ * of SAFE_ROWS, because its install link is approved and the nightly may switch it now. Line diff
+ * checked before regenerating: its card line changes, and in its walkthrough 2 lines leave and 3
+ * arrive; every other row is unchanged. 427 -> 428 non-empty lines.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -189,7 +194,7 @@ const FIXTURE_PATH = join(__dirname, '..', 'fixtures', 'mcp-usage-html-pre-refac
  * exchangeKits:null; from C2 onward it adds the exchangeKits H3 too.
  */
 /** The rows the fixture shows with the safe line. Every other row shows its ways in. */
-const SAFE_ROWS = ['claude-desktop', 'glm-zcode'];
+const SAFE_ROWS = ['glm-zcode'];
 
 describe('mcp-usage-docs byte-equivalence (C1 refactor contract)', () => {
   const renderedWithoutExchangeKits = renderIntegrationH2({

@@ -26,7 +26,7 @@
   "headline": "AlgoVault × Claude Desktop - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/claude-desktop",
   "datePublished": "2026-05-19T00:00:00+00:00",
-  "dateModified": "2026-12-22T15:00:00+00:00",
+  "dateModified": "2026-12-23T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -292,9 +292,11 @@ tailwind.config = {
 <p>Add AlgoVault’s MCP tools to Claude Desktop as a custom connector. ≤5 minutes; works on the free tier (20 calls a month without a key; a free key gives 200, up to 100/day).</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Setup</h2>
 <!-- BUILD:client-claude-desktop-setup:start -->
-<p>Two ways: add the server by its URL, or edit a config file.</p>
-<p><strong>1. By URL (recommended).</strong> Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp?src=docs</code>. Setup steps: <a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Anthropic’s guide</a>.</p>
-<p>If Claude asks how to sign in, choose Sign in when needed. Signing in is free. Use your subscription email and your paid plan applies.</p>
+<p>Two ways. Add to Claude is the quickest.</p>
+<p><strong>1. Add to Claude (recommended).</strong></p>
+<p><strong><a href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=AlgoVault&amp;connectorUrl=https%3A%2F%2Fapi.algovault.com%2Fmcp%3Fsrc%3Ddocs">Add to Claude</a></strong></p>
+<p>Opens Claude with the AlgoVault name and URL filled in. Nothing is added until you confirm. One add covers Claude on the web, desktop and mobile.</p>
+<p>If Claude asks you to sign in, it’s free. Use your subscription email and your paid plan applies.</p>
 <p>Added AlgoVault before and can’t sign in? Remove it and add it again.</p>
 <p><strong>2. Config file.</strong> Edit <code>~/Library/Application Support/Claude/claude_desktop_config.json</code> (macOS) or <code>%APPDATA%\Claude\claude_desktop_config.json</code> (Windows):</p>
 <pre><code class="language-json">{

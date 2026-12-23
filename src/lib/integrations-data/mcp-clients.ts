@@ -237,7 +237,7 @@ Set your key in the env block. Free tier: put a free key in the \`Authorization\
       vendorName: { text: 'Claude Desktop', source: 'https://support.claude.com/en/articles/10065433-install-claude-desktop' },
       formerNames: [],
       safeNote:
-        `If Claude asks how to sign in, choose Sign in when needed. Signing in is free. Use your subscription email and your paid plan applies.
+        `If Claude asks you to sign in, it's free. Use your subscription email and your paid plan applies.
 
 Added AlgoVault before and can't sign in? Remove it and add it again.`,
       routeCopy: {
@@ -286,13 +286,6 @@ Added AlgoVault before and can't sign in? Remove it and add it again.`,
           claim: 'Authorization:${AUTH_HEADER}',
           source: 'https://registry.npmjs.org/mcp-remote',
           expect: ['Authorization:${AUTH_HEADER}'],
-        },
-        {
-          // The connector form's Authentication choice, and the one that worked for our server on
-          // 2026-10-28. It goes when the install link's test passes and the row turns `ok`.
-          claim: 'choose Sign in when needed',
-          source: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
-          expect: ['Sign in when needed'],
         },
       ],
     },
