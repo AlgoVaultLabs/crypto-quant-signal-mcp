@@ -67,6 +67,12 @@ export const DECLARATION_DIR = 'ops/monitoring';
  * declared file, so including it makes the derivation circular and the gate unfalsifiable.
  */
 export const NOT_A_CONSUMER = new Set(['declaration-sync.sh']);
+/**
+ * file -> the one host script that names it WITHOUT reading a host copy: it writes the file to main and
+ * reads it back from main, through git (OPS-CLIENT-ROUTE-AUTO-SWITCH-W1). A sync row would install a copy
+ * nobody reads. One pair, never a file on its own: any other script that names the file is a reader again.
+ */
+export const NAMED_IN_MAIN_ONLY = new Map([['client-route-request.json', 'client-route-switch.py']]);
 
 function listFiles(root, rel) {
   const dir = path.join(root, rel);
@@ -150,7 +156,9 @@ export function consumptionMap(root) {
   });
   const map = new Map();
   for (const cand of candidates) {
-    map.set(cand, bodies.filter((b) => b.body.includes(cand)).map((b) => b.name));
+    map.set(cand, bodies
+      .filter((b) => b.body.includes(cand) && NAMED_IN_MAIN_ONLY.get(cand) !== b.name)
+      .map((b) => b.name));
   }
   return map;
 }
@@ -317,6 +325,17 @@ function selfTest() {
     'ops/cron/nightly.sh': 'cat b.json',
     'ops/monitoring/declaration-sync.sh': syncScript(['a.json']),
   }), 'FAIL');
+
+  // One script names one file as a path in main, not as a host copy. The exception is that PAIR.
+  const mainOnly = (reader) => v({
+    'ops/monitoring/a.json': '{}',
+    'ops/monitoring/client-route-request.json': '{}',
+    'ops/monitoring/reader.py': 'open("a.json")',
+    [`ops/monitoring/${reader}`]: 'P = "ops/monitoring/client-route-request.json"',
+    'ops/monitoring/declaration-sync.sh': syncScript(['a.json']),
+  });
+  ck('the one script that names its file in main only -> PASS', mainOnly('client-route-switch.py'), 'PASS');
+  ck('any OTHER script that names that file -> FAIL', mainOnly('someone-else.py'), 'FAIL');
 
   // ── the two rules that make the derivation independent of the hand-list ─────────────────
   // Proven BOTH ways, because "excluded" is the load-bearing half of the derivation. `lonely.json`

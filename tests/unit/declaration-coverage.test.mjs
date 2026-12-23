@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  evaluate, declarationCandidates, consumerFiles, declaredSet, declaredSources, NOT_A_CONSUMER,
+  evaluate, declarationCandidates, consumerFiles, declaredSet, declaredSources, NOT_A_CONSUMER, NAMED_IN_MAIN_ONLY,
 } from '../../scripts/check-declaration-coverage.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -131,6 +131,24 @@ test('it would have caught ALL FIVE historical omissions, not only the sixth', (
 test('declaration-sync.sh is excluded from the consumer set — else the check is circular', () => {
   assert.equal(NOT_A_CONSUMER.has('declaration-sync.sh'), true);
   assert.equal(consumerFiles(REPO).some((c) => c.name === 'declaration-sync.sh'), false);
+});
+
+test('a file excused as "named in main only" really is one, and only for its own script', () => {
+  assert.deepEqual([...NAMED_IN_MAIN_ONLY], [['client-route-request.json', 'client-route-switch.py']]);
+  for (const [file, script] of NAMED_IN_MAIN_ONLY) {
+    assert.ok(declarationCandidates(REPO).includes(file), `${file} is gone — drop its exception`);
+    // Its one mention in code is the path in the repository. A host copy would sit beside the script.
+    const code = readFileSync(join(REPO, 'ops/monitoring', script), 'utf8').split('\n')
+      .filter((l) => l.includes(file) && !/^\s*#/.test(l) && !/^\s*\d\. this script pushes /.test(l));
+    assert.deepEqual(code, [`REQUEST_PATH = "ops/monitoring/${file}"`]);
+    const root = scratchTree();
+    try {
+      writeFileSync(join(root, 'ops/monitoring/second-reader.py'), `open("${file}")\n`);
+      const after = evaluate(root);
+      assert.equal(after.verdict, 'FAIL');
+      assert.deepEqual(after.violations, [{ file, readers: ['second-reader.py'] }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
 });
 
 test('the derived corpus covers the declared set — no declared file lacks a real reader', () => {
