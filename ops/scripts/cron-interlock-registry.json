@@ -17,7 +17,7 @@
         "command": "crontab -l | grep -vE '^\\s*(#|$)'   # then resolve each entry to its script and grep that script for a command-position `docker exec`",
         "active_cron_lines": 118,
         "lines_with_direct_docker_exec": 46,
-        "note": "Rows are keyed by PROCESS PATTERN, not by cron line: the interlock matches patterns, and one pattern (seed-signals.js) covers 28 cron lines. `cron_lines` on each row records the fan-out so the enumeration stays recoverable. The prior enumeration measured 91 active lines (OPS-HOST-KERNEL-REBOOT-W2) and 75 before that (W1) — re-derive, never inherit. Re-derived 2026-08-31T13:43Z by OPS-BAND-OUTCOME-WIRE-W1: 100 -> 106 active lines in two days, `docker exec` lines unchanged at 46. The growth is entirely in host-process lines, so no row's classification moves; the count is corrected because a stale enumeration makes every interlock decision built on it wrong, and this file's own instruction is to re-derive rather than inherit. || Re-derived 2026-09-08T07:47Z by IDENTITY-LIFECYCLE-W3 CH1: 106 -> 118 active lines. The registry's own instruction is to re-derive rather than inherit, and a stale enumeration makes every interlock decision built on it wrong. The +12 are host-process and third-party lines (mcp-intelligence, monitoring canaries); no existing row changes class. This wave adds 2 lines of its own (dispatch + health), counted in the 118. || AOE-LIVE-LOOP-W1 (2026-12-17): this wave's `49 9 * * *` aoe-loop.sh is a `docker exec` line that the 2026-09-08T07:47Z figures above do not count; they were not re-derived here."
+        "note": "Rows are keyed by PROCESS PATTERN, not by cron line: the interlock matches patterns, and one pattern (seed-signals.js) covers 28 cron lines. `cron_lines` on each row records the fan-out so the enumeration stays recoverable. The prior enumeration measured 91 active lines (OPS-HOST-KERNEL-REBOOT-W2) and 75 before that (W1) — re-derive, never inherit. Re-derived 2026-08-31T13:43Z by OPS-BAND-OUTCOME-WIRE-W1: 100 -> 106 active lines in two days, `docker exec` lines unchanged at 46. The growth is entirely in host-process lines, so no row's classification moves; the count is corrected because a stale enumeration makes every interlock decision built on it wrong, and this file's own instruction is to re-derive rather than inherit. || Re-derived 2026-09-08T07:47Z by IDENTITY-LIFECYCLE-W3 CH1: 106 -> 118 active lines. The registry's own instruction is to re-derive rather than inherit, and a stale enumeration makes every interlock decision built on it wrong. The +12 are host-process and third-party lines (mcp-intelligence, monitoring canaries); no existing row changes class. This wave adds 2 lines of its own (dispatch + health), counted in the 118. || AOE-LIVE-LOOP-W1 (2026-12-17): this wave's `49 9 * * *` aoe-loop.sh is a `docker exec` line that the 2026-09-08T07:47Z figures above do not count; they were not re-derived here. || OPS-PAID-CHANNELS-REPORT-W1 (2026-12-23): the same holds for this wave's `43 7 * * *` paid-channels-report.sh."
       },
       "reboot": {
         "host": "signal-1 (204.168.185.24)",
@@ -919,7 +919,6 @@
         "/opt/algovault-monitoring/postgres-cpu-snapshot.sh",
         "/opt/algovault-monitoring/website-drift-canary.py",
         "/opt/algovault-monitoring/recommendation-drift-canary.py",
-        "/opt/algovault-monitoring/x402-bazaar-canary.py",
         "/opt/algovault-monitoring/llm-spend-monitor.py",
         "/opt/algovault-monitoring/docs-drift-canary.sh",
         "/opt/algovault-monitoring/registry-conformance-canary.py",
@@ -952,7 +951,6 @@
         "/opt/algovault-monitoring/served-surface-values-canary.sh",
         "/opt/algovault-monitoring/funding-accrual-freshness.py",
         "/opt/algovault-monitoring/kernel-auto-reboot.sh",
-        "/opt/algovault-monitoring/okx-ai-listing-canary.py",
         "ops/cron/bot-deploy-parity.sh",
         "ops/cron/checkout-parity.sh",
         "ops/cron/lockfile-resolvability-canary.sh",
@@ -966,7 +964,7 @@
       "reason": "Every one is a read-only canary that pages the OPERATOR through send_telegram.sh, or writes only its own state atomically; the next scheduled fire re-evaluates. Three write elsewhere and stay safe by mechanism: x402-claim-liveness-prober inserts then deletes a sentinel row (a crash between them is swept at the next run, no reader counts it); declaration-sync copies to .tmp then mv -f; x402-settlement-reconciler --apply is forward-only autocommit UPDATEs pinned on the from-state (no on-chain write). kernel-auto-reboot.sh is the actor itself. checkout-parity runs `git fetch` in live checkouts: SIGTERM cleans git locks (a reboot signals before it kills).",
       "max_runtime_s": 361,
       "runtime_instrument": "OPS-XREPO-CI-RED-W1 CH4 (ruling Q12), 2026-10-04T13:12:10Z→13:18:11Z on signal-1: the INSTALLED /opt/algovault-monitoring/xrepo-ci-conclusion-canary.sh (b64d9ff4…, module e55bb07e…) run as cron does (env -i, PATH=/usr/bin:/bin) with a fixture dir forcing DISAGREE on all 3 WATCHED rows (badge failing over a newest terminal success run), GHRC_READS=3 + real GHRC_SPACING_S=60 sleeps, ALGOVAULT_TG_TEST_INERT=1, a mock sender, LEDGER/LOG/STATE/result log in a mktemp dir: wall 360.5 s (date +%s.%N around the run), XREPO_CI_VERDICT=INDETERMINATE, 0 sends. Worst case for the row: every DISAGREE row Recovers (3 reads, 2×60 s). deploy-drift-canary.mjs (one lane read, 120 s Recover + fetches) stays under it. Prior value 74 s (declaration-sync, 2026-10-02 forensic) predates Recover.",
-      "cron_lines": 43,
+      "cron_lines": 41,
       "source": "host-only",
       "verified_at": "2026-10-04",
       "owner_wave": "OPS-HOST-AUTO-REBOOT-SIGNAL1-PROMOTE-W1"
@@ -1808,6 +1806,29 @@
       "verified_at": "2026-12-20",
       "cron_match": [
         "ops/cron/aoe-loop.sh"
+      ]
+    },
+    {
+      "id": "paid-channels-report",
+      "host": "signal-1",
+      "events": [
+        "deploy",
+        "reboot"
+      ],
+      "script": "ops/cron/paid-channels-report.sh",
+      "container": "crypto-quant-signal-mcp-mcp-server-1",
+      "process_pattern": "dist/scripts/paid-channels-report",
+      "class": "safe-to-kill",
+      "reason": "A killed run loses nothing that the next day's run does not do again. Each correction of the payments table is one statement on one row, which Postgres stores whole or not at all, and every run compares the whole table with the channels' own records and writes what is left. The listings are only read. No page depends on a run that gave no record: the open items stay as they were.",
+      "max_runtime_s": 63,
+      "runtime_instrument": "MEASURED on signal-1, 2026-12-23: the script's own code in the app container without --execute, n=1, 50 s wall; +25%, rounded up = 63. Nearly all of it waits for Coinbase, Circle, okx.ai and our own endpoints. The script ends itself after 15 minutes.",
+      "cron_lines": 1,
+      "cron": "43 7 * * *",
+      "catchup_cmd": null,
+      "source": "repo",
+      "verified_at": "2026-12-23",
+      "cron_match": [
+        "ops/cron/paid-channels-report.sh"
       ]
     }
   ],

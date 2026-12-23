@@ -21,6 +21,7 @@
 #          OPS-BDIR-V3-PANEL-READINESS-W1 CH3 added aoe-1: its weekly B-DIR panel-readiness line
 #          would otherwise be host stdout again, unreadable without an SSH key.
 #   mirror repo audits/*preregistration*.md -> <vault>/Claude files/repo-preregistrations/
+#   page   the vault's canary-results.jsonl -> <vault>/Claude files/paid-channels-report.md
 #
 # ── WHY THE THIRD LEG LIVES HERE AND NOT IN A SCRIPT OF ITS OWN ─────────────────────────────
 # OPS-PREREG-VAULT-MIRROR-W1. Pre-registrations are committed to the REPO, so the PLANNING
@@ -58,10 +59,11 @@
 # `ALGOVAULT_TEST_GATE=warn`: one convention, not a second dialect.
 #
 # Usage:
-#   monitoring-results-sync.sh                 # push status.md, pull the results log, mirror preregs
+#   monitoring-results-sync.sh                 # push status.md, pull the results log, mirror preregs, draw the page
 #   monitoring-results-sync.sh push
 #   monitoring-results-sync.sh pull
 #   monitoring-results-sync.sh mirror
+#   monitoring-results-sync.sh page
 #   monitoring-results-sync.sh --self-test     # hermetic: no ssh, no scp, no host
 #   monitoring-results-sync.sh --show-config
 set -uo pipefail
@@ -362,6 +364,23 @@ do_mirror_prereg() {
   note "mirror: ${tok:-PREREG_MIRROR_VERDICT=<none>}"
 }
 
+# The page leg (OPS-PAID-CHANNELS-REPORT-W1): the vault page of the daily paid-channels report, drawn by a script with
+# a verdict of its own, as above. It comes after the pull, so that the page shows what this sync has just brought.
+PAID_CHANNELS_PAGE=${MONITORING_SYNC_PAID_CHANNELS_PAGE:-$REPO/ops/scripts/paid-channels-page.mjs}
+
+do_page() {
+  local out tok
+  out="$(node "$PAID_CHANNELS_PAGE" --results "$LOCAL_RESULTS" --out "$VAULT_ROOT/Claude files/paid-channels-report.md" 2>&1)"
+  tok="$(printf '%s\n' "$out" | sed -n 's/^PAID_CHANNELS_PAGE_VERDICT=//p' | tail -1)"
+  case "$tok" in
+    PASS) : ;;
+    FAIL) downgrade FAIL ;;
+    *)    downgrade INDETERMINATE ;;
+  esac
+  printf '%s\n' "$out" | sed '/^PAID_CHANNELS_PAGE_VERDICT=/d; s/^ */  page /'
+  note "page: PAID_CHANNELS_PAGE_VERDICT=${tok:-<none>}"
+}
+
 self_test() {
   local fails=0 ran=0 tmp
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/mrst.XXXXXX")" || { echo "SELF-TEST: FAIL (mktemp)"; return 1; }
@@ -559,6 +578,17 @@ STUB
   PREREG_MIRROR="$tmp/does-not-exist.sh" do_mirror_prereg >/dev/null
   t "an absent sibling is INDETERMINATE"  "$VERDICT" "INDETERMINATE"
   t "and it names the remediation"        "$(printf '%s\n' "${NOTES[@]}" | grep -c 'git checkout origin/main')" "1"
+
+  # The page leg maps its token the same way. With no script to run there is none.
+  for pair in "PASS:PASS" "FAIL:FAIL" "INDETERMINATE:INDETERMINATE"; do
+    echo "console.log('PAID_CHANNELS_PAGE_VERDICT=${pair%%:*}')" > "$tmp/stub-page.mjs"
+    VERDICT=PASS
+    PAID_CHANNELS_PAGE="$tmp/stub-page.mjs" do_page >/dev/null
+    t "a page ${pair%%:*} maps to sync ${pair##*:}" "$VERDICT" "${pair##*:}"
+  done
+  VERDICT=PASS
+  PAID_CHANNELS_PAGE="$tmp/does-not-exist.mjs" do_page >/dev/null
+  t "a page without a token is INDETERMINATE" "$VERDICT" "INDETERMINATE"
   VERDICT=PASS; NOTES=()
 
   # The verdict ladder never upgrades.
@@ -607,8 +637,8 @@ STUB
 
   # VACUITY floor (OPS-HOST-KERNEL-REBOOT-W5): the suite is constructed HERE, so a run that stops
   # executing scenarios must not report a pass. Set to the actual count; raise it with new cases.
-  if [ "$ran" -lt 70 ]; then
-    echo "SELF-TEST: INDETERMINATE (only $ran assertions ran, floor 70)"
+  if [ "$ran" -lt 74 ]; then
+    echo "SELF-TEST: INDETERMINATE (only $ran assertions ran, floor 74)"
     echo "MONITORING_RESULTS_SYNC_VERDICT=INDETERMINATE"
     return 3
   fi
@@ -631,7 +661,7 @@ for a in "$@"; do
                      "$HOST" "$REMOTE_RESULTS" "$LOCAL_STATUS" "$LOCAL_RESULTS" "$VAULT_ROOT" "$PULL_LABELS"
                    for l in $PULL_LABELS; do printf 'PULL[%s]=%s\n' "$l" "$(resolve_pull_host "$l")"; done; exit 0 ;;
     --fail-open)   FAIL_OPEN=1 ;;
-    push|pull|mirror|both) MODE="$a" ;;
+    push|pull|mirror|page|both) MODE="$a" ;;
     *) echo "unknown argument: $a" >&2; echo "MONITORING_RESULTS_SYNC_VERDICT=INDETERMINATE"; exit 3 ;;
   esac
 done
@@ -639,6 +669,7 @@ done
 [ "$MODE" = both ] || [ "$MODE" = push ] && do_push
 [ "$MODE" = both ] || [ "$MODE" = pull ] && do_pull
 [ "$MODE" = both ] || [ "$MODE" = mirror ] && do_mirror_prereg
+[ "$MODE" = both ] || [ "$MODE" = page ] && do_page
 
 for n in "${NOTES[@]:-}"; do [ -n "$n" ] && echo "  $n"; done
 echo "MONITORING_RESULTS_SYNC_VERDICT=$VERDICT"
