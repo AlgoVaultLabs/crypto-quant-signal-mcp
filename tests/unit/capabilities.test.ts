@@ -93,18 +93,20 @@ describe('ONE perp default + ONE timeframe set across the public schemas (ARCH-M
     // OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02, ruling Q3): every coin/asset property also carries the ONE
     // coin identity as its `pattern`. It is asserted here, then set back with the enum, so these hashes
     // still prove that nothing else moved.
+    // OPS-X402-COINBASE-TEXT-LIMIT-W1 re-recorded get_trade_signal, scan_funding_arb, get_market_regime and
+    // get_support_resistance_zones: only their `description` changed, to fit Coinbase's 500-character limit.
     const { createHash } = await import('node:crypto');
     const { BAZAAR_ROUTES } = await import('../../src/lib/x402-bazaar.js');
     const { COIN_PATTERN } = await import('../../src/lib/coin-identity.js');
     const AT_BASE: Record<string, string> = {
-      get_trade_signal: '6f5332b6f18ee170c83d000d25b9d1f3202540041f2fb7df8fa2c4ab024bd890',
-      scan_funding_arb: '98de612c859785f5c06ceb728fc71495eb4f9db2ea332a301f2b274f580e723a',
-      get_market_regime: 'ad78cb480158b9df3daf9ba9a629ed21b11da376125e9920d66af02a1cac4f3c',
+      get_trade_signal: '7412ac7ffa1d51a32d9a8e33b09fe144e85185df8ec1b2089107bc88d55407c0',
+      scan_funding_arb: 'e2c225ef5ad87f49183c88d6ff6afda5210b6cdc4a2705409bcaaf762a7eeef0',
+      get_market_regime: '566aeaf76c56bdad253f344420bfe7751f06d2f767dafd2fad3369f5105a9fce',
       scan_trade_calls: '4267e376d152ac4c374b8f9229603d07cf5603e9132699dc687870c927d6de07',
       get_equity_call: '17024d6b869616e5002d5a1d44c5d6749fd6f4713075337b4f90219d2025a2a0',
       get_equity_regime: '633939660fa036c06ecd03c35d579afedaa114299210feab6c71043c903dd6d5',
       pre_trade_check: 'cf2ff340b498e4471d5209784bb4346b173a3870743bfadabc75bb66359e9aff',
-      get_support_resistance_zones: 'b114bbf1e5da46753c77ded095ff74b7f52aaacef70c5dd83338bd1bd5592c5e',
+      get_support_resistance_zones: '67688ac29000bb2e4f9fa772b6e264454b7a4b62278839e50d6ce7bf78482830',
     };
     const now: Record<string, string> = {};
     let stamped = 0;

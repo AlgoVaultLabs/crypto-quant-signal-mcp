@@ -32,7 +32,7 @@
 import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
 import { PROMOTED_VENUE_IDS } from './capabilities.js';
 import { PUBLIC_VENUE_IDS, PRE_TRADE_CHECK_PARAM_DECL, SR_ZONES_TIMEFRAMES, SR_ZONES_VENUES, REGIME_TIMEFRAMES } from './tool-param-schema.js';
-import { servedDescription } from './feature-registry.js';
+import { betaMarked, isBetaTool } from './feature-registry.js';
 // OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity, stamped on every REST twin below.
 import { COIN_PATTERN } from './coin-identity.js';
 import {
@@ -177,13 +177,29 @@ function stampCoinPatterns<T extends Record<string, BazaarRouteSpec>>(routes: T)
 }
 
 /**
+ * The longest `resource.description` Coinbase accepts, in characters. Its facilitator refuses to verify or settle a payment
+ * whose text is longer, so a tool over this cannot be paid for through it.
+ * Source: https://docs.cdp.coinbase.com/x402/seller/get-discovered (OPS-X402-COINBASE-TEXT-LIMIT-W1).
+ * Held by tests/x402-bazaar-forward-stability.test.ts (every declared text) and tests/x402-http-routes.test.ts (every served page).
+ */
+export const BAZAAR_DESCRIPTION_MAX = 500;
+
+/**
+ * get_support_resistance_zones' payment-page text: the served text without its last-but-one sentence, which would take it over
+ * BAZAAR_DESCRIPTION_MAX. Every sentence here stands word for word in GET_SR_ZONES_DESCRIPTION, and the ` (Beta)` mark is never
+ * part of it (tests/unit/sr-zones-x402.test.ts).
+ */
+export const BAZAAR_SR_ZONES_DESCRIPTION =
+  'Returns support and resistance zones for one coin on one venue\'s perpetuals, such as Binance, Bybit or OKX, for one to three timeframes. Read-only. Per timeframe: up to 3 support and 3 resistance zones, ranked outward from price, each with its low and high, distance from price, bars touched in the last 90, tests in the last 30, last touch, and whether it flipped between support and resistance after two closes through it. Use with get_trade_call or get_market_regime for the same coin.';
+
+/**
  * The paid, discoverable tools. Keys MUST match TOOL_PRICING in x402.ts.
  */
 export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns({
   get_trade_signal: {
     toolName: 'get_trade_signal',
     description:
-      'Returns a composite BUY / SELL / HOLD verdict for a perpetual-futures market — with a 0–100 confidence score, the current market regime, live price, and multi-factor reasoning (funding-rate, open-interest change, 24h volume, trend persistence, breakout state) — computed on demand across major CEX and perp-DEX venues. Read-only analytical output, informational only. Verdict accuracy is independently auditable via a Merkle-anchored, on-chain track record on Base. Use when an agent needs a single actionable verdict for one market; on a HOLD it also returns the nearest higher-confidence setups so the agent can route elsewhere. For a whole-board scan of many markets at once use `scan_trade_calls`; for regime context only use `get_market_regime`.',
+      'Returns a composite BUY / SELL / HOLD verdict for a perpetual-futures market across major CEX and perp-DEX venues, with a 0–100 confidence score, market regime, live price, and multi-factor reasoning (funding-rate, open-interest change, 24h volume, trend persistence, breakout state). Read-only, informational only. Verdict accuracy is auditable via a Merkle-anchored, on-chain track record on Base. Use when an agent needs a single verdict for one market; for many markets use `scan_trade_calls`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -230,7 +246,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
   scan_funding_arb: {
     toolName: 'scan_funding_arb',
     description:
-      'Returns a ranked list of cross-venue funding-rate arbitrage opportunities: in one call it scans hundreds of perpetual-futures pairs and surfaces those whose funding spread between venues exceeds a caller-set basis-point threshold. Each opportunity returns the per-venue funding rates, the best long/short venue pair, the spread in bps, the annualized capture, a conviction grade, and the next funding times. Read-only market scan, informational only. Use when an agent is hunting market-neutral funding spreads; for a directional verdict on a single market use `get_trade_signal`.',
+      'Returns a ranked list of cross-venue funding-rate arbitrage opportunities: in one call it scans hundreds of perpetual-futures pairs and surfaces those whose funding spread between venues exceeds a caller-set basis-point threshold. Each returns the per-venue funding rates, the best long/short venue pair, the spread in bps, the annualized capture, a conviction grade, and the next funding times. Read-only, informational only. Use when an agent is hunting market-neutral funding spreads.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -280,7 +296,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
   get_market_regime: {
     toolName: 'get_market_regime',
     description:
-      'Returns a market-regime classification for a perpetual-futures market — the regime (e.g. TRENDING_UP / TRENDING_DOWN / RANGING) with a 0–100 confidence, ADX-based trend metrics (strength, slope), volatility state, price structure, and cross-venue funding sentiment — plus a plain-language summary of the regime (e.g. trending vs mean-reverting context). Read-only classifier, informational only. Use when an agent needs regime context before acting; for an actual BUY / SELL / HOLD verdict use `get_trade_signal`.',
+      'Returns a market-regime classification for a perpetual-futures market — the regime (e.g. TRENDING_UP / TRENDING_DOWN / RANGING) with a 0–100 confidence, ADX-based trend metrics (strength, slope), volatility state, price structure, and cross-venue funding sentiment — plus a plain-language summary of the regime. Read-only classifier, informational only. Use when an agent needs regime context before acting; for an actual BUY / SELL / HOLD verdict use `get_trade_signal`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -443,14 +459,15 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
     },
   },
 
-  // SR-ZONES-W2 CH3: support and resistance zones, flat $0.02 per served call. The description is the SERVED one
-  // (the §0 copy plus the registry's Beta mark), so graduating the tool is still a one-flag edit. The input schema is
+  // SR-ZONES-W2 CH3: support and resistance zones, flat $0.02 per served call. The description is the shorter
+  // BAZAAR_SR_ZONES_DESCRIPTION, because the served one is over Coinbase's limit; its Beta mark still comes from the registry
+  // flag, so graduating the tool is still a one-flag edit. The input schema is
   // the served tools/list schema built from the constants its zod schema reads (tests/unit/sr-zones-x402.test.ts holds
   // the two equal); it is also this route's validator, so a body tools/list refuses is refused here before any claim.
   // The output example is a subset of the documented production response (BTC 1d, 2026-11-16, served edges).
   get_support_resistance_zones: {
     toolName: 'get_support_resistance_zones',
-    description: servedDescription('get_support_resistance_zones')!,
+    description: betaMarked(BAZAAR_SR_ZONES_DESCRIPTION, isBetaTool('get_support_resistance_zones')),
     inputSchema: {
       type: 'object',
       properties: {

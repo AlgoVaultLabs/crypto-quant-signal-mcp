@@ -239,6 +239,28 @@ describe('x402 HTTP routes — paywall + listing channel (R2, R3, item K)', () =
       expect(decoded.extensions?.bazaar?.info?.input?.type).toBe('http');
     }
   });
+
+  it("every mounted payment page, the alias included, serves a description within Coinbase's length limit", async () => {
+    // OPS-X402-COINBASE-TEXT-LIMIT-W1: the header is what Coinbase's facilitator reads, and it refuses to verify or settle
+    // a payment whose text is over the limit. This loops over what was MOUNTED, so a new paid route is covered unasked.
+    const { BAZAAR_DESCRIPTION_MAX } = await import('../src/lib/x402-bazaar.js');
+    expect(BAZAAR_DESCRIPTION_MAX).toBe(500);
+    const mounted = await bootApp({ facilitator: 'cdp', bazaar: 'true' });
+    expect(mounted).toContain('/x402/get_trade_call');
+    const tooLong: string[] = [];
+    for (const route of mounted) {
+      const res = await fetch(`${baseUrl}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      expect(res.status, route).toBe(402);
+      const { resource } = JSON.parse(Buffer.from(res.headers.get('payment-required') ?? '', 'base64').toString('utf8')) as {
+        resource: { description: string };
+      };
+      expect(resource.description, route).toBeTruthy();
+      const chars = resource.description.length;
+      const bytes = Buffer.byteLength(resource.description, 'utf8');
+      if (chars > BAZAAR_DESCRIPTION_MAX || bytes > BAZAAR_DESCRIPTION_MAX) tooLong.push(`${route}: ${chars} characters, ${bytes} bytes`);
+    }
+    expect(tooLong).toEqual([]);
+  });
 });
 
 describe('x402 HTTP routes — handler parity (R1: same core fn + args as MCP)', () => {

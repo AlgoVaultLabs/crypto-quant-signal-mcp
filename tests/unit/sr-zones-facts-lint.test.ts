@@ -1,7 +1,7 @@
 /**
  * SR-ZONES-W1 AC1.4 — the facts-only lint. get_support_resistance_zones states where zones are; it never says what price will do.
  * Every string literal under src/lib/sr-zones/** and in the handler src/tools/get-sr-zones.ts (unserved reasons, the
- * refusal message and suggested_action — R6 #11), the tool description and its param strings, and the
+ * refusal message and suggested_action — R6 #11), the tool description, its shorter payment-page text and its param strings, and the
  * summary on each of the last 365 fixture candles must match none of FORBIDDEN (ORDER left the response, R7; NOTE, R8). scripts/sr-zones-smoke.mjs runs the
  * same pattern over live responses; a test below pins the two patterns equal.
  *
@@ -26,6 +26,7 @@ import {
   PARAM_DESC_SR_ZONES_TIMEFRAMES,
   PARAM_DESC_SR_ZONES_VENUE,
 } from '../../src/tool-descriptions.js';
+import { BAZAAR_SR_ZONES_DESCRIPTION } from '../../src/lib/x402-bazaar.js';
 import { loadBtcFixture } from './sr-zones-helpers.js';
 
 const FORBIDDEN =
@@ -136,7 +137,7 @@ describe('SR-ZONES-W1 AC1.4 — facts lint: emitted strings', () => {
     );
     expect(PARAM_DESC_SR_ZONES_COIN).toBe('Coin symbol, e.g. BTC or ETH.');
     expect(PARAM_DESC_SR_ZONES_TIMEFRAMES).toBe('One to three candle timeframes, e.g. ["1h", "4h"]. One result per timeframe.');
-    for (const s of [GET_SR_ZONES_DESCRIPTION, PARAM_DESC_SR_ZONES_COIN, PARAM_DESC_SR_ZONES_TIMEFRAMES, PARAM_DESC_SR_ZONES_VENUE]) {
+    for (const s of [GET_SR_ZONES_DESCRIPTION, BAZAAR_SR_ZONES_DESCRIPTION, PARAM_DESC_SR_ZONES_COIN, PARAM_DESC_SR_ZONES_TIMEFRAMES, PARAM_DESC_SR_ZONES_VENUE]) {
       expect(s.match(FORBIDDEN)).toBeNull();
     }
   });

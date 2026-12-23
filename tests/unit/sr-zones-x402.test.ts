@@ -4,7 +4,8 @@
  *   1. The row and its projections: `channels.httpX402` true and `x402.basePriceUsd` 0.02 (bot, webhook, a2mcp, acp
  *      off); TOOL_PRICING, HTTP_TOOLS and the Bazaar declaration follow. The Bazaar input schema IS the published
  *      validator for `/x402/get_support_resistance_zones`, so it must equal the served tools/list schema; its description is the
- *      served one (Beta mark included) and its output example is a subset of the documented production response.
+ *      shorter BAZAAR_SR_ZONES_DESCRIPTION plus the Beta mark, every sentence of it from the served one (Coinbase's length
+ *      limit, OPS-X402-COINBASE-TEXT-LIMIT-W1), and its output example is a subset of the documented production response.
  *   2. AC3.1, end to end through the REAL handler, pipeline, route and settle decision (venue and SDK faked, as in
  *      x402-settle-gate): unpaid → 402 at "20000" ($0.02); a proof below the price → 402, nothing served; a paid call
  *      serving 1 of 3 timeframes → 200 and ONE settle of the $0.02 requirement; a paid call serving none → its refusal,
@@ -23,10 +24,11 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
 import ts from 'typescript';
-import { getFeature, servedDescription } from '../../src/lib/feature-registry.js';
+import { getFeature } from '../../src/lib/feature-registry.js';
 import { TOOL_PRICING } from '../../src/lib/x402.js';
 import { HTTP_TOOLS } from '../../src/lib/x402-http-routes.js';
-import { BAZAAR_ROUTES, FORBIDDEN_BAZAAR_TOKENS } from '../../src/lib/x402-bazaar.js';
+import { BAZAAR_ROUTES, BAZAAR_SR_ZONES_DESCRIPTION, FORBIDDEN_BAZAAR_TOKENS } from '../../src/lib/x402-bazaar.js';
+import { GET_SR_ZONES_DESCRIPTION } from '../../src/tool-descriptions.js';
 import { intervalMsFor } from '../../src/lib/candle-guard.js';
 import type { Candle } from '../../src/types.js';
 import { runRules, strip, stripTypeBlocks } from '../../scripts/check-credential-outcome-conformance.mjs';
@@ -77,12 +79,19 @@ describe('SR-ZONES-W2 CH3 — the registry row prices get_support_resistance_zon
     expect(BAZAAR_ROUTES.get_support_resistance_zones?.toolName).toBe('get_support_resistance_zones');
   });
 
-  it('the Bazaar description is the served description, Beta mark included, and leaks nothing', () => {
+  it('the Bazaar description is the shorter text plus the Beta mark, and leaks nothing', () => {
     const spec = BAZAAR_ROUTES.get_support_resistance_zones!;
-    expect(spec.description).toBe(servedDescription('get_support_resistance_zones'));
-    expect(spec.description.endsWith(' (Beta)')).toBe(true);
+    expect(spec.description).toBe(`${BAZAAR_SR_ZONES_DESCRIPTION} (Beta)`);
     const all = JSON.stringify(spec).toLowerCase();
     for (const t of FORBIDDEN_BAZAAR_TOKENS) expect(all).not.toContain(t);
+  });
+
+  it('every sentence of the shorter text is a sentence of the served one, word for word', () => {
+    const sentences = (text: string) => text.split(/(?<=\.) (?=[A-Z])/);
+    const served = sentences(GET_SR_ZONES_DESCRIPTION);
+    const short = sentences(BAZAAR_SR_ZONES_DESCRIPTION);
+    expect(short).toHaveLength(4);
+    expect(short.filter((s) => !served.includes(s))).toEqual([]);
   });
 
   it('the Bazaar input schema (the /x402 validator) equals the served tools/list schema', async () => {
@@ -315,7 +324,7 @@ describe('SR-ZONES-W2 AC3.1 — POST /x402/get_support_resistance_zones, end to 
     const body = await res.json() as { accepts: Array<{ amount: string }>; resource: { url: string; description: string } };
     expect(body.accepts.map((a) => a.amount)).toEqual(['20000']);
     expect(body.resource.url.endsWith('/x402/get_support_resistance_zones')).toBe(true);
-    expect(body.resource.description).toBe(servedDescription('get_support_resistance_zones'));
+    expect(body.resource.description).toBe(`${BAZAAR_SR_ZONES_DESCRIPTION} (Beta)`);
     await tick();
     expect(settled).toEqual([]);
   });
