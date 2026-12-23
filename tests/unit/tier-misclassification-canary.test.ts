@@ -47,7 +47,7 @@ describe('owed-read-listing-truth-30d.py --self-test', () => {
   it('passes, two-way, with its vacuity floor met', { timeout: 30_000 }, async () => {
     const stdout = await output('python3', [READ, '--self-test']);
     expect(stdout.match(/^SELF_TEST_VERDICT=\w+/m)?.[0], stdout.split('\n').filter((l) => l.includes('FAIL')).join('\n')).toBe('SELF_TEST_VERDICT=PASS');
-    expect(Number(stdout.match(/SELF_TEST_VERDICT=PASS — (\d+) checks/)?.[1])).toBeGreaterThanOrEqual(43);
+    expect(Number(stdout.match(/SELF_TEST_VERDICT=PASS — (\d+) checks/)?.[1])).toBeGreaterThanOrEqual(51);
   });
 });
 
@@ -81,6 +81,9 @@ describe('the judge’s own lines, through the canary and the real pager', () =>
   const records = () => readFileSync(join(dir, 'own.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
   const read: ListingRead = { unread: [], refused: [], unreached: [], hl: null };
+  /** A day on which that could not be read, and nothing is wrong with the rest. */
+  const without = (what: string) => evaluateTotality(buildAssetClassSnapshot({ OKX: [venueRecord('OKX', 'BTC-USDT-SWAP', '1')] }), 'skip',
+    { ...read, unread: [[what, 'HTTP 503']] }).lines;
   /** A day on which these labels, on one coin each, mean nothing to anybody. */
   const judged = (...labels: string[]) => evaluateTotality(buildAssetClassSnapshot({
     OKX: [venueRecord('OKX', 'BTC-USDT-SWAP', '1'), ...labels.map((label, i) => venueRecord('OKX', `FOO${i}-USDT-SWAP`, label))],
@@ -122,11 +125,13 @@ describe('the judge’s own lines, through the canary and the real pager', () =>
     const day = (n: number) => new Date(Date.UTC(2026, 11, 25 + n)).toISOString().slice(0, 10);
     const judge30 = () => output('python3', [READ, '--run', '--now', String(Date.UTC(2027, 0, 25, 9) / 1000)],
       { ...clean, TIER_CANARY_OWN_LOG: join(dir, 'own.jsonl') }, JSON.stringify({ install_at: `${day(1)}T09:00:00Z` }));
-    for (let n = 1; n <= 30; n++) await run(day(n), n < 5 || n > 20 ? judged() : judged('zz'));
+    // One list missing on two days: neither proves anything about its contracts. The totals missing on two: the second is a day.
+    const gaps = new Map([[22, 'GATE'], [23, 'GATE'], [25, 'PUBLIC_TOTALS'], [26, 'PUBLIC_TOTALS']]);
+    for (let n = 1; n <= 30; n++) await run(day(n), gaps.has(n) ? without(gaps.get(n)!) : n < 5 || n > 20 ? judged() : judged('zz'));
     const held = await judge30();
     expect(held).toContain('OWED_READ_VERDICT=PASS');
     expect(JSON.parse(held.match(/^OWED_READ_METRICS=(.*)$/m)![1])).toMatchObject({
-      days: 30, verdicts: { PASS: 14, FAIL: 16 }, pages: 2, keys_paged: 1, labels_new: { paged: 1 },
+      days: 27, verdicts: { PASS: 10, FAIL: 18, INDETERMINATE: 2 }, pages: 4, keys_paged: 3, labels_new: { paged: 1 },
     });
 
     const snapshot = buildAssetClassSnapshot({ OKX: [venueRecord('OKX', 'BTC-USDT-SWAP', '1')] });

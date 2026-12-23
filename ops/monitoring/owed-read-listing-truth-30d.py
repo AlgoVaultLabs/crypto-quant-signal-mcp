@@ -11,7 +11,7 @@ while it is due, and it prints
 
 ── THE RULE (pre-registered in the wave's spec, CH3 — this file implements it, never retunes it) ──
 Judged are the records of the 30 days after install_at.
-  PASS           at least 27 days have a record with PASS or FAIL, and all three hold:
+  PASS           at least 27 days have a record with PASS or FAIL that read every exchange, and all three hold:
                    refused   every record counts 0 refused contracts
                    paged     no key was paged more than twice (`<key>@7d` is the second page of `<key>`)
                    labels    every label new in those days settled itself (or is gone), or its finding was paged
@@ -19,7 +19,9 @@ Judged are the records of the 30 days after install_at.
   INDETERMINATE  fewer days, a file that cannot be read, anchors that are not this read's, 30 days not over.
 
 How the rule reads what it does not spell out:
-  * A record that did not count the refused contracts proves nothing about them: its day does not count.
+  * A record that did not read an exchange's lists (its `unread` names anything but PUBLIC_TOTALS), or did not count
+    the refused contracts, proves nothing about them: its day does not count, whatever its verdict. It can still break
+    the read: a contract it did see refused, a third page, a label without an answer. (Ruled before the first record.)
   * A page the pager acknowledged for no key comes again every day: all of those count as one key.
   * A label's answer may come after the 30 days: records up to now are read for it. One still without an answer within
     LABEL_DUE_S of its first sighting is not broken yet, only not answered: INDETERMINATE, retried hourly.
@@ -61,6 +63,7 @@ LOG_DEFAULT = "/var/lib/algovault-monitoring/tier-misclassification-results.json
 CANARY = "tier-misclassification"
 SECOND = "@7d"
 NO_KEY = "(a page without a key)"
+TOTALS = "PUBLIC_TOTALS"                        # the one thing in `unread` that is no exchange and lists no contract
 SETTLED = ("word", "vote", "held", "closed")
 OPEN = ("waiting", "finding")
 
@@ -119,7 +122,8 @@ def one_record(line):
         ok = (r["canary"] == CANARY and r["verdict"] in EXIT_FOR and isinstance(m, dict) and ISO_Z.match(r["at"])
               and all(isinstance(k, str) for k in m.get("paged", []))
               and all(isinstance(x["label"], str) and x["how"] in SETTLED + OPEN for x in m.get("labels", []))
-              and type(m.get("refused")) in (int, type(None)) and isinstance(m.get("dropped", {}), dict))
+              and type(m.get("refused")) in (int, type(None)) and isinstance(m.get("unread", []), list)
+              and isinstance(m.get("dropped", {}), dict))
         if ok:
             return dict(r, epoch=iso_epoch(r["at"]))
     except (ValueError, KeyError, TypeError):
@@ -141,6 +145,12 @@ def read_records(env=None):
 
 
 # ── the read ─────────────────────────────────────────────────────────────────────────────────
+
+def full_day(record):
+    """Whether this run judged every exchange's contracts. A record that does not say what it could not read did not."""
+    m = record["metrics"]
+    return record["verdict"] in ("PASS", "FAIL") and type(m.get("refused")) is int and set(m.get("unread", ["?"])) <= {TOTALS}
+
 
 def paged_keys(record):
     """The finding of each page this run sent."""
@@ -190,7 +200,7 @@ def run(now, anchors_json, env=None):
         records, replaced = read_records(env)
         metrics["log"] = "replaced" if replaced else "default"
         window = [r for r in records if start <= r["epoch"] < end]
-        days = {r["at"][:10] for r in window if r["verdict"] in ("PASS", "FAIL") and type(r["metrics"].get("refused")) is int}
+        days = {r["at"][:10] for r in window if full_day(r)}
         refused = ["%s: %d" % (r["at"][:10], r["metrics"]["refused"]) for r in window if r["metrics"].get("refused")]
         pages = Counter(k for r in window for k in paged_keys(r))
         often = sorted(k for k, n in pages.items() if n > PAGES_MAX)
@@ -206,7 +216,7 @@ def run(now, anchors_json, env=None):
         if broken:
             return "FAIL", dict(metrics, reason=fold("; ".join(broken)))
         if len(days) < DAYS_MIN:
-            raise Unread("only %d of the 30 days have a record that judged the lists, %d needed" % (len(days), DAYS_MIN))
+            raise Unread("only %d of the 30 days have a record that judged every exchange, %d needed" % (len(days), DAYS_MIN))
         if partial:
             raise Unread("the record of %s had to drop what this read judges" % ", ".join(partial[:SHOWN]))
         if not_yet:
@@ -246,7 +256,7 @@ def main(argv=None):
 # ── Self-test (hermetic: the records are a temp file; nothing reads /var/lib) ──────────────────────────
 
 # Floor = the measured check count, so removing any scenario trips it.
-_SELF_TEST_MIN_CHECKS = 43
+_SELF_TEST_MIN_CHECKS = 51
 
 
 def self_test():
@@ -274,7 +284,12 @@ def self_test():
     def day(n, verdict="PASS", refused=0, **metrics):
         """The run at 13:23:05Z on day n after the install (1..30 are inside the 30 days)."""
         return {"at": utc_iso(INSTALL + 19_385 + (n - 1) * 86_400), "host": "h", "canary": "tier-misclassification",
-                "verdict": verdict, "exit_code": 0, "metrics": dict({"refused": refused, "paged": [], "labels": []}, **metrics)}
+                "verdict": verdict, "exit_code": 0,
+                "metrics": dict({"refused": refused, "unread": [], "paged": [], "labels": []}, **metrics)}
+
+    def without(what, days, **metrics):
+        """These days as FAIL records of a run that could not read `what`, and all the same counts 0 refused contracts."""
+        return [day(i, "FAIL", unread=what, **metrics) for i in days]
 
     def judged(*changed, n=30, now=END + 1_620, anchors=A, tail=""):
         """n clean days, with these records in place of their own days."""
@@ -333,6 +348,16 @@ def self_test():
           lambda: judged(day(27, "FAIL"), n=27)[0] == "PASS" and judged(day(27, "INDETERMINATE"), n=27)[0] == "INDETERMINATE")
     check("a record that did not count the refused contracts is no day",
           lambda: judged(day(27, "FAIL", refused=None), n=27)[0] == "INDETERMINATE")
+    check("a day on which one exchange was not read is no day, though its record counts 0 refused: 29 such days",
+          lambda: said(judged(*without(["GATE"], range(2, 31))), "INDETERMINATE", "only 1 "))
+    check("the same 29 days without the public totals are days: those are no exchange",
+          lambda: (lambda r: (r[0], r[1]["days"]) == ("PASS", 30))(judged(*without(["PUBLIC_TOTALS"], range(2, 31)))))
+    check("27 full days and 3 with an unread exchange are enough", lambda: judged(*without(["GATE"], (4, 5, 6)))[0] == "PASS")
+    check("26 and 4 are not", lambda: said(judged(*without(["GATE"], (4, 5, 6, 7))), "INDETERMINATE", "only 26"))
+    check("no list read at all, an exchange besides the totals, or a record that does not say what it read: no day either",
+          lambda: all(said(judged(*days), "INDETERMINATE", "only 26") for days in (
+              without(["ALL"], (4, 5, 6, 7)), without(["GATE", "PUBLIC_TOTALS"], (4, 5, 6, 7)),
+              [dict(day(i, "FAIL"), metrics={"refused": 0}) for i in (4, 5, 6, 7)])))
     check("two records of one day are one day",
           lambda: said(judged(dict(day(26), at=day(26)["at"][:11] + "15:00:00Z"), n=26), "INDETERMINATE", "only 26"))
     check("a record before the install or after the 30 days is no day",
@@ -343,6 +368,8 @@ def self_test():
     # refused
     check("FAIL: one refused contract on one day",
           lambda: said(judged(day(9, "FAIL", refused=1)), "FAIL", "refused contracts on 1 run"))
+    check("FAIL: a refused contract on a day with an unread exchange",
+          lambda: said(judged(day(9, "FAIL", refused=1, unread=["GATE"])), "FAIL", "refused contracts on 1 run"))
     check("a broken condition is FAIL on fewer than 27 days too",
           lambda: judged(day(9, "FAIL", refused=1), n=12)[0] == "FAIL")
 
@@ -353,6 +380,8 @@ def self_test():
     check("FAIL: a third page of the same key, and the metrics name it",
           lambda: (lambda r: said(r, "FAIL", "1 key(s) paged more than 2") and r[1]["paged_too_often"] == {K: 3})(
               judged(day(1, "FAIL", paged=[K]), day(8, "FAIL", paged=[K + "@7d"]), day(20, "FAIL", paged=[K]))))
+    check("FAIL: …also when an exchange was unread on the days of the pages",
+          lambda: said(judged(*without(["GATE"], (1, 8, 20), paged=[K])), "FAIL", "1 key(s) paged more than 2"))
     check("three pages of three keys pass",
           lambda: judged(*[day(i, "FAIL", paged=[K + str(i)]) for i in (1, 2, 3)])[0] == "PASS")
     check("a page before the install does not count", lambda: judged(
@@ -376,6 +405,8 @@ def self_test():
     check("FAIL: a new label's finding was never paged, and the metrics name the label",
           lambda: (lambda r: said(r, "FAIL", "1 new label(s)") and r[1]["labels_unanswered"] == ["OKX|zz"])(
               judged(day(5, "FAIL", labels=label("OKX|zz", "finding", L)))))
+    check("FAIL: …also when an exchange was unread on the label's day",
+          lambda: said(judged(*without(["GATE"], (5,), labels=label("OKX|zz", "finding", L))), "FAIL", "1 new label(s)"))
     check("another key's page is no answer",
           lambda: judged(day(5, "FAIL", labels=label("OKX|zz", "finding", L), paged=[K]))[0] == "FAIL")
     check("FAIL: a new label that waits for a list and never settles",
@@ -401,6 +432,7 @@ def self_test():
           lambda: all(said(judged(tail=t), "INDETERMINATE", "not a record") for t in (
               '{"at": "2026-12', "[]\n", "{}\n", json.dumps(dict(day(3), canary="x")) + "\n",
               json.dumps(dict(day(3), verdict="OK")) + "\n", json.dumps(day(3, refused="0")) + "\n",
+              json.dumps(day(3, unread="PUBLIC_TOTALS")) + "\n",
               json.dumps(day(3, labels=label("OKX|zz", "guessed"))) + "\n")))
     v3, m3 = run(END, A, {LOG_ENV: os.path.join(tmp, "absent")})
     check("a file that cannot be opened is INDETERMINATE", lambda: v3 == "INDETERMINATE" and "could not be read" in m3["reason"])
