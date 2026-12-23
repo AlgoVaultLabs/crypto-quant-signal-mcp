@@ -730,7 +730,7 @@ export interface VenueLedger {
 
 export interface AssetClassLedger {
   probedAt: number;
-  /** Field venues whose fetch failed this build. */
+  /** Field venues without a list this build: the fetch failed, or it came back empty. */
   failed: ExchangeId[];
   /** Every label: what it means, what settled it, and what the other venues' lists say about its coins. */
   labels: SettledLabel[];
