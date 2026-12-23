@@ -1,4 +1,11 @@
 {
-  "attempt": 0,
-  "rows": {}
+  "attempt": 1,
+  "rows": {
+    "kimi": {
+      "state": "safe",
+      "since": "2026-12-23",
+      "why": "a planned one-day test",
+      "sourceGone": false
+    }
+  }
 }
