@@ -1061,6 +1061,39 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
       await refused('BB', 'BBSTOCK');
     });
 
+    it.each([
+      ['200 of the 231 coins, without the older BB', 'standard', 200, { BB: '2026-01-22T15:00', 'xyz:BB': '2026-05-26T19:00' }, 'BB', ['BB', 'xyz:BB']],
+      ['80 of the 160 stocks, without the older xyz:BB', 'xyz', 80, { BB: '2026-12-20T09:00', 'xyz:BB': '2026-05-26T19:00' }, 'xyz:BB', ['xyz:BB', null]],
+    ] as [string, 'standard' | 'xyz', number, Record<string, string>, string, (string | null)[]][])('a first list that came half-filled makes nobody a newcomer in the next one (%s)', async (_what, dex, first, starts, older, meaning) => {
+      fillTo(230);
+      list(['BB'], [...Array.from({ length: 157 }, (_, i) => `xyz:S${i}`), 'xyz:BB'], Object.fromEntries(Object.entries(starts).map(([m, iso]) => [m, at(iso)])));
+      const whole = hl[dex];
+      expect([hl.standard.length, hl.xyz.length, whole.at(-1)]).toEqual([231, 160, older]);
+      hl.firstFunding[older] = hl500;
+      hl[dex] = whole.slice(0, first);
+      clock('2026-12-22T10:50');
+      await listHlMarkets();
+      hl[dex] = whole;
+      clock('2026-12-22T11:50');
+      await refused('BB', 'BBSTOCK');
+      hl.firstFunding[older] = at(starts[older]);
+      clock('2026-12-22T11:51');
+      expect(await bb()).toEqual(meaning);
+    });
+
+    it.each([[20, false], [21, true]])('HL adds a few markets at a time: in a list that grew by %i, a newcomer whose start is unread takes the names along: %s', async (grown, refuses) => {
+      const fresh = ['BB', ...Array.from({ length: grown - 1 }, (_, i) => `NEW${i}`)];
+      listBb({ BB: hl500 });
+      list(fresh.slice(1), []);
+      const listed = before(...fresh);
+      clock('2026-12-22T10:50');
+      await listHlMarkets();
+      listed();
+      clock('2026-12-22T11:50');
+      if (refuses) await refused('BB', 'BBSTOCK');
+      else expect(await bb()).toEqual(['xyz:BB', null]);
+    });
+
     it.each([['BB', 'xyz:BB'], ['xyz:BB', 'BB']])('two newcomers that start in one hour, read one after the other: neither has the name in between (%s first)', async (first, second) => {
       listBb({ [first]: noRecord, [second]: hl500 });
       const listed = before('BB', 'xyz:BB');

@@ -219,11 +219,12 @@ export function _resetHyperliquidMetaCache(): void {
 //     while HL flags the market: once it trades its start is open again, or of two that started in one hour the one read
 //     first would keep the name. A first funding record never changes, so it is read once per process, and for shared
 //     names only.
-//     A LOOK (OPS-VENUE-NAME-REACH-W1 CH1). A market seen not started, or missing from the last whole list of its dex,
-//     started after that moment. So a rival whose own first record is older keeps the name while HL does not answer for
-//     the newcomer: without it one newcomer left both names refused for as long as HL's record reads failed. HL's record
-//     decides as soon as it is read, and no caller waits for that. A list that failed is no look, two that may have
-//     started in one hour are refused as before, and a restart forgets every look.
+//     A LOOK (OPS-VENUE-NAME-REACH-W1 CH1). A market seen not started, or missing from the last list of its dex, started
+//     after that moment. So a rival whose own first record is older keeps the name while HL does not answer for the
+//     newcomer: without it one newcomer left both names refused for as long as HL's record reads failed. HL's record
+//     decides as soon as it is read, and no caller waits for that. A list that failed is no look, and one that came
+//     half-filled makes nobody new (`HL_LIST_GROWTH_MAX`); two that may have started in one hour are refused as before,
+//     and a restart forgets every look.
 const HL_MARKET_DEXES: readonly DexType[] = ['standard', 'xyz'];
 /** How long a listing may be relied on as HL's current one. */
 export const HL_MARKET_TTL_MS = 10 * 60_000;
@@ -236,6 +237,12 @@ const HL_MARKET_LISTING_KEY = 'all';
  * id, so it never moves: the last coin before that day is MET (position 216, 2025-10-10), the next is MEGA (2025-10-22).
  */
 const HL_COINS_BEFORE_STOCKS = 217;
+/**
+ * A list that is longer than the last one by more than this shows that the last one came half-filled, so nobody in it
+ * counts as new. Too small a number only refuses a shared name until HL answers for the newcomer; too large a one gives
+ * the name to the wrong market.
+ */
+const HL_LIST_GROWTH_MAX = 20;
 /** The records one `fundingHistory` answer holds, oldest first. */
 const HL_FUNDING_PAGE = 500;
 const HOUR_MS = 3_600_000;
@@ -414,12 +421,13 @@ let lastUniverseLoadError: unknown = null;
 
 /**
  * What a list that was just read says about starts: who is new in it, and who still has not started. HL only adds at the
- * end of a list, so a market beyond the end of the last one was not in it. Every market seen is kept, so one that a
- * short list leaves out for a while is no newcomer later.
+ * end of a list, so a market beyond the end of the last one was not in it, unless that one came half-filled. Every
+ * market seen is kept, so one that a short list leaves out for a while is no newcomer later.
  */
 function noteLook(before: HlUniverses | null, now: HlUniverses): void {
-  for (const { dex, markets } of now.byDex) {
-    const end = before?.byDex.find((u) => u.dex === dex)?.length ?? Infinity;
+  for (const { dex, markets, length } of now.byDex) {
+    const last = before?.byDex.find((u) => u.dex === dex)?.length ?? Infinity;
+    const end = length - last > HL_LIST_GROWTH_MAX ? Infinity : last;
     for (const m of markets) {
       const known = starts.get(m.name);
       if (!known) {
@@ -432,7 +440,7 @@ function noteLook(before: HlUniverses | null, now: HlUniverses): void {
 }
 
 async function loadHlUniverses(): Promise<HlUniverses> {
-  const before = universeCache._getState(HL_MARKET_LISTING_KEY)?.value ?? null; // the last list that was read whole
+  const before = universeCache._getState(HL_MARKET_LISTING_KEY)?.value ?? null; // the last look
   try {
     const byDex = await Promise.all(
       HL_MARKET_DEXES.map(async (dex) => {
