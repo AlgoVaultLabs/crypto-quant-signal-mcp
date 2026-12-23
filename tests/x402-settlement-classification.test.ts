@@ -1,27 +1,20 @@
 /**
  * REVENUE-METER-TRUTH-W1 CH2 — a row in `processed_x402_payments` is a CLAIM, not a payment.
  *
- * `tryClaimPayment` writes a row when a buyer presents an ERC-3009 authorization. Nothing had ever
- * checked that the authorization was subsequently USED on-chain. The Base USDC
- * `AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)` log is that check, and the
- * nonce is indexed, so each row is an exact lookup.
+ * `tryClaimPayment` writes a row when a buyer presents an ERC-3009 authorization, and nothing at that
+ * moment knows whether the authorization will be used. The payment channels' own records say so; how they
+ * are read, and the whole script against them, is in tests/unit/x402-channel-record.test.ts.
  *
  * Measured on live prod 2026-08-04 with `--classify` over all 18 rows:
  *   SETTLED=0 · OPERATOR=3 · CLAIMED_UNSETTLED=15 · UNRESOLVABLE=0
  * i.e. external settled x402 revenue is $0.00, and 15 of 18 "payments" never moved any money.
  */
 import { describe, it, expect } from 'vitest';
-import {
-  classifySettlement,
-  isValidAddress,
-  normalizeAuthorizer,
-  estimateBlock,
-  UNATTRIBUTED_SQL,
-  type SettlementClass,
-} from '../src/scripts/backfill-x402-payer-wallet.js';
+import { classifySettlement, UNATTRIBUTED_SQL } from '../src/scripts/backfill-x402-payer-wallet.js';
+import type { SettlementClass } from '../src/lib/x402-settlement-class.js';
 
 const OPERATOR = '0x76de895fdd3f7b5814eb59ccd244b06b47d8c755';
-const EXTERNAL = '0x7da6de194fed97fb745137faddde5699afe37a45';
+const EXTERNAL = `0x${'ab'.repeat(20)}`;
 const isOperator = (w: string) => w.toLowerCase() === OPERATOR;
 
 describe('classifySettlement — the four states', () => {
@@ -79,24 +72,5 @@ describe('UNATTRIBUTED_SQL — the selector migration 024 silently blinded', () 
     const preWidening = 'payer_wallet IS NULL';
     expect(UNATTRIBUTED_SQL).not.toBe(preWidening);
     expect(UNATTRIBUTED_SQL.includes("= ''")).toBe(true);
-  });
-});
-
-describe('address helpers', () => {
-  it('isValidAddress accepts a 0x+40hex literal and rejects everything else', () => {
-    expect(isValidAddress(EXTERNAL)).toBe(true);
-    expect(isValidAddress('0x123')).toBe(false);
-    expect(isValidAddress('')).toBe(false);
-    expect(isValidAddress(null)).toBe(false);
-  });
-
-  it('normalizeAuthorizer lowercases a valid address and nulls an invalid one', () => {
-    expect(normalizeAuthorizer(EXTERNAL.toUpperCase().replace('0X', '0x'))).toBe(EXTERNAL);
-    expect(normalizeAuthorizer('nope')).toBeNull();
-  });
-
-  it('estimateBlock walks back from head at 2s/block and never goes below 1', () => {
-    expect(estimateBlock(1000n, 2000, 1000)).toBe(1000n - 500n);
-    expect(estimateBlock(10n, 100_000, 0)).toBe(1n); // clamped
   });
 });

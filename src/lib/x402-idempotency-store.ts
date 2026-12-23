@@ -34,19 +34,11 @@ import { recordIndeterminate } from './indeterminate-counter.js';
 import { XLAYER_NETWORK, XLAYER_USDT0_EIP712_NAME } from './okx-a2mcp-config.js';
 
 /**
- * REVENUE-METER-TRUTH-W4 Step 0B — the settlement vocabulary, imported rather than re-declared.
- *
- * `SettlementClass` is owned by the on-chain classifier (`src/scripts/backfill-x402-payer-wallet.ts`),
- * which is the only thing that can actually decide these values. This is a **type-only** import, so
- * it is erased at compile time: no runtime dependency, no import cycle, no lib→scripts coupling at
- * execution. What it buys is that `tsc` rejects a typo or a private fork of the vocabulary here —
- * the single-derivation property that matters, since a second copy of these strings is how two
+ * REVENUE-METER-TRUTH-W4 Step 0B — the settlement vocabulary, imported rather than re-declared, so
+ * `tsc` rejects a typo or a private fork of it here. A second copy of these strings is how two
  * meters start disagreeing about what "paid" means.
- *
- * If a THIRD consumer appears, extract the union to a pure leaf (the `okx-a2mcp-config.ts` pattern)
- * rather than adding another type-only reach across the layer boundary — 3-example threshold.
  */
-import type { SettlementClass } from '../scripts/backfill-x402-payer-wallet.js';
+import type { SettlementClass } from './x402-settlement-class.js';
 
 /**
  * A new claim is UNVERIFIED by construction. `tryClaimPayment` runs when a buyer PRESENTS an
