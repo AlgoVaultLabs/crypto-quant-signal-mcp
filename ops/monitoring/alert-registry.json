@@ -586,14 +586,20 @@
       "alert_id": "OPS_TIER_MISCLASSIFICATION",
       "owner": "ops/monitoring/tier-misclassification-canary.sh",
       "hosts": [
-        "<never fired on either host>"
+        "signal-1"
       ],
-      "adopted": false,
+      "adopted": true,
       "announce_resolution": false,
-      "follow_up_wave": "OPS-ALERT-ADOPT-OPS_TIER_MISCLASSIFICATION-W{NEXT}",
+      "page_on": "change",
+      "page_on_change": {
+        "review_by": "2027-06-30",
+        "decided_by": "architect — OPS-ASSET-CLASS-TOTALITY-W4 spec",
+        "decided_at": "2026-12-23",
+        "reason": "Each key is ONE finding a person has to decide: <kind>:<EXCHANGE or COIN>[:<contract, coin or label>], or unread:<EXCHANGE> for an exchange that two daily runs in a row could not read. The canary adds <key>@7d once a finding has been open for seven days: its second and last page. A finding that is still open is not news; one that went away and came back is."
+      },
       "envelope_adopted": false,
       "envelope_follow_up_wave": "OPS-ENVELOPE-ADOPT-OPS_TIER_MISCLASSIFICATION-W{NEXT}",
-      "notes": "OPS-ASSET-CLASS-TOTALITY-W1 CH3: pages CRITICAL_PERSISTENT on a FAIL of `asset-class-totality.js --check` (daily) — lost / collision / unmapped / tier-not3-tradfi / tier3-crypto, one body line each naming venue + tag/coin + action; repetition is the wrapper's 24 h cooldown. PASS and INDETERMINATE page nothing; the owner never calls --clear (adopted false)."
+      "notes": "OPS-ASSET-CLASS-TOTALITY-W4 CH2: the canary keeps the open findings of `asset-class-totality.js --check` with their first-seen day in its own state file and sends all open keys on every run that has one; the wrapper pages the new ones. A page says per new finding what a customer sees and what to decide, then how many are still open. A finding on an exchange that was not read today stays open; a run without a verdict changes nothing; --clear goes out only when nothing is open. A key counts as paged only when the wrapper's ack file holds it, so one held back by the 24 h cooldown goes out on a later run. INDETERMINATE pages only through unread:<EXCHANGE>. If the canary cannot keep its books and the judge says FAIL, it pages without keys, daily, until that is fixed."
     },
     {
       "alert_id": "OUTCOME_BACKFILL_STALLED",

@@ -38,8 +38,10 @@ describe('tier-misclassification-canary.sh --self-test', () => {
     expect(Number(stdout.match(/SELF_TEST_VERDICT=PASS — (\d+) assertions/)?.[1])).toBeGreaterThanOrEqual(105);
   });
 
-  it('asks nobody for a row in a table any more', () => {
-    expect(readFileSync(SCRIPT, 'utf8')).not.toMatch(/unmapped/i);
+  it('asks nobody for a row in a table any more, and its alert is registered to page on change', () => {
+    const row = JSON.parse(readFileSync(join(OPS, 'alert-registry.json'), 'utf8')).alerts.find((r: { alert_id: string }) => r.alert_id === ALERT);
+    expect(row).toMatchObject({ adopted: true, page_on: 'change', page_on_change: { review_by: '2027-06-30' } });
+    for (const text of [readFileSync(SCRIPT, 'utf8'), JSON.stringify(row)]) expect(text).not.toMatch(/unmapped/i);
   });
 });
 

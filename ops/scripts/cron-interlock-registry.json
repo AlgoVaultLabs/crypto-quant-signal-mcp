@@ -627,15 +627,15 @@
       "container": "crypto-quant-signal-mcp-mcp-server-1",
       "process_pattern": "dist/scripts/asset-class-totality.js --check",
       "class": "safe-to-kill",
-      "reason": "Read-only: the judge reads each active venue's public instrument list (batch weight class, ONE HL call) and one public GET of /api/performance-public; it writes nothing. A SIGKILLed run prints no verdict token, which the wrapper records as INDETERMINATE: no page. The next daily fire re-judges everything, so a lost run costs one day of watching.",
-      "max_runtime_s": 10,
-      "runtime_instrument": "MEASURED on signal-1, 2026-10-29T16:36Z, as cron invokes it: `env -i HOME=/root PATH=/usr/bin:/bin SHELL=/bin/sh DRY_RUN=1 /opt/algovault-monitoring/tier-misclassification-canary.sh` (the wrapper + `docker exec` + the judge over 9 active venues and the public endpoint, first run after the 16:32Z deploy) 7.50 s wall, n=1; +25% margin, rounded up = 10. Replaces the local macOS projection (8.04 s cold, = 11).",
+      "reason": "Read-only towards the product: the judge reads every active exchange's public contract lists as batch work inside the shared request budget, and one public GET of /api/performance-public. The canary writes its own state, its two result logs and its log, each state write temp + rename. A SIGKILLed run prints no verdict token, which the wrapper records as INDETERMINATE: no page, no key changes. The next daily fire re-judges everything, so a lost run costs one day of watching.",
+      "max_runtime_s": 114,
+      "runtime_instrument": "MEASURED on signal-1, 2026-12-23T15:23Z-15:27Z: the judge's reads in the app container (class lists, listing gate and scan names of 15 exchanges, HL's markets, the public totals), n=2: 90.9 s and 57.1 s wall, peak 237 MB; the larger +25%, rounded up = 114. About 13 s of it is work, the rest waits for WEEX's request budget of the minute, which other jobs share; a request waits 300 s at most and its list then counts as not read. Replaces 10 (2026-10-29, 9 exchanges, class lists only).",
       "cron_lines": 1,
       "cron": "23 13 * * * (daily, signal-1)",
       "catchup_cmd": null,
       "source": "repo",
-      "verified_at": "2026-10-29",
-      "notes": "OPS-ASSET-CLASS-TOTALITY-W1 CH3 (ruling Q5: its own row, out of host-only-monitoring-canaries). Alert OPS_TIER_MISCLASSIFICATION on FAIL.",
+      "verified_at": "2026-12-23",
+      "notes": "OPS-ASSET-CLASS-TOTALITY-W1 CH3 (ruling Q5: its own row, out of host-only-monitoring-canaries). Alert OPS_TIER_MISCLASSIFICATION, page on change since OPS-ASSET-CLASS-TOTALITY-W4.",
       "cron_match": [
         "/opt/algovault-monitoring/tier-misclassification-canary.sh"
       ]
