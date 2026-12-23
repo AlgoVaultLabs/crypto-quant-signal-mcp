@@ -88,6 +88,11 @@ test('it emits POSITIVE per-candidate output — a skipped file must not read li
   for (const name of declarationCandidates(REPO)) {
     assert.ok(out.includes(name), `${name} has no line of its own in the gate output`);
   }
+  // An excused file must not read like a file nobody names: its line says who names it, and where.
+  for (const [file, script] of NAMED_IN_MAIN_ONLY) {
+    const line = out.split('\n').find((l) => l.includes(` ${file} `)) ?? '';
+    assert.ok(line.endsWith(`named in main only by ${script}`), `the line of ${file} reads: ${line}`);
+  }
 });
 
 test('REMOVING the registry row from a scratch copy turns it FAIL — the day-one catch', () => {
@@ -133,6 +138,24 @@ test('declaration-sync.sh is excluded from the consumer set — else the check i
   assert.equal(consumerFiles(REPO).some((c) => c.name === 'declaration-sync.sh'), false);
 });
 
+/**
+ * Code lines that hand REQUEST_PATH to something that opens or builds a path on the host. The name is a
+ * path in the repository; its uses are git arguments. A host copy could be read through the constant
+ * without ever spelling the filename again, so the filename's one mention alone proves nothing.
+ */
+const hostUses = (source) => source.split('\n')
+  .filter((l) => !/^\s*#/.test(l) && /\b(open|Path|basename|join)\([^#]*\bREQUEST_PATH\b/.test(l));
+
+test('a host path built from REQUEST_PATH is caught, a git argument is not', () => {
+  const caught = [
+    '(Path(__file__).parent / Path(REQUEST_PATH).name).read_text()',
+    'open("/opt/algovault-monitoring/" + os.path.basename(REQUEST_PATH)).read()',
+  ];
+  const clean = readFileSync(join(REPO, 'ops/monitoring/client-route-switch.py'), 'utf8');
+  for (const line of caught) assert.deepEqual(hostUses(`${clean}\n${line}\n`), [line]);
+  assert.deepEqual(hostUses('# open(REQUEST_PATH)\ncommit = build_commit(REQUEST_PATH, body, subject)'), []);
+});
+
 test('a file excused as "named in main only" really is one, and only for its own script', () => {
   assert.deepEqual([...NAMED_IN_MAIN_ONLY], [['client-route-request.json', 'client-route-switch.py']]);
   for (const [file, script] of NAMED_IN_MAIN_ONLY) {
@@ -141,6 +164,7 @@ test('a file excused as "named in main only" really is one, and only for its own
     const code = readFileSync(join(REPO, 'ops/monitoring', script), 'utf8').split('\n')
       .filter((l) => l.includes(file) && !/^\s*#/.test(l) && !/^\s*\d\. this script pushes /.test(l));
     assert.deepEqual(code, [`REQUEST_PATH = "ops/monitoring/${file}"`]);
+    assert.deepEqual(hostUses(readFileSync(join(REPO, 'ops/monitoring', script), 'utf8')), []);
     const root = scratchTree();
     try {
       writeFileSync(join(root, 'ops/monitoring/second-reader.py'), `open("${file}")\n`);

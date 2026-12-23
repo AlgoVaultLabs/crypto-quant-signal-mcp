@@ -239,7 +239,9 @@ function emit(r) {
   for (const f of r.candidates) {
     const readers = (r.derived.includes(f) ? consumptionMapCache.get(f) : []) || [];
     const state = r.declared.includes(f) ? 'declared' : (readers.length ? 'UNWIRED' : 'not declared');
-    console.log(`  ${readers.length ? (r.declared.includes(f) ? '✓' : '✗') : '·'} ${f.padEnd(40)} ${state.padEnd(12)} readers: ${readers.join(', ') || '— none —'}`);
+    const excused = !readers.length && NAMED_IN_MAIN_ONLY.get(f);
+    const who = excused ? `named in main only by ${excused}` : `readers: ${readers.join(', ') || '— none —'}`;
+    console.log(`  ${readers.length ? (r.declared.includes(f) ? '✓' : '✗') : '·'} ${f.padEnd(40)} ${state.padEnd(12)} ${who}`);
   }
   if (r.verdict === 'FAIL') {
     console.log('');
@@ -336,6 +338,13 @@ function selfTest() {
   });
   ck('the one script that names its file in main only -> PASS', mainOnly('client-route-switch.py'), 'PASS');
   ck('any OTHER script that names that file -> FAIL', mainOnly('someone-else.py'), 'FAIL');
+  ck('the excused script still reads every OTHER file it names -> FAIL', v({
+    'ops/monitoring/a.json': '{}',
+    'ops/monitoring/b.json': '{}',
+    'ops/monitoring/reader.py': 'open("a.json")',
+    'ops/monitoring/client-route-switch.py': 'open("b.json")',
+    'ops/monitoring/declaration-sync.sh': syncScript(['a.json']),
+  }), 'FAIL');
 
   // ── the two rules that make the derivation independent of the hand-list ─────────────────
   // Proven BOTH ways, because "excluded" is the load-bearing half of the derivation. `lonely.json`

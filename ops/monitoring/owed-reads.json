@@ -578,15 +578,15 @@
     {
       "id": "client-route-rehearsal",
       "wave": "OPS-CLIENT-ROUTE-AUTO-SWITCH-W1",
-      "not_before": "2026-12-25T08:27:00Z",
-      "expires_at": "2026-12-28T08:27:00Z",
+      "not_before": "2026-12-24T08:27:00Z",
+      "expires_at": "2026-12-27T08:27:00Z",
       "script": "owed-read-client-route-rehearsal.py",
       "timeout_s": 300,
       "anchors": {
-        "rehearsal_at": "2026-12-24T04:00:00Z"
+        "rehearsal_at": "2026-12-23T04:14:26Z"
       },
       "criteria": "Kimi Code got three failed nights by hand at rehearsal_at. PASS = main's record then changed twice, to the safe line for the planned reason and back, both by the workflow; both live pages show ok; no CLIENT_CLAIM_DRIFT page was raised. FAIL = a page, another author or another way, or not back by 13:00Z the next day though a nightly check confirmed its page. Else INDETERMINATE, retried hourly.",
-      "_expires_at_rule": "Spec OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 CH4 AC 5: rehearsal_at = the UTC time Kimi Code got its three failed nights on signal-1 (planned for the morning of 24 Dec; the wave's second land puts the measured time here); not_before = 08:27Z on the next day, the first tick a request at 06:43Z, its suite and its deploy can have passed; expires_at = not_before + 72 h."
+      "_expires_at_rule": "Spec OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 CH4 AC 5: rehearsal_at = the UTC time Kimi Code got its three failed nights on signal-1, read from that host's clock; not_before = 08:27Z on the next day, the first tick a request at 06:43Z, its suite and its deploy can have passed; expires_at = not_before + 72 h."
     }
   ]
 }
