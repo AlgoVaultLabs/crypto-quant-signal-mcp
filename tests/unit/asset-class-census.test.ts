@@ -324,13 +324,13 @@ describe('CH3 — the daily check’s verdict (evaluateTotality)', () => {
     expect(evaluateTotality(SNAP, CLEAN).verdict).toBe('PASS');
   });
 
-  it('an injected label that nothing settles, or a collision: FAIL, naming venue + tag + action', () => {
+  it('an injected label that nothing settles, or a collision: FAIL, with the finding’s key', () => {
     const u = evaluateTotality(buildAssetClassSnapshot(records({ OKX: [['EURUSD-USDT-SWAP', '5']] })), 'skip');
     expect(u.verdict).toBe('FAIL');
-    expect(u.lines.find((l) => l.startsWith('FAIL label-undecided'))).toMatch(/venue=OKX tag="5" n=1 .*action=add a VENUE_TAG_CLASS row for OKX "5"/);
+    expect(u.lines.find((l) => l.startsWith('FAIL label '))).toMatch(/^FAIL label key=label:OKX:5 tag="5" class=none by=none n=1 /);
     const c = evaluateTotality(buildAssetClassSnapshot(records({ HL: [['xyz:BTC', 'xyz']] })), 'skip');
     expect(c.verdict).toBe('FAIL');
-    expect(c.lines.some((l) => l.startsWith('FAIL collision venue=HL bare=BTC'))).toBe(true);
+    expect(c.lines.some((l) => l.startsWith('FAIL collision key=collision:HL:BTC '))).toBe(true);
   });
 
   /** `{ GATE: { stocks: ['AAA'] } }`, judged on its own. */
@@ -353,12 +353,13 @@ describe('CH3 — the daily check’s verdict (evaluateTotality)', () => {
   it('a label the other lists split on: FAIL, with how many of its coins they list on each side', () => {
     const r = judged({ BITGET: { zone9: TEN.slice(0, 4) }, GATE: { stocks: TEN.slice(0, 2) }, OKX: { 1: TEN.slice(2, 3) } });
     expect(r.lines.filter((l) => l.startsWith('FAIL '))).toEqual([
-      'FAIL label-undecided venue=BITGET tag="zone9" n=4 found=3 tradfi=2 crypto=1 natives=AAAUSDT,BBBUSDT,CCCUSDT,DDDUSDT '
-      + 'action=add a VENUE_TAG_CLASS row for BITGET "zone9"',
+      'FAIL label key=label:BITGET:zone9 tag="zone9" class=none by=none n=4 found=3 for=2 against=1 '
+      + 'sees="DDD on BITGET has no known type, so a call carries no session note; the other 3 with this label read what most other exchanges list them as" '
+      + 'decide="what BITGET\'s label zone9 means: crypto, or which kind of stock, commodity or currency"',
     ]);
   });
 
-  it('a row the other lists contradict: FAIL from 3 coins and 90 % of them, naming venue + tag + action', () => {
+  it('a row the other lists contradict: FAIL from 3 coins and 90 % of them, naming the coins', () => {
     // Three exchanges say crypto. With two, Gate's own listing would make it a tie for each of them, and a tie is TradFi.
     const gate = (crypto: number, stocks = 0) => {
       const coins = TEN.slice(0, crypto);
@@ -367,8 +368,9 @@ describe('CH3 — the daily check’s verdict (evaluateTotality)', () => {
       return { verdict: r.verdict, fails: r.lines.filter((l) => l.startsWith('FAIL ')) };
     };
     expect(gate(3)).toEqual({ verdict: 'FAIL', fails: [
-      'FAIL label-contradicted venue=GATE tag="stocks" class=EQUITY n=3 found=3 against=3 natives=AAA_USDT,BBB_USDT,CCC_USDT '
-      + 'action=the other exchanges list its coins as crypto; check the VENUE_TAG_CLASS row for GATE "stocks"',
+      'FAIL label key=label:GATE:stocks tag="stocks" class=EQUITY by=row n=3 found=3 for=0 against=3 '
+      + 'sees="AAA, BBB, CCC on GATE are answered as TradFi (EQUITY); other exchanges list 3 of 3 as crypto" '
+      + 'decide="what GATE\'s label stocks means now"',
     ] });
     expect(gate(2)).toEqual({ verdict: 'PASS', fails: [] });
     expect(gate(9, 1).verdict).toBe('FAIL');
@@ -377,17 +379,17 @@ describe('CH3 — the daily check’s verdict (evaluateTotality)', () => {
     const coins = TEN.slice(0, 3);
     const okx = judged({ OKX: { 1: coins }, GATE: { stocks: coins }, BYBIT: { stock: coins } });
     expect(okx.lines.filter((l) => l.startsWith('FAIL '))).toEqual([expect.stringMatching(
-      /^FAIL label-contradicted venue=OKX tag="1" class=CRYPTO n=3 found=3 against=3 .* action=the other exchanges list its coins as TradFi; check the VENUE_TAG_CLASS row for OKX "1"$/)]);
+      /^FAIL label key=label:OKX:1 tag="1" class=CRYPTO by=row n=3 found=3 for=0 against=3 sees="AAA, BBB, CCC on OKX are answered as crypto; other exchanges list 3 of 3 as TradFi" /)]);
   });
 
   it('a coin that reads UNKNOWN is no tier finding, whatever its tier: its label is the finding', () => {
     for (const tier of [2, 3, 4]) {
       const r = judged({ OKX: { 7: ['FOO'] } }, perf({ OKX: { FOO: { tier, count: 1 } } }));
-      expect(r.lines.filter((l) => l.startsWith('FAIL ')).map((l) => l.split(' ')[1]), `tier ${tier}`).toEqual(['label-undecided']);
+      expect(r.lines.filter((l) => l.startsWith('FAIL ')).map((l) => l.split(' ')[1]), `tier ${tier}`).toEqual(['label']);
     }
   });
 
-  it('a failed venue fetch, or an unreadable public endpoint: INDETERMINATE, never FAIL', () => {
+  it('a failed venue fetch that a label waits for, or an unreadable public endpoint: INDETERMINATE', () => {
     const failed = buildAssetClassSnapshot(records({ OKX: [['EURUSD-USDT-SWAP', '5']] }), ['GATE']);
     expect(evaluateTotality(failed, 'skip').verdict).toBe('INDETERMINATE');
     expect(evaluateTotality(SNAP, null).verdict).toBe('INDETERMINATE');
@@ -398,10 +400,12 @@ describe('CH3 — the daily check’s verdict (evaluateTotality)', () => {
   it('two-way tier check: a non-3 TradFi row FAILs; a Tier-3 coin crypto on every venue FAILs', () => {
     const t4 = evaluateTotality(SNAP, perf({ BINANCE: { TENCENT: { tier: 4, count: 7 } } }));
     expect(t4.verdict).toBe('FAIL');
-    expect(t4.lines).toContain('FAIL tier-not3-tradfi venue=BINANCE coin=TENCENT tier=4 class=HK_EQUITY n=7 action=the venue records TENCENT as HK_EQUITY; its tier must follow');
+    expect(t4.lines).toContain('FAIL tier key=tier:BINANCE:TENCENT tier=4 class=HK_EQUITY calls=7 '
+      + 'sees="TENCENT on BINANCE counts as a coin (tier 4) in the public totals, though our calls there answer HK_EQUITY" '
+      + 'decide="is TENCENT on BINANCE HK_EQUITY, or a coin of that name?"');
     const t3 = evaluateTotality(SNAP, perf({ BINANCE: { CVX: { tier: 3, count: 5 } }, BYBIT: { CVX: { tier: 3, count: 2 } } }));
     expect(t3.verdict).toBe('FAIL');
-    expect(t3.lines.some((l) => l.startsWith('FAIL tier3-crypto coin=CVX venues=BINANCE,BYBIT'))).toBe(true);
+    expect(t3.lines.some((l) => l.startsWith('FAIL tier key=tier:CVX:crypto tier=3 class=CRYPTO calls=2 '))).toBe(true);
     // Tier 3 on a venue that lists it as a stock is NOT crypto-everywhere (BB: OKX stock).
     expect(evaluateTotality(SNAP, perf({ BINANCE: { BB: { tier: 3, count: 1 } }, OKX: { BB: { tier: 3, count: 1 } } })).verdict).toBe('PASS');
   });

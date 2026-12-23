@@ -593,7 +593,7 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     ['answers the second page with nothing on it', () => bybitPage([])],
     ['names one more page on every page', (page) => bybitPage([[`P${page}USDT`, '']], `p${page + 1}`)],
   ])('Bybit %s: a failed fetch, not the end of its list, and no class moves', async (_what, broken) => {
-    const page1 = bybitPage([['BTCUSDT', '']], 'p2');
+    const page1 = bybitPage([['BTCUSDT', ''], ['KRUSDT', 'stock']], 'p2');
     let later = (_page: number): unknown => bybitPage([['ZINCUSDT', 'commodity']]);
     _setDetectorsForTest(null); // the REAL detector registry; every venue but these two fails open
     (upstreamFetch as unknown as Mock).mockImplementation(async (_cfg: unknown, req: { url: string }) => {
@@ -603,14 +603,16 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
       const page = Number(searchParams.get('cursor')?.slice(1) ?? 1);
       return page === 1 ? page1 : later(page);
     });
-    // Bitget's own tag says only "TradFi"; that zinc is a commodity, the second page of Bybit's list says.
-    const classes = () => [getAssetClass('ZINC', 'BITGET'), getAssetClass('ZINC', 'BYBIT'), getAssetClass('BTC', 'BYBIT')];
+    // Bitget's own tag says only "TradFi"; that zinc is a commodity, the second page of Bybit's list says. KR (Kroger)
+    // is on no other exchange: without what Bybit said last, its calls would move to the crypto tiers for an hour.
+    const classes = () => [getAssetClass('ZINC', 'BITGET'), getAssetClass('ZINC', 'BYBIT'), getAssetClass('BTC', 'BYBIT'), getAssetClass('KR', 'BYBIT')];
     await _warmForTest();
     expect(_getAssetClassLedgerForTest()!.failed).not.toContain('BYBIT');
-    expect(classes()).toEqual(['COMMODITY', 'COMMODITY', 'CRYPTO']);
+    expect(classes()).toEqual(['COMMODITY', 'COMMODITY', 'CRYPTO', 'EQUITY']);
     later = broken;
     await _warmForTest();
     expect(_getAssetClassLedgerForTest()!.failed).toContain('BYBIT');
-    expect(classes()).toEqual(['COMMODITY', 'COMMODITY', 'CRYPTO']);
+    expect(_getAssetClassLedgerForTest()!.venues.BYBIT).toBeUndefined(); // counted: today's lists only
+    expect(classes()).toEqual(['COMMODITY', 'COMMODITY', 'CRYPTO', 'EQUITY']);
   });
 });

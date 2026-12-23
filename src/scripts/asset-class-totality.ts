@@ -1,43 +1,64 @@
 /**
- * asset-class-totality.ts — OPS-ASSET-CLASS-TOTALITY-W1. The asset-class engine's census and its
- * daily two-way check.
+ * asset-class-totality.ts — the asset-class engine's census, and the daily check of what our lists make a customer see
+ * (OPS-ASSET-CLASS-TOTALITY-W1, W4).
  *
  *   node dist/scripts/asset-class-totality.js --census [--out <path>]
  *   node dist/scripts/asset-class-totality.js --check
  *
- * Both read every ACTIVE field venue live (`getActivePromotedVenueIds` — retired venues such as
- * BitMart/EdgeX are skipped, never counted as a failed fetch) through the engine's own detectors and
- * build the engine's own snapshot, so the census can only ever describe what serving does.
+ * Both read every ACTIVE exchange live (`getActivePromotedVenueIds`: a retired one is skipped, never counted as a failed
+ * read) through the code that serves customers, so they can only describe what serving does.
  *
- *  --census  writes the raw venue records (`[native, tag]` per instrument) to
- *            `tests/fixtures/asset-class-census.json`, the offline corpus the engine's tests run on,
- *            and prints the ledger verdict. A failed venue fetch writes nothing.
- *  --check   adds the two-way tier check against the live `/api/performance-public`:
- *              · a Tier-2/4 (coin, venue) row the engine classes TradFi;
- *              · a Tier-3 coin the engine classes CRYPTO on every venue it was called on.
- *            Run daily by `ops/monitoring/tier-misclassification-canary.sh` in the app container.
+ *  --census  writes the raw class records (`[native, tag]` per contract) to `tests/fixtures/asset-class-census.json`, the
+ *            offline lists the engine's tests run on. A failed read writes nothing.
+ *  --check   adds the listing gate, the names the scan hands out, HL's markets without a name, and the public totals'
+ *            tiers. `ops/monitoring/tier-misclassification-canary.sh` runs it daily in the app container.
  *
- * Verdict (the LAST stdout line): `ASSET_CLASS_TOTALITY_VERDICT=PASS|FAIL|INDETERMINATE`, exit
- * 0/1/3. FAIL = any lost instrument, bare collision, tier↔class mismatch, label that nothing settles
- * (`label-undecided`) or row that the other exchanges' lists contradict (`label-contradicted`) — one
- * `FAIL <kind> venue=… tag=… action=…` line each. A label settled without a row is news, not a finding:
- * one `label …` line. INDETERMINATE = a venue fetch failed or the public endpoint could not be read or
- * parsed: nothing was verified, so nothing may page. Callers gate on the TOKEN, never the exit code.
+ * What it says, a line each, the verdict last (`ASSET_CLASS_TOTALITY_VERDICT=PASS|FAIL|INDETERMINATE`, exit 0/1/3; gate on
+ * the token, never on the code):
+ *
+ *   FAIL <kind> key=<key> … sees="…" decide="…"   A finding: what a customer sees, and what a person has to decide.
+ *       refused     the gate turns away contracts the exchange trades
+ *       unreached   a trading contract's own name leads to another contract, or to none (`scan-name-reach.ts`)
+ *       stock-name  a new HL coin claims the name a stock answers to; the stock keeps it, the coin needs a name
+ *       no-name     another HL market that trades without a name
+ *       label       a label nobody can read, or one the other exchanges' lists contradict
+ *       lost        a stock whose own name no longer gets its class
+ *       collision   two contracts of one exchange under one name
+ *       tier        a tier in the public totals that contradicts the class
+ *   UNREAD <exchange> reason="…"   A list that failed, is empty or stayed partial. PUBLIC_TOTALS: the public totals; ALL:
+ *                                  nothing could be judged.
+ *   OPEN label key=<key> … waits_for=…   A label that only a missing list could settle.
+ *   label …                        A label that settled itself: news, not a finding.
+ *
+ * Any finding is FAIL, whatever else is unread; without one, anything unread is INDETERMINATE. A key names one finding
+ * from day to day and fits the pager's pattern; the check itself remembers nothing. A contract that does not trade is
+ * never a finding, and a finding never asks for a row in a table: a label's meaning is a decision, not an entry.
  */
+import { createHash } from 'node:crypto';
 import { renameSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { listHlMarkets, type HlMarketListing, readHlMarketListing } from '../lib/adapters/hyperliquid.js';
 import {
   assetClassIn,
   buildAssetClassSnapshot,
   collectVenueRecords,
   FIELD_VENUES,
+  getTradFiClass,
   oneSided,
+  refineForms,
+  venueNativeName,
+  warmAssetClasses,
+  type AssetClassAnswer,
   type AssetClassSnapshot,
+  type SettledLabel,
+  type VenueFlag,
   type VenueRecord,
 } from '../lib/asset-class-detection.js';
 import type { FieldVenue } from '../lib/market-sessions-constants.js';
+import { isExcused, unreachedContracts, type UnreachedContract } from '../lib/scan-name-reach.js';
 import { runAsBatch } from '../lib/upstream-weight-budget.js';
 import { runScript } from '../lib/script-lifecycle.js';
+import { listingCensus, type ListingCensus } from '../lib/venue-listing.js';
 import type { ExchangeId } from '../types.js';
 
 export const VERDICT_TOKEN = 'ASSET_CLASS_TOTALITY_VERDICT';
@@ -55,13 +76,242 @@ export interface PerformancePublicTiers {
 }
 export interface TotalityResult { verdict: TotalityVerdict; lines: string[] }
 
-const sample = (xs: readonly string[], n = 6): string => xs.slice(0, n).join(',') + (xs.length > n ? `,…(+${xs.length - n})` : '');
+/** What a check reads besides the class lists. */
+export interface ListingRead {
+  /** Exchange (or PUBLIC_TOTALS) and why it could not be read. */
+  unread: ReadonlyArray<readonly [string, string]>;
+  refused: ListingCensus['refusedWhileTrading'];
+  unreached: readonly UnreachedContract[];
+  /** null when HL's listing could not be read. */
+  hl: Pick<HlMarketListing, 'unnamed' | 'markets'> | null;
+}
+
+// ── Findings ──
+
+const FINDINGS_PER_EXCHANGE = 20;
+/** The pager takes 128 characters; the canary may add `@7d`. */
+const KEY_LENGTH = 125;
+
+/** `<kind>:<part>:…`, every character the pager would not take written as its UTF-8 bytes (`+20`). */
+export function findingKey(kind: string, ...parts: string[]): string {
+  const key = [kind, ...parts].join(':').replace(/[^A-Za-z0-9._:|/-]/gu, (c) =>
+    [...Buffer.from(c)].map((byte) => `+${byte.toString(16).toUpperCase().padStart(2, '0')}`).join(''));
+  if (key.length <= KEY_LENGTH) return key;
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 8);
+  return `${key.slice(0, KEY_LENGTH - hash.length - 1)}.${hash}`;
+}
+
+interface Finding {
+  kind: 'refused' | 'unreached' | 'stock-name' | 'no-name' | 'label' | 'lost' | 'collision' | 'tier';
+  /** The exchange it is on; `ALL` for one that holds on every exchange. */
+  on: string;
+  /** Its key after the kind. */
+  key: string[];
+  /** The figures behind it: `n=3 by=vote`. */
+  facts: string;
+  sees: string;
+  decide: string;
+}
+
+const quoted = (text: string): string => `"${text.replace(/"/g, "'").replace(/[\u0000-\u001f\u007f]+/g, ' ')}"`;
+const named = (xs: readonly string[], n = 6): string => xs.slice(0, n).join(', ') + (xs.length > n ? ` and ${xs.length - n} more` : '');
+const plural = (xs: readonly unknown[], one: string, more: string): string => (xs.length === 1 ? one : more);
+
+/** One line per finding; more than 20 of a kind on one exchange have one cause, so they are one finding. */
+function findingLines(findings: readonly Finding[]): string[] {
+  const groups = new Map<string, Finding[]>();
+  for (const f of findings) groups.set(`${f.kind} ${f.on}`, [...(groups.get(`${f.kind} ${f.on}`) ?? []), f]);
+  const line = (f: Finding, key: string) => `FAIL ${f.kind} key=${key} ${f.facts} sees=${quoted(f.sees)} decide=${quoted(f.decide)}`;
+  return [...groups.values()].flatMap((group) => {
+    const [first] = group;
+    if (group.length <= FINDINGS_PER_EXCHANGE) return group.map((f) => line(f, findingKey(f.kind, ...f.key)));
+    return [line({ ...first, facts: `n=${group.length}`, sees: `${group.length} like this one: ${first.sees}` }, findingKey(first.kind, first.on))];
+  });
+}
+
+const sideOf = (cls: AssetClassAnswer): VenueFlag | null => (cls === null || cls === 'UNKNOWN' ? null : cls === 'CRYPTO' ? 'CRYPTO' : 'TRADFI');
+const SIDE: Record<VenueFlag, string> = { CRYPTO: 'crypto', TRADFI: 'TradFi' };
+const OTHER: Record<VenueFlag, VenueFlag> = { CRYPTO: 'TRADFI', TRADFI: 'CRYPTO' };
+
+/** The gate, the names and HL's markets without one. */
+function listingFindings({ refused, unreached, hl }: ListingRead): Finding[] {
+  const out: Finding[] = [];
+  for (const exchange of new Set(refused.map((r) => r.exchange))) {
+    const here = refused.filter((r) => r.exchange === exchange);
+    const coins = named(here.map((r) => r.coin));
+    out.push({
+      kind: 'refused', on: exchange, key: [exchange], facts: `n=${here.length} contracts=${here.slice(0, 6).map((r) => r.contract).join(',')}`,
+      sees: `calls for ${coins} on ${exchange} are refused as not listed, though ${exchange} trades ${plural(here, 'it', 'them')}`,
+      decide: `is our listing gate wrong about ${coins}, or the list it reads from ${exchange}?`,
+    });
+  }
+  for (const u of unreached) {
+    out.push({
+      kind: 'unreached', on: u.exchange, key: [u.exchange, u.contract], facts: `name=${JSON.stringify(u.name)}`,
+      sees: u.answers === null
+        ? `${u.name} on ${u.exchange} finds no market, though ${u.contract} trades`
+        : `${u.name} on ${u.exchange} is answered from ${u.answers}, not from ${u.contract}`,
+      decide: `which name ${u.contract} should answer to on ${u.exchange}`,
+    });
+  }
+  for (const u of hl?.unnamed ?? []) {
+    if (u.delisted || u.reason === 'age_unread') continue;
+    const facts = `name=${JSON.stringify(u.name)} why=${u.reason}`;
+    const holder = hl?.markets.get(u.name)?.market;
+    out.push(u.reason === 'younger_standard' ? {
+      kind: 'stock-name', on: 'HL', key: ['HL', u.market], facts,
+      sees: `${u.name} on HL answers for ${holder ?? 'a stock'}, which had the name first; the newer coin ${u.market} can't be asked for`,
+      decide: `under which name HL's coin ${u.market} is served; the stock keeps ${u.name}`,
+    } : {
+      kind: 'no-name', on: 'HL', key: ['HL', u.market], facts,
+      sees: `${u.market} trades on HL, but no name leads to it${holder ? `: ${u.name} answers for ${holder}` : ''}`,
+      decide: `under which name ${u.market} is served`,
+    });
+  }
+  return out;
+}
+
+/** How the other exchanges list a coin under labels that a row or a word settled: by its exact name, else by the first
+ *  of its other forms that one lists as TradFi. The rule the engine votes by, for a single coin. */
+function othersOn(snap: AssetClassSnapshot, votes: ReadonlySet<string>, venue: FieldVenue, bare: string): Record<VenueFlag, number> {
+  const count = (name: string): Record<VenueFlag, number> => {
+    const n = { CRYPTO: 0, TRADFI: 0 };
+    for (const [other, records] of snap.byBare) {
+      const r = other === venue ? undefined : records.get(name);
+      if (r?.flag && votes.has(`${other} ${r.tag}`)) n[r.flag]++;
+    }
+    return n;
+  };
+  const exact = count(bare);
+  if (exact.CRYPTO + exact.TRADFI > 0) return exact;
+  for (const form of refineForms(bare)) {
+    const { TRADFI } = count(form);
+    if (TRADFI > 0) return { CRYPTO: 0, TRADFI };
+  }
+  return exact;
+}
 
 /**
- * Pure: the verdict over a built snapshot. `perf` is the public endpoint's tiers for `--check`,
- * `null` when that read failed (⇒ INDETERMINATE), or `'skip'` for the census (no tier check).
+ * What is wrong with the labels, and which ones only a missing class list could settle. With lists missing a finding must
+ * hold even if they spoke for the label: on each of its coins that nobody at hand lists, or once each on a single coin.
  */
-export function evaluateTotality(snap: AssetClassSnapshot, perf: PerformancePublicTiers | null | 'skip'): TotalityResult {
+function labelFindings(snap: AssetClassSnapshot): { findings: Finding[]; open: SettledLabel[] } {
+  const { labels, failed: missing } = snap.ledger;
+  const votes = new Set(labels.filter((l) => l.by === 'row' || l.by === 'word').map((l) => `${l.venue} ${l.label}`));
+  const findings: Finding[] = [];
+  const open: SettledLabel[] = [];
+  for (const l of labels) {
+    const n = l.natives.length;
+    const records = l.natives.map((native) => snap.byNative.get(l.venue)!.get(native)!);
+    const is = `${l.venue}'s label ${l.label === '' ? '(empty)' : l.label}`;
+    const add = (sees: string, decide: string) => findings.push({
+      kind: 'label', on: l.venue, key: [l.venue, l.label], sees, decide,
+      facts: `tag=${JSON.stringify(l.label)} class=${l.cls ?? 'none'} by=${l.by} n=${n} found=${l.found} for=${l.for} against=${l.against}`,
+    });
+
+    if (l.cls === null) {
+      if (missing.length > 0 && !(oneSided(l.against, l.found) && 2 * l.against > n)) { open.push(l); continue; }
+      const unknown = records.filter((r) => r.cls === 'UNKNOWN').map((r) => r.bare);
+      const rest = n - unknown.length;
+      add(unknown.length === 0
+        ? `each coin on ${l.venue} with this label reads what most other exchanges list it as; one that only ${l.venue} lists would have no type`
+        : `${named(unknown)} on ${l.venue} ${plural(unknown, 'has', 'have')} no known type, so a call carries no session note`
+          + (rest > 0 ? `; the other ${rest} with this label read what most other exchanges list them as` : ''),
+      `what ${is} means: crypto, or which kind of stock, commodity or currency`);
+      continue;
+    }
+
+    const side = sideOf(l.cls)!;
+    const answered = `answered as ${SIDE[side]}${side === 'TRADFI' ? ` (${l.cls})` : ''}`;
+    const others = records.map((r) => ({ r, by: othersOn(snap, votes, l.venue, r.bare) }));
+    if (l.by === 'row') {
+      if (!oneSided(l.against, l.found)) continue;
+      if (missing.length > 0 && !oneSided(l.against, n)) { open.push(l); continue; }
+      const coins = others.filter(({ by }) => (side === 'CRYPTO' ? by.TRADFI > 0 && by.TRADFI >= by.CRYPTO : by.CRYPTO > by.TRADFI)).map(({ r }) => r.bare);
+      add(`${named(coins)} on ${l.venue} ${plural(coins, 'is', 'are')} ${answered}; other exchanges list ${l.against} of ${l.found} as ${SIDE[OTHER[side]]}`,
+        `what ${is} means now`);
+      continue;
+    }
+    // Settled by a word, a vote or an earlier one: right for most of its coins, so each is held against the others.
+    const against = others.filter(({ r, by }) => oneSided(by[OTHER[side]], by.CRYPTO + by.TRADFI) && sideOf(assetClassIn(snap, r.bare, l.venue)) === side);
+    if (against.length === 0) continue;
+    const sure = against.filter(({ by }) => oneSided(by[OTHER[side]], by.CRYPTO + by.TRADFI + missing.length));
+    if (sure.length === 0) { open.push(l); continue; }
+    const coins = named(sure.map(({ r }) => r.bare));
+    const [{ by }] = sure;
+    add(`${coins} on ${l.venue} ${plural(sure, 'is', 'are')} ${answered}; ${sure.length === 1
+      ? `${by[OTHER[side]]} of ${by.CRYPTO + by.TRADFI} other exchanges list it` : 'the other exchanges list them'} as ${SIDE[OTHER[side]]}`,
+    `what ${coins} on ${l.venue} ${plural(sure, 'is', 'are')}, and whether ${is} holds for ${plural(sure, 'it', 'them')}`);
+  }
+  return { findings, open };
+}
+
+function classFindings({ ledger: { lost, collisions }, byNative }: AssetClassSnapshot): Finding[] {
+  const bareOf = (x: (typeof lost)[number]) => byNative.get(x.venue as FieldVenue)?.get(x.native)?.bare ?? x.native;
+  const out: Finding[] = lost.map((x) => ({
+    kind: 'lost', on: x.venue, key: [x.venue, x.native], facts: `expected=${x.expected} got=${x.got ?? 'none'}`,
+    sees: `${bareOf(x)} on ${x.venue} is answered as ${x.got ?? 'nothing we know'}, though ${x.native} is ${x.expected}`,
+    decide: `which name ${x.native} should answer to on ${x.venue}`,
+  }));
+  const shared = new Map<string, { venue: string; bare: string; natives: Set<string> }>();
+  for (const { venue, bare, natives } of collisions) {
+    const s = shared.get(`${venue} ${bare}`) ?? { venue, bare, natives: new Set<string>() };
+    for (const native of natives) s.natives.add(native);
+    shared.set(`${venue} ${bare}`, s);
+  }
+  for (const { venue, bare, natives } of shared.values()) {
+    out.push({
+      kind: 'collision', on: venue, key: [venue, bare], facts: `contracts=${[...natives].join(',')}`,
+      sees: `${bare} on ${venue} could mean ${[...natives].join(' or ')}`,
+      decide: `which of them keeps the name ${bare} on ${venue}`,
+    });
+  }
+  return out;
+}
+
+/** The public totals' tiers against the class: a stock counted as a coin, and a coin counted as a stock everywhere. */
+function tierFindings(snap: AssetClassSnapshot, perf: PerformancePublicTiers): Finding[] {
+  const out: Finding[] = [];
+  const byExchange = perf.byExchange ?? {};
+  /** While a class list is missing, only what the exchange itself lists: another one's word may be on the missing list. */
+  const classOf = (coin: string, on: string): AssetClassAnswer => {
+    const cls = assetClassIn(snap, coin, on as ExchangeId);
+    if (snap.ledger.failed.length === 0) return cls;
+    const native = venueNativeName(on as ExchangeId, coin);
+    const own = snap.own.get(on as FieldVenue);
+    const record = native === null ? own?.byBare.get(coin) : own?.byNative.get(native);
+    return record?.flag ? cls : null;
+  };
+  for (const [on, { byAsset }] of Object.entries(byExchange)) {
+    for (const [coin, { tier, count }] of Object.entries(byAsset ?? {})) {
+      if (tier !== 2 && tier !== 4) continue;
+      const cls = classOf(coin, on);
+      if (sideOf(cls) !== 'TRADFI') continue;
+      out.push({
+        kind: 'tier', on, key: [on, coin], facts: `tier=${tier} class=${cls} calls=${count ?? 0}`,
+        sees: `${coin} on ${on} counts as a coin (tier ${tier}) in the public totals, though our calls there answer ${cls}`,
+        decide: `is ${coin} on ${on} ${cls}, or a coin of that name?`,
+      });
+    }
+  }
+  for (const [coin, { tier, count }] of Object.entries(perf.byAsset ?? {})) {
+    if (tier !== 3) continue;
+    const on = Object.keys(byExchange).filter((exchange) => byExchange[exchange].byAsset?.[coin]);
+    if (on.length === 0 || !on.every((exchange) => classOf(coin, exchange) === 'CRYPTO')) continue;
+    out.push({
+      kind: 'tier', on: 'ALL', key: [coin, 'crypto'], facts: `tier=3 class=CRYPTO calls=${count ?? 0}`,
+      sees: `${coin} counts as TradFi (tier 3) in the public totals, though our calls on ${named(on)} answer crypto`,
+      decide: `is ${coin} a coin, or the stock of that name?`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Pure: what one day's lists say. `perf`: the public totals' tiers, `null` when they could not be read, `'skip'` for the
+ * census, which also has no `read`.
+ */
+export function evaluateTotality(snap: AssetClassSnapshot, perf: PerformancePublicTiers | null | 'skip', read?: ListingRead): TotalityResult {
   const L = snap.ledger;
   const lines: string[] = [];
   for (const [v, x] of Object.entries(L.venues)) {
@@ -69,59 +319,39 @@ export function evaluateTotality(snap: AssetClassSnapshot, perf: PerformancePubl
   }
   lines.push(`conflicts=${L.conflicts.length} (informational: the own record / first venue is kept)`);
 
-  const undetermined: string[] = [];
-  if (Object.keys(L.venues).length === 0) undetermined.push('INDETERMINATE no venue records were read');
-  if (L.failed.length > 0) undetermined.push(`INDETERMINATE fetch-failed venues=${L.failed.join(',')}`);
+  const unread = new Map<string, Set<string>>();
+  const miss = (what: string, why: string) => unread.set(what, (unread.get(what) ?? new Set()).add(why));
+  for (const [what, why] of read?.unread ?? []) miss(what, why);
+  for (const venue of L.failed) miss(venue, 'its class list failed or is empty');
+  const ageless = (read?.hl?.unnamed ?? []).filter((u) => !u.delisted && u.reason === 'age_unread').map((u) => u.market);
+  if (ageless.length > 0) miss('HL', `the age of ${named(ageless)} is unread`);
+  const tiers = perf === 'skip' || perf === null || !Object.keys(perf.byAsset ?? {}).length || !Object.keys(perf.byExchange ?? {}).length ? null : perf;
+  if (perf !== 'skip' && !tiers) miss('PUBLIC_TOTALS', perf === null ? 'could not be read' : 'they hold no totals per exchange');
+  if (Object.keys(L.venues).length === 0) {
+    unread.clear();
+    miss('ALL', "no exchange's class list was read");
+  }
 
-  const fails: string[] = [];
-  for (const x of L.lost) {
-    fails.push(`FAIL lost venue=${x.venue} native=${x.native} expected=${x.expected} got=${x.got ?? 'null'} action=its own coin no longer reaches its record; check the ${x.venue} keying`);
+  const reach = (read?.unreached ?? []).filter((u) => !isExcused(u, snap.probedAt));
+  if (read) {
+    const unnamed = (read.hl?.unnamed ?? []).filter((u) => !u.delisted).length;
+    lines.push(`listing refused=${read.refused.length} unreached=${reach.length} excused=${read.unreached.length - reach.length} unnamed=${unnamed}`);
   }
-  for (const x of L.collisions) {
-    fails.push(`FAIL collision venue=${x.venue} bare=${x.bare} natives=${x.natives.join(',')} action=two ${x.venue} instruments share one bare; fix the ${x.venue} keying`);
-  }
+  const { findings, open } = labelFindings(snap);
   for (const l of L.labels) {
-    const tag = JSON.stringify(l.label);
-    const at = `venue=${l.venue} tag=${tag}`;
-    const n = l.natives.length;
-    if (l.by === 'none') {
-      fails.push(`FAIL label-undecided ${at} n=${n} found=${l.found} tradfi=${l.for} crypto=${l.against} natives=${sample(l.natives)} action=add a VENUE_TAG_CLASS row for ${l.venue} ${tag}`);
-    } else if (l.by !== 'row') {
-      lines.push(`label ${at} class=${l.cls} level=${l.level} by=${l.by} n=${n} found=${l.found} for=${l.for} against=${l.against}`);
-    } else if (oneSided(l.against, l.found)) {
-      const other = l.cls === 'CRYPTO' ? 'TradFi' : 'crypto';
-      fails.push(`FAIL label-contradicted ${at} class=${l.cls} n=${n} found=${l.found} against=${l.against} natives=${sample(l.natives)} action=the other exchanges list its coins as ${other}; check the VENUE_TAG_CLASS row for ${l.venue} ${tag}`);
-    }
+    if (l.by === 'row' || l.by === 'none') continue;
+    lines.push(`label venue=${l.venue} tag=${JSON.stringify(l.label)} class=${l.cls} level=${l.level} by=${l.by} n=${l.natives.length} found=${l.found} for=${l.for} against=${l.against}`);
   }
+  const waiting = open.map((l) => findingKey('label', l.venue, l.label));
+  open.forEach((l, i) => lines.push(`OPEN label key=${waiting[i]} venue=${l.venue} tag=${JSON.stringify(l.label)} by=${l.by} n=${l.natives.length} waits_for=${L.failed.join(',')}`));
+  for (const [what, why] of unread) lines.push(`UNREAD ${what} reason=${quoted([...why].join('; '))}`);
 
-  if (perf === null) {
-    undetermined.push('INDETERMINATE performance-public unreadable (tier check not run)');
-  } else if (perf !== 'skip') {
-    const byEx = perf.byExchange ?? {};
-    if (!perf.byAsset || Object.keys(perf.byAsset).length === 0 || Object.keys(byEx).length === 0) {
-      undetermined.push('INDETERMINATE performance-public has no byAsset/byExchange (tier check not run)');
-    } else {
-      for (const [ex, e] of Object.entries(byEx)) {
-        for (const [coin, a] of Object.entries(e.byAsset ?? {})) {
-          if (a.tier !== 2 && a.tier !== 4) continue;
-          const c = assetClassIn(snap, coin, ex as ExchangeId);
-          if (c && c !== 'CRYPTO' && c !== 'UNKNOWN') {
-            fails.push(`FAIL tier-not3-tradfi venue=${ex} coin=${coin} tier=${a.tier} class=${c} n=${a.count ?? 0} action=the venue records ${coin} as ${c}; its tier must follow`);
-          }
-        }
-      }
-      for (const [coin, a] of Object.entries(perf.byAsset)) {
-        if (a.tier !== 3) continue;
-        const venues = Object.keys(byEx).filter((ex) => byEx[ex].byAsset?.[coin]);
-        if (venues.length > 0 && venues.every((ex) => assetClassIn(snap, coin, ex as ExchangeId) === 'CRYPTO')) {
-          fails.push(`FAIL tier3-crypto coin=${coin} venues=${sample(venues)} n=${a.count ?? 0} action=every venue calling ${coin} records it as crypto; its tier must follow`);
-        }
-      }
-    }
-  }
-
-  const verdict: TotalityVerdict = undetermined.length > 0 ? 'INDETERMINATE' : fails.length > 0 ? 'FAIL' : 'PASS';
-  lines.push(...undetermined, ...fails, `${VERDICT_TOKEN}=${verdict}`);
+  const fails = findingLines([
+    ...(read ? listingFindings({ ...read, unreached: reach }) : []), ...findings, ...classFindings(snap), ...(tiers ? tierFindings(snap, tiers) : []),
+  ]);
+  const verdict: TotalityVerdict = fails.length > 0 ? 'FAIL' : unread.size > 0 ? 'INDETERMINATE' : 'PASS';
+  if (verdict === 'INDETERMINATE') lines.push(`INDETERMINATE unread=${[...unread.keys()].join(',')} open_labels=${waiting.join(',') || 'none'}`);
+  lines.push(...fails, `${VERDICT_TOKEN}=${verdict}`);
   return { verdict, lines };
 }
 
@@ -135,29 +365,69 @@ export function renderCensus(records: Partial<Record<FieldVenue, readonly VenueR
     `  "skipped_retired": ${JSON.stringify(skipped)},\n  "venues": {\n${venues.join(',\n')}\n  }\n}\n`;
 }
 
-async function collectActive(): Promise<{ records: Partial<Record<FieldVenue, VenueRecord[]>>; failed: FieldVenue[]; skipped: FieldVenue[] }> {
+async function collectActive(): Promise<{ records: Partial<Record<FieldVenue, VenueRecord[]>>; failed: FieldVenue[]; skipped: FieldVenue[]; active: ExchangeId[] }> {
   // Dynamic: venue-store pulls the DB layer, which the pure evaluator above must not.
   const { getActivePromotedVenueIds } = await import('../lib/venue-store.js');
-  const active = new Set<string>(await getActivePromotedVenueIds());
-  const skipped = FIELD_VENUES.filter((v) => !active.has(v));
+  const active: ExchangeId[] = await getActivePromotedVenueIds();
+  const skipped = FIELD_VENUES.filter((v) => !active.includes(v));
   const { records, failed } = await collectVenueRecords(new Set(skipped));
-  return { records, failed, skipped };
+  return { records, failed, skipped, active };
 }
 
-async function fetchPerformancePublic(): Promise<PerformancePublicTiers | null> {
-  try {
-    const res = await fetch(PERFORMANCE_PUBLIC_URL, { signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) return null;
-    return (await res.json()) as PerformancePublicTiers;
-  } catch {
-    return null;
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Asks the gate and the scan's names about every exchange, each through the lists that serving reads. */
+async function readListings(snap: AssetClassSnapshot, active: readonly ExchangeId[], hlFailed: string | null): Promise<ListingRead> {
+  const unread: Array<[string, string]> = hlFailed === null ? [] : [['HL', hlFailed]];
+  const unreached: UnreachedContract[] = [];
+  await warmAssetClasses(); // the gate's own classes
+  await Promise.all(active.map(async (exchange) => {
+    if (exchange === 'HL' && hlFailed !== null) return;
+    try {
+      const names = await unreachedContracts(exchange);
+      unreached.push(...names.unreached);
+      if (names.trading === 0) unread.push([exchange, 'the scan hands out no contract that trades']);
+    } catch (e) {
+      unread.push([exchange, messageOf(e)]);
+    }
+  }));
+
+  const census = listingCensus();
+  for (const exchange of census.unread) {
+    if (active.includes(exchange) && !unread.some(([what]) => what === exchange)) unread.push([exchange, 'its list is too old']);
   }
+  for (const { exchange, trading } of census.read) {
+    if (trading === 0) unread.push([exchange, 'no contract on its list trades']);
+    // The gate lets everything through that it has no class for, so without the classes "0 refused" would say nothing.
+    const stocks = [...(snap.byBare.get(exchange) ?? [])].filter(([, r]) => r.flag === 'TRADFI' && sideOf(assetClassIn(snap, r.bare, exchange)) === 'TRADFI');
+    const classless = stocks.filter(([bare]) => getTradFiClass(bare, exchange) === null).length;
+    if (classless > 0) unread.push([exchange, `the gate read no class for ${classless} of its TradFi coins`]);
+  }
+  const order = (exchange: string) => active.indexOf(exchange as ExchangeId);
+  return {
+    unread: unread.sort(([a], [b]) => order(a) - order(b)),
+    refused: census.refusedWhileTrading,
+    unreached: unreached.sort((a, b) => order(a.exchange) - order(b.exchange)),
+    hl: hlFailed === null ? readHlMarketListing() : null,
+  };
 }
+
+async function fetchPerformancePublic(): Promise<PerformancePublicTiers> {
+  const res = await fetch(PERFORMANCE_PUBLIC_URL, { signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as PerformancePublicTiers;
+}
+
+/** Nothing was judged: the reason, and the verdict that says so. */
+const nothingRead = (reason: string): TotalityResult =>
+  ({ verdict: 'INDETERMINATE', lines: [`UNREAD ALL reason=${quoted(reason)}`, 'INDETERMINATE unread=ALL open_labels=none', `${VERDICT_TOKEN}=INDETERMINATE`] });
 
 export async function runTotality(argv: readonly string[]): Promise<TotalityResult> {
   const mode = argv.includes('--census') ? 'census' : argv.includes('--check') ? 'check' : null;
-  if (!mode) return { verdict: 'INDETERMINATE', lines: ['usage: asset-class-totality --census [--out <path>] | --check', `${VERDICT_TOKEN}=INDETERMINATE`] };
-  const { records, failed, skipped } = await collectActive();
+  if (!mode) return nothingRead('usage: asset-class-totality --census [--out <path>] | --check');
+  // HL's listing first: it names the markets that the class list and the gate both speak of.
+  const hlFailed = mode === 'check' ? await listHlMarkets().then(() => null, messageOf) : null;
+  const { records, failed, skipped, active } = await collectActive();
   const snap = buildAssetClassSnapshot(records, failed);
   const head = `mode=${mode} skipped_retired=${skipped.join(',') || 'none'}`;
   if (mode === 'census') {
@@ -172,7 +442,12 @@ export async function runTotality(argv: readonly string[]): Promise<TotalityResu
     }
     return { verdict: r.verdict, lines: [head, 'census NOT written (a venue fetch failed)', ...r.lines] };
   }
-  const r = evaluateTotality(snap, await fetchPerformancePublic());
+  const read = await readListings(snap, active, hlFailed);
+  const totals = await fetchPerformancePublic().then(
+    (perf) => ({ perf, unread: [] }),
+    (e: unknown) => ({ perf: 'skip' as const, unread: [['PUBLIC_TOTALS', messageOf(e)] as const] }),
+  );
+  const r = evaluateTotality(snap, totals.perf, { ...read, unread: [...read.unread, ...totals.unread] });
   return { verdict: r.verdict, lines: [head, ...r.lines] };
 }
 
@@ -182,7 +457,7 @@ if (require.main === module) {
     try {
       r = await runAsBatch(() => runTotality(process.argv.slice(2)), 'asset-class-totality');
     } catch (e) {
-      r = { verdict: 'INDETERMINATE', lines: [`INDETERMINATE unexpected error: ${e instanceof Error ? e.message : String(e)}`, `${VERDICT_TOKEN}=INDETERMINATE`] };
+      r = nothingRead(`unexpected error: ${messageOf(e)}`);
     }
     for (const line of r.lines) console.log(line);
     return EXIT[r.verdict];

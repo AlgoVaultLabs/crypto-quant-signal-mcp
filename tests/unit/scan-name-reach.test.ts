@@ -8,7 +8,7 @@
  *
  * Here the real fetchers run over what every exchange listed that day, stubbed at the ONE transport (`upstreamFetch`):
  *   - every name handed out for a contract that trades leads back to that contract, through the exchange's own converter,
- *     and the ones that don't yet are listed one by one in `NOT_YET`;
+ *     and the ones that don't yet are listed one by one in the module's `NOT_YET`;
  *   - no two contracts of an exchange are handed out under one name.
  * An exchange that joins the scan without a recorded list is red: the stub answers for recorded addresses only.
  */
@@ -40,16 +40,10 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (orig) => ({
   upstreamFetch: vi.fn(async (_cfg: unknown, req: { url: string; body?: string }) => transport.answer(req.url, req.body)),
 }));
 
-import { venueNativeName } from '../../src/lib/asset-class-detection.js';
-import { _resetHyperliquidMetaCache, resolveHlMarket } from '../../src/lib/adapters/hyperliquid.js';
-import {
-  _resetAdmissionStatusCacheForTest,
-  fetchVenueUniverse,
-  getLastAdmission,
-  lastVenueList,
-  refreshVenueList,
-} from '../../src/lib/exchange-universe.js';
-import { ADMISSION_SOURCES, gateList } from '../../src/lib/universe-admission.js';
+import { _resetHyperliquidMetaCache } from '../../src/lib/adapters/hyperliquid.js';
+import { _resetAdmissionStatusCacheForTest } from '../../src/lib/exchange-universe.js';
+import { isExcused, NOT_YET, scanNames, unreachedContracts, type WayBack } from '../../src/lib/scan-name-reach.js';
+import { ADMISSION_SOURCES } from '../../src/lib/universe-admission.js';
 import type { ExchangeId } from '../../src/types.js';
 
 const recorded = JSON.parse(
@@ -76,46 +70,10 @@ function hyperliquid(rawBody?: string): unknown {
   ];
 }
 
-/**
- * Contracts that trade and that no name reaches yet, with who puts that right and by when. An entry that is no longer
- * needed fails the test. A date that has passed does not: no clock is read, so it can't turn another change's land red.
- *
- * Binance's `CATUSDT` is Caterpillar, a stock since 2026-07, while CAT there means the memecoin's `1000CATUSDT`, listed in
- * 2024. The stock needs a name of its own in `adapters/binance.ts`; its entry goes with that change.
- */
-const NOT_YET: Partial<Record<ExchangeId, { contracts: string[]; owner: string; since: string; until: string }>> = {
-  BINANCE: { contracts: ['CATUSDT'], owner: 'ARC-LISTING-TRUTH T1', since: '2026-12-23', until: '2027-02-01' },
-};
-
 const EXCHANGES = (Object.keys(ADMISSION_SOURCES) as ExchangeId[]).filter((e) => ADMISSION_SOURCES[e].kind !== 'retired');
 
-interface HandedOut { contract: string; name: string }
-/** What the scan hands out on an exchange, and which of its contracts trade, both read by the code the scan runs. */
-async function scan(exchange: ExchangeId): Promise<{ handedOut: HandedOut[]; trades: (contract: string) => boolean }> {
-  await fetchVenueUniverse(exchange);
-  const handedOut = getLastAdmission(exchange, 'sot')!.decisions
-    .filter((d) => d.decision.admit)
-    .map((d) => ({ contract: d.symbol, name: d.coin! }));
-  if (exchange === 'HL') return { handedOut, trades: (market) => !hlDelisted.has(market) };
-  await refreshVenueList(exchange);
-  const { isTradeable } = gateList(exchange)!;
-  const listed = new Map(lastVenueList(exchange)!.pages.flatMap((page) => [...page]));
-  return { handedOut, trades: (contract) => listed.has(contract) && isTradeable(listed.get(contract)!, Date.now()) === true };
-}
-
-type WayBack = (exchange: ExchangeId, name: string) => Promise<string | null> | string | null;
-const wayBack: WayBack = async (exchange, name) =>
-  exchange === 'HL' ? (await resolveHlMarket(name))?.market ?? null : venueNativeName(exchange, name);
-
-/** The trading contracts whose own name does not lead back to them. */
-async function lost(exchange: ExchangeId, back: WayBack): Promise<string[]> {
-  const { handedOut, trades } = await scan(exchange);
-  const out: string[] = [];
-  for (const { contract, name } of handedOut) {
-    if (trades(contract) && (await back(exchange, name)) !== contract) out.push(contract);
-  }
-  return out.sort();
-}
+const lost = async (exchange: ExchangeId, back?: WayBack): Promise<string[]> =>
+  (await unreachedContracts(exchange, back)).unreached.map((u) => u.contract);
 
 beforeAll(() => {
   const answers = new Map(recorded.lists.map((l) => [l.url, l]));
@@ -139,10 +97,11 @@ afterAll(() => {
 
 describe('a name the scan hands out reaches its contract', () => {
   it.each(EXCHANGES)('%s: every contract that trades is reached by its own name, and shares it with no other', async (exchange) => {
-    const { handedOut, trades } = await scan(exchange);
-    expect(handedOut.filter((h) => trades(h.contract)).length).toBeGreaterThan(100); // the smallest, Phemex, had 133
-    expect(await lost(exchange, wayBack)).toEqual(NOT_YET[exchange]?.contracts ?? []);
+    const { trading, unreached } = await unreachedContracts(exchange);
+    expect(trading).toBeGreaterThan(100); // the smallest, Phemex, had 133
+    expect(unreached.map((u) => u.contract)).toEqual(NOT_YET[exchange]?.contracts ?? []);
 
+    const { handedOut } = await scanNames(exchange);
     const contracts = new Map<string, string[]>();
     for (const { contract, name } of handedOut) contracts.set(name, [...(contracts.get(name) ?? []), contract]);
     expect([...contracts].filter(([, sharing]) => sharing.length > 1)).toEqual([]);
@@ -156,5 +115,56 @@ describe('a name the scan hands out reaches its contract', () => {
       '1000SHIBUSDT', '1000XECUSDT',
     ]);
     expect(await lost('PHEMEX', asWritten)).toEqual(['u1000PEPEUSDT', 'u1000SHIBUSDT']);
+  });
+
+  it('says what the name answers from instead, or that it finds no market', async () => {
+    expect((await unreachedContracts('BINANCE')).unreached).toEqual([
+      { exchange: 'BINANCE', contract: 'CATUSDT', name: 'CAT', answers: '1000CATUSDT' },
+    ]);
+    const { unreached } = await unreachedContracts('PHEMEX', (_exchange, name) => `${name}USDT`);
+    expect(unreached.map((u) => u.answers)).toEqual([null, null]);
+  });
+
+  it('a contract that no longer trades is neither reported nor given as the answer', async () => {
+    const xt = await scanNames('XT');
+    const trading = xt.handedOut.filter((h) => xt.trades(h.contract));
+    expect(xt.handedOut.length - trading.length).toBeGreaterThan(80); // 89 that day
+    const { unreached } = await unreachedContracts('XT', () => null);
+    expect(unreached.map((u) => u.contract)).toEqual(trading.map((h) => h.contract).sort());
+
+    const { trades } = await scanNames('HL');
+    expect([trades('BTC'), trades([...hlDelisted][0])]).toEqual([true, false]);
+    expect((await unreachedContracts('HL', () => [...hlDelisted][0])).unreached.every((u) => u.answers === null)).toBe(true);
+  });
+
+  it('two contracts that trade under one name: the one the name does not lead to is reported', async () => {
+    const recordedAnswer = transport.answer;
+    transport.answer = (url, body) => {
+      const answer = recordedAnswer(url, body);
+      if (!url.endsWith('/contracts/active')) return answer;
+      const rows = (answer as { data: Fields[] }).data;
+      const eth = rows.find((r) => r.symbol === 'ETHUSDTM')!;
+      return { ...(answer as Fields), data: [...rows, { ...eth, symbol: 'ETH2USDTM' }] };
+    };
+    try {
+      expect((await unreachedContracts('KUCOIN')).unreached).toEqual([
+        { exchange: 'KUCOIN', contract: 'ETH2USDTM', name: 'ETH', answers: 'ETHUSDTM' },
+      ]);
+    } finally {
+      transport.answer = recordedAnswer;
+    }
+  });
+});
+
+describe('an entry of NOT_YET', () => {
+  const cat = { exchange: 'BINANCE', contract: 'CATUSDT' } as const;
+  it('excuses its own contract, through its last day and no longer', () => {
+    expect(isExcused(cat, Date.parse('2027-02-01T23:59:59Z'))).toBe(true);
+    expect(isExcused(cat, Date.parse('2027-02-02T00:00:00Z'))).toBe(false);
+    expect(isExcused({ ...cat, contract: 'DOGUSDT' }, Date.parse('2027-01-01T00:00:00Z'))).toBe(false);
+    expect(isExcused({ ...cat, exchange: 'ASTER' }, Date.parse('2027-01-01T00:00:00Z'))).toBe(false);
+  });
+  it('names who puts it right', () => {
+    for (const entry of Object.values(NOT_YET)) expect(entry).toMatchObject({ owner: expect.stringMatching(/\S/), until: expect.stringMatching(/^\d{4}-\d\d-\d\d$/) });
   });
 });

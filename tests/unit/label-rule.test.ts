@@ -51,6 +51,7 @@ type Records = Partial<Record<FieldVenue, VenueRecord[]>>;
 const NATIVE: Partial<Record<FieldVenue, (coin: string) => string>> = {
   BINANCE: (c) => `${c}USDT`, GATE: (c) => `${c}_USDT`, MEXC: (c) => `${c}_USDT`, BITGET: (c) => `${c}USDT`,
   BYBIT: (c) => `${c}USDT`, OKX: (c) => `${c}-USDT-SWAP`, KUCOIN: (c) => `${c}USDTM`, WEEX: (c) => `${c}USDT`, BINGX: (c) => `${c}-USDT`,
+  HL: (c) => c,
 };
 
 /** `{ GATE: { stocks: 'TSLA AAPL' } }` → the records of those listings. */
@@ -415,15 +416,32 @@ describe('the class a list gives a coin on other exchanges, while that list is m
     expect(builds('QQQ', 'BITGET', fund, minus(fund, 'BINANCE'), minus(fund, 'BINGX'), minus(fund, 'BINANCE', 'BINGX'))).toEqual(Array(4).fill('EQUITY'));
   });
 
-  it('moves no coin between crypto and TradFi, and lists nothing: that is read from today’s lists', () => {
+  it('moves no other exchange’s coin between crypto and TradFi, and lists nothing: that is read from today’s lists', () => {
     const lists = { OKX: { 1: 'TOYOTA', 7: 'SONY FANUC' }, BITGET: { isRwa: 'TOYOTA FANUC' }, MEXC: { jpstocks: 'TOYOTASTOCK SONY FANUC KEYENCESTOCK' } };
     const full = next(listed(lists), null);
     const now = next(listed(minus(lists, 'MEXC')), full, ['MEXC']);
     const read = (s: AssetClassSnapshot) => [...['TOYOTA', 'FANUC', 'SONY'].map((c) => assetClassIn(s, c, 'OKX')), assetClassIn(s, 'KEYENCESTOCK', 'MEXC')];
     expect(read(full)).toEqual(['CRYPTO', 'INTL_EQUITY', 'INTL_EQUITY', 'INTL_EQUITY']);
-    expect(read(now)).toEqual(['CRYPTO', 'INTL_EQUITY', 'UNKNOWN', null]); // under the undecided 7: Bitget still has FANUC, nobody has SONY
+    expect(read(now)).toEqual(['CRYPTO', 'INTL_EQUITY', 'UNKNOWN', 'INTL_EQUITY']); // under the undecided 7: Bitget still has FANUC, nobody has SONY
+    expect([assetClassIn(now, 'KEYENCESTOCK', 'BITGET'), assetClassIn(now, 'KEYENCE')]).toEqual([null, null]);
     expect(now.byNative.has('MEXC')).toBe(false);
     expect(report(now)).toEqual(report(next(listed(minus(lists, 'MEXC')), null, ['MEXC'])));
+  });
+
+  it('its own coins keep their class, crypto or TradFi, for as many builds as that takes', () => {
+    const lists = { MEXC: { jpstocks: 'KEYENCESTOCK', '': 'GHOST' }, HL: { main: 'WISP', xyz: 'xyz:KR' }, BITGET: { isRwa: 'TOYOTA' } };
+    const own = (s: AssetClassSnapshot) => [assetClassIn(s, 'KEYENCESTOCK', 'MEXC'), assetClassIn(s, 'GHOST', 'MEXC'), assetClassIn(s, 'KR', 'HL'), assetClassIn(s, 'WISP', 'HL')];
+    const none = listed(minus(lists, 'MEXC', 'HL'));
+    const full = next(listed(lists), null);
+    expect(own(full)).toEqual(['INTL_EQUITY', 'CRYPTO', 'EQUITY', 'CRYPTO']);
+    const first = next(none, full, ['MEXC', 'HL']);
+    const second = next({ ...none, MEXC: [], HL: [] }, first, ['MEXC', 'HL']); // an empty list is a missing one
+    expect([own(first), own(second)]).toEqual([own(full), own(full)]);
+    expect(Object.keys(first.ledger.venues)).toEqual(['BITGET']);
+    for (const s of [first, second]) expect([[...s.exactCrypto], [...s.exactTradFi.keys()]]).toEqual([[], ['TOYOTA']]);
+    expect(own(next(none, null, ['MEXC', 'HL']))).toEqual([null, null, null, null]); // never read: nothing to keep
+    const back = next({ ...none, ...listed({ MEXC: { stock: 'KEYENCESTOCK' }, HL: { main: 'KR' } }) }, second);
+    expect(own(back)).toEqual(['EQUITY', null, 'CRYPTO', null]); // the list is back: what it says now
   });
 
   it('is no conflict between lists: those are counted on the lists that are there', () => {

@@ -738,11 +738,16 @@ export interface AssetClassLedger {
   venues: Partial<Record<ExchangeId, VenueLedger>>;
 }
 
+/** One venue's records, by instrument id (for a venue with a forward mapper) and by bare. */
+interface OwnRecords { byNative: ReadonlyMap<string, ResolvedRecord>; byBare: ReadonlyMap<string, ResolvedRecord> }
+
 export interface AssetClassSnapshot {
-  /** venue → own instrument id → record (own lookups through the adapter's forward mapper). */
+  /** venue → own instrument id → record. Today's lists only. */
   byNative: Map<FieldVenue, Map<string, ResolvedRecord>>;
-  /** venue → bare → record (own lookups for venues without a forward mapper; collision check). */
+  /** venue → bare → record (collision check). Today's lists only. */
   byBare: Map<FieldVenue, Map<string, ResolvedRecord>>;
+  /** venue → the records its own coins are looked up in: today's, or while its list is missing the last ones read. */
+  own: ReadonlyMap<FieldVenue, OwnRecords>;
   /** Bares some field venue lists as crypto. */
   exactCrypto: Set<string>;
   /** Bare → class of the first venue (tag-table order) listing it as TradFi. */
@@ -788,7 +793,7 @@ function pickClass(hits: ReadonlyArray<{ venue: FieldVenue; cls: AssetClass }>):
 /**
  * Pure: per-venue records → snapshot (label → class, refinement, union, ledger). `failed` names the
  * field venues whose fetch failed; they list nothing. `rows`: see `settleLabels`. `last`: the build before this
- * one; what a missing list said there about a label or a coin's class still holds.
+ * one; what a missing list said there about a label or a coin's class still holds, and its own coins keep their class.
  */
 export function buildAssetClassSnapshot(
   records: Partial<Record<FieldVenue, readonly VenueRecord[]>>,
@@ -890,6 +895,13 @@ export function buildAssetClassSnapshot(
     else r.cls = staticSeed([r.bare, ...recordForms(r.bare).filter((f) => !isDenied(f))]) ?? 'UNKNOWN';
   }
 
+  // A venue's own coins. An hour without its list must not move the ones that nobody else lists to another tier.
+  const own = new Map<FieldVenue, OwnRecords>();
+  for (const venue of FIELD_VENUES) {
+    const records = byNative.get(venue)?.size ? { byNative: byNative.get(venue)!, byBare: byBare.get(venue)! } : last?.own.get(venue);
+    if (records) own.set(venue, records);
+  }
+
   // 3. The cross-venue union (no-own-record lookups).
   const exactCrypto = new Set<string>();
   const exactTradFi = new Map<string, AssetClass>();
@@ -904,7 +916,7 @@ export function buildAssetClassSnapshot(
   }
 
   const snap: AssetClassSnapshot = {
-    byNative, byBare, exactCrypto, exactTradFi,
+    byNative, byBare, own, exactCrypto, exactTradFi,
     undecided: new Set(undecided.filter((r) => r.cls === 'UNKNOWN').map((r) => r.bare)),
     decisions: settled.decisions, named, ledger, probedAt,
   };
@@ -933,7 +945,8 @@ function isDenied(sym: string): boolean {
 function ownRecord(s: AssetClassSnapshot, venue: ExchangeId, sym: string): ResolvedRecord | undefined {
   if (!isFieldVenue(venue)) return undefined;
   const toNative = VENUE_KEYING[venue].native;
-  return toNative ? s.byNative.get(venue)?.get(toNative(sym)) : s.byBare.get(venue)?.get(sym);
+  const own = s.own.get(venue);
+  return toNative ? own?.byNative.get(toNative(sym)) : own?.byBare.get(sym);
 }
 
 function classifyIn(s: AssetClassSnapshot, sym: string, venue?: ExchangeId): AssetClassAnswer {
