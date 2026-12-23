@@ -8,30 +8,38 @@
  * revoke → /mcp 401. Around it: single-use codes under concurrency, replay revocation, redirect_uri
  * and resource binding, refresh reuse inside / after the grace window, a restart inside it, `iss`
  * on every hand-off, PKCE `plain` refused, the identity → credential re-derivation, and the logs.
+ * The Add to Claude link's own address (`/mcp?src=docs`) runs sign-in first through the SDK's real
+ * transport up to one metered call on the account, once per way Claude can be registered.
  *
  * The SDK client believes it talks to https://api.algovault.com; `fetchFn` rewrites that origin
  * to the test server. Isolated SQLite (`PERFORMANCE_DB_PATH`); no network, no Stripe, no Resend —
  * the identity layer, the free-key store and the two emails are pinned with vi.mock, so the one
  * value a person would read (the 6-digit code) is captured, never printed.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { auth, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 
-const h = vi.hoisted(() => ({
+const h = vi.hoisted(() => {
+  process.env.ALGOVAULT_IP_HASH_KEY ??= 'a'.repeat(64);
+  return {
   lastCode: '' as string,
   codeSends: 0,
   freeKeyEmails: 0,
   identity: { outcome: 'FREE', key: 'av_free_' + 'a1'.repeat(12), tier: 'free', customerId: null, subscriptionStatus: null, created: true } as Record<string, unknown>,
   paidValid: true,
-}));
+  };
+});
 const FREE_KEY = 'av_free_' + 'a1'.repeat(12);
 const PAID_KEY = 'av_live_' + 'b2'.repeat(12);
 const EMAIL = 'algovaultlabs+avoauth-e2e@gmail.com';
@@ -61,7 +69,11 @@ vi.mock('../../src/lib/subscriber-attribution.js', async (orig) => ({
 
 import { closeDb } from '../../src/lib/performance-db.js';
 import { handleMcpStateless, applyCredentialRefusal } from '../../src/index.js';
-import { resolveLicense } from '../../src/lib/license.js';
+import { checkQuotaByKey, getRequestLicense, requestContext, resolveLicense, trackCall } from '../../src/lib/license.js';
+import { hashIp } from '../../src/lib/analytics.js';
+import { clientIp } from '../../src/lib/client-ip.js';
+import { applyChallenge } from '../../src/lib/oauth/challenge.js';
+import { _setCimdDepsForTest } from '../../src/lib/oauth/clients.js';
 import { mountOAuth, oauthCallbackBranch } from '../../src/lib/oauth/routes.js';
 import { _resetOAuthLimitsForTest } from '../../src/lib/oauth/limits.js';
 import { _resetProviderMemoryForTest, REFRESH_GRACE_MS } from '../../src/lib/oauth/provider.js';
@@ -73,6 +85,7 @@ import type { LicenseInfo } from '../../src/types.js';
 const ISSUER = 'https://api.algovault.com';
 const SERVER_URL = `${ISSUER}/mcp`;
 const REDIRECT = 'http://127.0.0.1:54321/callback';
+const TRADE_CALL = 'get_trade_call';
 const DB_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth-flow-'));
 
 let server: Server;
@@ -94,13 +107,21 @@ beforeAll(async () => {
   const app = express();
   await mountOAuth(app, 'optin');
   app.all('/mcp', express.json(), async (req, res) => {
-    const { license } = await resolveLicense(req.headers as Record<string, string | undefined>, { oauth: true });
+    const { license, x402Downgrade } = await resolveLicense(req.headers as Record<string, string | undefined>, { oauth: true });
     if (applyCredentialRefusal(req, res, license)) return;
-    await handleMcpStateless(req, res, () => {
+    const ipHash = hashIp(clientIp(req) || 'unknown');
+    if (await applyChallenge(req, res, license, x402Downgrade, { ipHash, sessionId: undefined })) return;
+    await requestContext.run({ license, ipHash, userAgent: req.headers['user-agent'] ?? null }, () => handleMcpStateless(req, res, () => {
       const s = new McpServer({ name: 'oauth-flow', version: '0.0.0' });
       s.tool('ping', async () => ({ content: [{ type: 'text' as const, text: 'pong' }] }));
+      // A stand-in for the metered tool: it charges the caller's own meter, exactly as the real one does.
+      s.tool(TRADE_CALL, async () => {
+        const lic = getRequestLicense();
+        trackCall(lic);
+        return { content: [{ type: 'text' as const, text: lic.key === FREE_KEY ? 'served on the account' : 'served without an account' }] };
+      });
       return s;
-    });
+    }));
   });
   await new Promise<void>((r) => { server = app.listen(0, '127.0.0.1', () => r()); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -158,7 +179,7 @@ const form = (path: string, body: Record<string, string>) =>
  * The email path is rate-limited to 3 codes per address per hour — correctly — so only the main
  * flow takes it; the rest prove possession with the free key linked to the same identity.
  */
-async function personSignsIn(authUrl: URL, decision: 'allow' | 'cancel' = 'allow', via: 'email' | 'key' = 'key'): Promise<URL> {
+async function personSignsIn(authUrl: URL, decision: 'allow' | 'cancel' = 'allow', via: 'email' | 'key' = 'key', app = { label: 'Flow Test (unverified app)', ownComputer: true }): Promise<URL> {
   const page = await fetchFn(authUrl.href);
   expect(page.status).toBe(200);
   expect(page.headers.get('set-cookie')).toMatch(/^av_mcp_authz=[A-Za-z0-9_-]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=600$/);
@@ -177,8 +198,8 @@ async function personSignsIn(authUrl: URL, decision: 'allow' | 'cancel' = 'allow
   expect(consentPath).toBe(`/oauth/consent?r=${r}`);
   const consent = await fetch(`${base}${consentPath}`);
   const html = await consent.text();
-  expect(html).toContain('Allow Flow Test (unverified app) to use AlgoVault?');
-  expect(html).toContain('This app runs on your own computer.');
+  expect(html).toContain(`Allow ${app.label} to use AlgoVault?`);
+  expect(html.includes('This app runs on your own computer.')).toBe(app.ownComputer);
   const decided = await form('/oauth/consent', { r, csrf: field(html, 'csrf'), decision });
   expect(decided.status).toBe(200);
   return handOffTarget(await decided.text())!;
@@ -236,7 +257,7 @@ describe('OAUTH_FLOW_TEST — the SDK client, end to end', () => {
 
     const listed = await mcpList(t1.access_token);
     expect(listed.status).toBe(200);
-    expect(listed.json?.result?.tools?.map((t) => t.name)).toEqual(['ping']);
+    expect(listed.json?.result?.tools?.map((t) => t.name)).toEqual(['ping', TRADE_CALL]);
 
     const clientId = provider.info!.client_id;
     const refreshed = await token({ grant_type: 'refresh_token', refresh_token: t1.refresh_token!, client_id: clientId });
@@ -257,6 +278,84 @@ describe('OAUTH_FLOW_TEST — the SDK client, end to end', () => {
     await freshCode();
     expect(h.freeKeyEmails).toBe(0);
   });
+});
+
+// ── the Add to Claude link, sign-in first ───────────────────────────────────
+
+describe('the Add to Claude link: sign-in first, from its own address to one trade call', () => {
+  const LINK = `${SERVER_URL}?src=docs`;
+  const CLAUDE_DOC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/oauth/claude-cimd.json'), 'utf8');
+  const CLAUDE = JSON.parse(CLAUDE_DOC) as OAuthClientMetadata & { client_id: string };
+
+  /** Claude's side: its published redirect, and its client document when the server takes one. */
+  class ClaudeProvider extends MemoryProvider {
+    constructor(readonly clientMetadataUrl?: string) { super(); }
+    get redirectUrl() { return CLAUDE.redirect_uris[0]; }
+    get clientMetadata(): OAuthClientMetadata {
+      return { redirect_uris: CLAUDE.redirect_uris, client_name: 'Claude', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' };
+    }
+  }
+
+  const ways: Array<[name: string, documentUrl: string | undefined, label: string]> = [
+    ['dynamic registration', undefined, 'Claude (unverified app)'],
+    ["Claude's client document", CLAUDE.client_id, 'claude.ai'],
+  ];
+
+  beforeEach(() => {
+    process.env.MCP_OAUTH = 'wall'; // what production runs
+    _setCimdDepsForTest({
+      resolve: (async () => ({ address: '160.79.104.10', family: 4 })) as never,
+      get: (async () => ({ status: 200, body: CLAUDE_DOC })) as never,
+    });
+  });
+  afterEach(() => {
+    process.env.MCP_OAUTH = 'optin';
+    _setCimdDepsForTest(null);
+  });
+
+  for (const [name, documentUrl, label] of ways) {
+    it(`${name}: metadata → client → authorize → token → initialize → tools/list → one trade call on the account`, async () => {
+      const seen: Array<{ path: string; status: number; body: string }> = [];
+      const watched = async (url: string | URL, init?: RequestInit) => {
+        const res = await fetchFn(url, init);
+        seen.push({ path: String(url).replace(ISSUER, ''), status: res.status, body: String(init?.body ?? '') });
+        return res;
+      };
+      const provider = new ClaudeProvider(documentUrl);
+
+      expect(await auth(provider, { serverUrl: LINK, fetchFn: watched })).toBe('REDIRECT');
+      expect(seen[0]).toMatchObject({ path: '/.well-known/oauth-protected-resource/mcp?src=docs', status: 200 });
+      expect(seen.some((c) => c.path === '/register')).toBe(documentUrl === undefined);
+      if (documentUrl) expect(provider.info!.client_id).toBe(documentUrl);
+      expect(provider.authUrl!.searchParams.get('resource')).toBe(LINK);
+
+      const target = await personSignsIn(provider.authUrl!, 'allow', 'key', { label, ownComputer: false });
+      expect(`${target.origin}${target.pathname}`).toBe(CLAUDE.redirect_uris[0]);
+      expect(await auth(provider, { serverUrl: LINK, authorizationCode: target.searchParams.get('code')!, fetchFn: watched })).toBe('AUTHORIZED');
+      const exchange = seen.find((c) => c.path === '/token')!;
+      expect(new URLSearchParams(exchange.body).get('resource')).toBe(LINK);
+      expect(exchange.status).toBe(200);
+
+      const before = checkQuotaByKey(FREE_KEY, 'free').used;
+      seen.length = 0;
+      const client = new Client({ name: 'claude', version: '0.0.0' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(LINK), { authProvider: provider, fetch: watched }));
+        expect((await client.listTools()).tools.map((t) => t.name)).toContain(TRADE_CALL);
+        const answer = await client.callTool({ name: TRADE_CALL, arguments: {} });
+        expect(answer.content).toEqual([{ type: 'text', text: 'served on the account' }]);
+      } finally {
+        await client.close();
+      }
+      expect(checkQuotaByKey(FREE_KEY, 'free').used).toBe(before + 1);
+      const calls = seen.filter((c) => c.body !== '');
+      expect(calls.map((c) => (JSON.parse(c.body) as { method: string }).method)).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/call']);
+      for (const c of calls) {
+        expect(c.path).toBe('/mcp?src=docs');
+        expect(c.status).toBeLessThan(300);
+      }
+    });
+  }
 });
 
 describe('codes are single-use and bound', () => {

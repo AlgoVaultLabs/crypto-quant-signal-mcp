@@ -351,6 +351,27 @@ describe('REPLACES_REFUSAL_INVARIANT (R-2) — the wall only ever replaces a ref
   });
 });
 
+describe('the Add to Claude link (/mcp?src=docs): its first requests ask for no sign-in, in any mode', () => {
+  const opening = {
+    initialize: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-ai', version: '0.1.0' } } },
+    'tools/list': { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    'the first trade call': call(METERED, 3),
+  };
+  for (const mode of ['off', 'optin', 'wall'] as OAuthMode[]) {
+    it(`${mode}: initialize, tools/list and the first trade call answer 200 with no WWW-Authenticate`, async () => {
+      process.env.MCP_OAUTH = mode;
+      for (const [name, body] of Object.entries(opening)) {
+        const r = await post({ query: '?src=docs', ip: EGRESS_IP, ua: CLAUDE_UA, body });
+        expect(r.status, name).toBe(200);
+        expect(r.headers.get('www-authenticate'), name).toBeNull();
+      }
+      expect(served).toBe(1);
+      expect(refused).toBe(0);
+      expect(ofType('stepup_challenge')).toEqual([]);
+    });
+  }
+});
+
 describe('never challenged', () => {
   // Every bucket these cases touch is past the meter, so each case is served ONLY by the check it
   // names — a dropped egress or header check turns it into a 401 (the mutations prove it).
