@@ -19,6 +19,7 @@
 import type { ExchangeId } from '../types.js';
 import { getTicker24hrFullCoalesced } from './adapters/binance.js';
 import { hlInfoPost, listHlMarkets } from './adapters/hyperliquid.js';
+import { phemexScanName } from './adapters/phemex.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS } from './adapters/_upstream-fetch.js';
 import type { PromotedVenueId } from './capabilities.js';
 import { normalizeBinanceCoin } from './coin-overrides.js';
@@ -689,7 +690,7 @@ async function fetchPhemex(limit: number): Promise<ExchangeAsset[]> {
     .map((t) => {
       const coinOI = num(t.openInterestRv);
       return {
-        coin: (t.symbol as string).replace(/USDT$/, '').toUpperCase(),
+        coin: phemexScanName(t.symbol as string),
         notionalOI_usd: coinOI * num(t.markPriceRp),
         baseOI: coinOI,
         volume24h_usd: num(t.turnoverRv),

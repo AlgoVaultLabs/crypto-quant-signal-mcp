@@ -10,6 +10,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 //     coin 'KPEPE' → null, coin 'kPEPE' → 24 prints. kPEPE and kBONK had never accrued a row.
 //     The wire name comes from the adapter, which knows every market by name (OPS-VENUE-NAME-REACH-W1 CH1), never from
 //     a hardcoded k-list.
+//  3. ASTER: the writer put the contract together itself (`${coin}USDT`), so PEPE asked for a contract Aster doesn't
+//     list, and the nine coins it sells by the thousand never accrued a row either.
 
 const env = vi.hoisted(() => {
   // pacing sleeps are real timers in the writer; keep the hermetic run fast
@@ -19,6 +21,7 @@ const env = vi.hoisted(() => {
   return {
     adapterCalls: [] as Array<{ venue: string; coin: string; startTime: number }>,
     hlPosts: [] as Array<Record<string, unknown>>,
+    fapiSymbols: [] as Array<string | null>,
     listingFails: false,
   };
 });
@@ -36,6 +39,11 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (orig) => ({
   ...(await orig<typeof import('../../src/lib/adapters/_upstream-fetch.js')>()),
   VENUE_FETCH_CONFIGS: { HL: {}, OKX: {}, GATE: {}, BINANCE: {}, BYBIT: {}, ASTER: {}, KUCOIN: {} },
   upstreamFetch: vi.fn(async (_cfg: unknown, req: { url: string; body?: string }) => {
+    const url = new URL(req.url);
+    if (url.pathname === '/fapi/v1/fundingRate') {
+      env.fapiSymbols.push(url.searchParams.get('symbol'));
+      return [];
+    }
     const body = JSON.parse(req.body ?? '{}') as Record<string, unknown>;
     env.hlPosts.push(body);
     if (body.type === 'metaAndAssetCtxs') {
@@ -60,6 +68,7 @@ const DAY = 86_400_000;
 beforeEach(() => {
   env.adapterCalls.length = 0;
   env.hlPosts.length = 0;
+  env.fapiSymbols.length = 0;
   env.listingFails = false;
   _resetHyperliquidMetaCache();
 });
@@ -83,6 +92,18 @@ describe('funding writer — OKX follows the incremental checkpoint', () => {
     await fetchVenueFunding('GATE', 'BTC', before - 2 * DAY);
     expect(env.adapterCalls).toHaveLength(1);
     expect(Math.abs(env.adapterCalls[0].startTime - (before - 400 * DAY))).toBeLessThan(60_000);
+  });
+});
+
+describe('funding writer — a coin sold by the thousand', () => {
+  it('ASTER is asked for the contract its adapter asks for', async () => {
+    for (const coin of ['PEPE', '1000PEPE', 'BTC']) await fetchVenueFunding('ASTER', coin, Date.now() - DAY);
+    expect(env.fapiSymbols).toEqual(['1000PEPEUSDT', '1000PEPEUSDT', 'BTCUSDT']);
+  });
+
+  it('BINANCE is asked by the raw name its own scan hands out', async () => {
+    for (const coin of ['1000CAT', 'CAT']) await fetchVenueFunding('BINANCE', coin, Date.now() - DAY);
+    expect(env.fapiSymbols).toEqual(['1000CATUSDT', 'CATUSDT']);
   });
 });
 

@@ -138,6 +138,17 @@ describe('fetchStructuralGaps — per-venue symbol mapping', () => {
     expect(m.get('BTC')).toMatchObject({ bidPx: 66200, askPx: 66201 });
   });
 
+  it('PHEMEX keys every row by the name the scan hands out: PEPE for its lot, XAU and not GOLD', async () => {
+    routeByUrl({ 'md/v3/ticker': { result: [
+      { symbol: 'u1000PEPEUSDT', bidRp: '0.0041', askRp: '0.0042' },
+      { symbol: 'u1000BONKUSDT', bidRp: '0.01', askRp: '0.02' },
+      { symbol: 'XAUUSDT', bidRp: '4465', askRp: '4466' },
+    ] } });
+    const m = await fetchStructuralGaps('PHEMEX');
+    expect([...m.keys()]).toEqual(['PEPE', 'U1000BONK', 'XAU']);
+    expect(m.get('PEPE')).toMatchObject({ bidPx: 0.0041, askPx: 0.0042 });
+  });
+
   it('BINGX strips the "-USDT" suffix on premiumIndex', async () => {
     routeByUrl({ premiumIndex: { data: [{ symbol: 'BTC-USDT', markPrice: '66200.1', indexPrice: '66229.3' }] } });
     const m = await fetchStructuralGaps('BINGX');

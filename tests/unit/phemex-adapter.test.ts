@@ -126,6 +126,27 @@ describe('toPhemexSymbol / fromPhemexSymbol — Phemex-native symbol mapping', (
     expect(toPhemexSymbol('GOOGL')).toBe('GOOGLUSDT');
   });
 
+  it('PEPE ⇄ u1000PEPEUSDT and SHIB ⇄ u1000SHIBUSDT: the two coins Phemex sells by the thousand', () => {
+    for (const coin of ['PEPE', 'SHIB']) {
+      expect(toPhemexSymbol(coin)).toBe(`u1000${coin}USDT`);
+      expect(fromPhemexSymbol(`u1000${coin}USDT`)).toBe(coin);
+      expect(toPhemexSymbol(`U1000${coin}`)).toBe(`u1000${coin}USDT`); // the scan's name for it until OPS-VENUE-NAME-REACH-W1
+    }
+  });
+
+  it('every other lot keeps its name and is asked for as Phemex spells it, with a small u', () => {
+    for (const lot of ['1000BONK', '1000LUNC', '10000LADYS', '1000000MOG']) {
+      expect(toPhemexSymbol(`U${lot}`)).toBe(`u${lot}USDT`);
+      expect(fromPhemexSymbol(`u${lot}USDT`)).toBe(`U${lot}`);
+    }
+  });
+
+  it('a coin Phemex never sold by the thousand keeps its plain contract, whatever other exchanges do with it', () => {
+    expect(toPhemexSymbol('LUNC')).toBe('LUNCUSDT');
+    expect(fromPhemexSymbol('LUNCUSDT')).toBe('LUNC');
+    expect(toPhemexSymbol('UNI')).toBe('UNIUSDT');
+  });
+
   it('SPX intentionally NOT in TRADFI_ALIASES (memecoin trap — 4th sighting of SPX6900)', () => {
     expect(TRADFI_ALIASES).not.toHaveProperty('SPX');
     expect(TRADFI_ALIASES).not.toHaveProperty('SP500');
@@ -135,6 +156,23 @@ describe('toPhemexSymbol / fromPhemexSymbol — Phemex-native symbol mapping', (
     // real S&P 500) routes to SP500USDT ($7338 mark).
     expect(toPhemexSymbol('SPX')).toBe('SPXUSDT');         // memecoin route (intentional pass-through)
     expect(toPhemexSymbol('SP500')).toBe('SP500USDT');     // real S&P 500 route
+  });
+});
+
+// ── A coin sold by the thousand ──────────────────────────────────────────
+
+describe('PhemexAdapter — PEPE, which Phemex sells by the thousand', () => {
+  it('candles, context and price all ask for u1000PEPEUSDT', async () => {
+    setMock('/exchange/public/md/v2/kline/last', { status: 200, body: { code: 0, data: { rows: [] } } });
+    setMock('/md/v2/ticker/24hr', {
+      status: 200,
+      body: { error: null, id: 0, result: { symbol: 'u1000PEPEUSDT', closeRp: '0.0041', markPriceRp: '0.0042', openRp: '0.004', openInterestRv: '7' } },
+    });
+    const adapter = new PhemexAdapter();
+    await adapter.getCandles('PEPE', '1h', 0);
+    expect(await adapter.getAssetContext('PEPE')).toMatchObject({ coin: 'PEPE', openInterest: 7, markPx: 0.0042 });
+    expect(await adapter.getCurrentPrice('PEPE')).toBe(0.0042);
+    expect(fetchCalls.map((c) => new URL(c.url).searchParams.get('symbol'))).toEqual(Array(3).fill('u1000PEPEUSDT'));
   });
 });
 

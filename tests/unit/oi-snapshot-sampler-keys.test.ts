@@ -9,9 +9,9 @@
  *
  * Both fetchers run for real here over ONE stubbed upstream, so a change to either side's key
  * function — the universe's or the gaps map's — fails this file:
- *   - every universe coin of BINANCE and ASTER is a key of that venue's gaps map, and vice versa;
+ *   - every universe coin of BINANCE, ASTER and PHEMEX is a key of that venue's gaps map, and vice versa;
  *   - an overridden coin's row carries its OWN contract's mark/index/bid/ask;
- *   - its stored symbol stays the universe key (BINANCE `1000PEPE`, ASTER `PEPE`).
+ *   - its stored symbol stays the universe key (BINANCE `1000PEPE`, ASTER and PHEMEX `PEPE`).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -58,12 +58,35 @@ const ASTER_PERPS: Perp[] = [
   ['1000PEPEUSDT', 8e8, 0.0103, 0.0102, 0.0102, 0.0104],
   ['1000SHIBUSDT', 7e8, 0.0141, 0.014, 0.01405, 0.01415],
 ];
+const PHEMEX_PERPS: Perp[] = [
+  ['BTCUSDT', 9e8, 66202.0, 66230.0, 66201.0, 66204.0],
+  ['u1000PEPEUSDT', 8e8, 0.0104, 0.0103, 0.01035, 0.01045],
+  ['u1000SHIBUSDT', 7e8, 0.0142, 0.0141, 0.01415, 0.01425],
+];
 
-/** Route the fapi-shaped endpoints both venues share, per host. */
+/** Phemex's three answers: the ticker the universe reads, the contract list, and the book. */
+function phemex(path: string): unknown {
+  switch (path) {
+    case '/md/v2/ticker/24hr/all':
+      return { result: PHEMEX_PERPS.map(([symbol, qv, mark, index]) => ({
+        symbol, turnoverRv: String(qv), openInterestRv: String(qv / mark), markPriceRp: String(mark), indexPriceRp: String(index),
+        openRp: String(mark), closeRp: String(mark), fundingRateRr: '0.0001',
+      })) };
+    case '/public/products':
+      return { data: { perpProductsV2: PHEMEX_PERPS.map(([symbol]) => ({ symbol, status: 'Listed' })) } };
+    case '/md/v3/ticker/24hr/all':
+      return { result: PHEMEX_PERPS.map(([symbol, , , , bid, ask]) => ({ symbol, bidRp: String(bid), askRp: String(ask) })) };
+    default:
+      throw new Error(`unmocked path: ${path}`);
+  }
+}
+
+/** Route the fapi-shaped endpoints both Binance-family venues share, per host, and Phemex's own. */
 function arm(): void {
   const hosts: Record<string, Perp[]> = { 'fapi.binance.com': BINANCE_PERPS, 'fapi.asterdex.com': ASTER_PERPS };
   upstreamFetch.mockImplementation(async (_cfg: unknown, req: { url: string }) => {
     const u = new URL(req.url);
+    if (u.host === 'api.phemex.com') return phemex(u.pathname);
     const perps = hosts[u.host];
     if (!perps) throw new Error(`unmocked host: ${req.url}`);
     switch (u.pathname) {
@@ -91,8 +114,8 @@ beforeEach(() => {
   arm();
 });
 
-describe('the pool and the gaps map share one key per Binance-family venue', () => {
-  it.each(['BINANCE', 'ASTER'] as const)('%s: universe keys == gaps-map keys', async (venue) => {
+describe('the pool and the gaps map share one key per venue that sells a coin by the thousand', () => {
+  it.each(['BINANCE', 'ASTER', 'PHEMEX'] as const)('%s: universe keys == gaps-map keys', async (venue) => {
     const universe = (await fetchVenueUniverse(venue)).map((a) => a.coin);
     const gaps = await fetchStructuralGaps(venue);
     expect(universe.length).toBeGreaterThan(0);
@@ -126,5 +149,14 @@ describe('oi-snapshot-sampler — an overridden coin gets its own structural fie
     expect([...rows.keys()].sort()).toEqual(['BTC', 'PEPE', 'SHIB']);
     expect(rows.get('PEPE')).toMatchObject(fields(ASTER_PERPS[1]));
     expect(rows.get('SHIB')).toMatchObject(fields(ASTER_PERPS[2]));
+  });
+
+  it('PHEMEX: u1000PEPEUSDT and u1000SHIBUSDT are stored as PEPE and SHIB, each with its own fields', async () => {
+    getActivePromotedVenueIds.mockResolvedValue(['PHEMEX']);
+    await runOiSnapshotSampler(BUCKET);
+    const rows = rowsOf('PHEMEX');
+    expect([...rows.keys()].sort()).toEqual(['BTC', 'PEPE', 'SHIB']);
+    expect(rows.get('PEPE')).toMatchObject(fields(PHEMEX_PERPS[1]));
+    expect(rows.get('SHIB')).toMatchObject(fields(PHEMEX_PERPS[2]));
   });
 });

@@ -13,7 +13,8 @@
  *   - 538 USDT-margined hedged perpetuals listed under perpProductsV2.
  *   - Funding cadence 8h (fundingInterval=28800s; ×1095 annualization, matches
  *     Binance/Bybit/Bitget/Gate/MEXC/KuCoin).
- *   - Symbol convention: `<COIN>USDT` (no separator, no `c` prefix for V2).
+ *   - Symbol convention: `<COIN>USDT` (no separator, no `c` prefix for V2);
+ *     a coin sold by the thousand is `u1000<COIN>USDT`, with a small u.
  *   - All-in-one ticker endpoint `/md/v2/ticker/24hr?symbol=<sym>` bundles
  *     `closeRp + markPriceRp + indexPriceRp + fundingRateRr + openInterestRv +
  *     openRp + highRp + lowRp + turnoverRv + volumeRq` — single REST call for
@@ -50,6 +51,7 @@ import type {
 import { upstreamFetch, VENUE_FETCH_CONFIGS, safeUpstreamNum } from './_upstream-fetch.js';
 import { makeServedIntervalMs } from '../served-interval.js';
 import { resolveVenueInterval } from './_interval.js';
+import { lotOfCoin } from '../coin-overrides.js';
 
 const BASE_URL = 'https://api.phemex.com';
 const MAX_RETRIES = 1;
@@ -97,9 +99,22 @@ export const TRADFI_ALIASES: Record<string, string> = {
   // Stocks (TSLA/NVDA/META/GOOGL/AAPL/AMZN/COIN/MSTR/MSFT) + COPPER + VIX + SP500 route direct
 };
 
+// The two coins Phemex sells by the thousand go by their plain names, as on Aster. The other pairs of coin-overrides.ts
+// don't hold here (LUNC was a plain contract), so any other lot keeps its own name: U1000BONK for `u1000BONKUSDT`.
+const LOTS: ReadonlyMap<string, string> = new Map(['PEPE', 'SHIB'].map((coin) => [coin, `u${lotOfCoin(coin)}`]));
+
 export function toPhemexSymbol(coin: string): string {
-  const mapped = TRADFI_ALIASES[coin] || coin;
+  const mapped = TRADFI_ALIASES[coin] ?? LOTS.get(coin) ?? coin.replace(/^U(?=1000)/, 'u');
   return mapped + 'USDT';
+}
+
+/** The name the scan gives a contract. It says XAU where {@link fromPhemexSymbol} says GOLD. */
+export function phemexScanName(symbol: string): string {
+  const base = symbol.replace(/USDT$/, '');
+  for (const [coin, lot] of LOTS) {
+    if (lot === base) return coin;
+  }
+  return base.toUpperCase();
 }
 
 export function fromPhemexSymbol(symbol: string): string {
@@ -107,7 +122,7 @@ export function fromPhemexSymbol(symbol: string): string {
   for (const [canon, native] of Object.entries(TRADFI_ALIASES)) {
     if (native === base) return canon;
   }
-  return base;
+  return phemexScanName(symbol);
 }
 
 async function phemexGet<T>(path: string, params?: Record<string, string | number>, retries = MAX_RETRIES): Promise<T> {

@@ -51,6 +51,14 @@ describe('exchange-universe — rich fetchers for the newly-promoted venues', ()
     expect(assets[0].changePct24h).toBe(-3.4);
   });
 
+  it('PHEMEX: the lots of PEPE and SHIB carry the coin\'s name, and nothing else is renamed', async () => {
+    const listed = ['u1000PEPEUSDT', 'u1000SHIBUSDT', 'u1000BONKUSDT', 'XAUUSDT', 'BTCUSDT'];
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(resp({
+      result: listed.map((symbol, i) => ({ symbol, openInterestRv: String(9 - i), markPriceRp: '1', turnoverRv: '1', openRp: '1', closeRp: '1', fundingRateRr: '0' })),
+    })).mockResolvedValueOnce(resp({ data: { perpProductsV2: listed.map((symbol) => ({ symbol, status: 'Listed' })) } }));
+    expect((await fetchVenueUniverse('PHEMEX')).map((a) => a.coin)).toEqual(['PEPE', 'SHIB', 'U1000BONK', 'XAU', 'BTC']);
+  });
+
   it('fail-soft: a non-promoted / unknown venue returns [] (never throws)', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     // WEEX gained a fetcher with OPS-WEEX-PROMOTE-W1, so the fail-soft case now uses the two

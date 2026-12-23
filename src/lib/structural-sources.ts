@@ -34,6 +34,7 @@
 
 import type { ExchangeId } from '../types.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS, type VenueFetchConfig } from './adapters/_upstream-fetch.js';
+import { phemexScanName } from './adapters/phemex.js';
 import { normalizeBinanceCoin } from './coin-overrides.js';
 
 /** The four structural fields. All optional — absent ⇔ the venue does not expose it. */
@@ -173,7 +174,7 @@ async function fetchPhemexGaps(): Promise<Map<string, StructuralPatch>> {
       { url: 'https://api.phemex.com/md/v3/ticker/24hr/all', method: 'GET', cls: 'batch' });
     for (const r of json.result ?? []) {
       if (!r.symbol?.endsWith('USDT')) continue;
-      mergeInto(out, r.symbol.replace(/USDT$/, '').toUpperCase(), { bidPx: pos(r.bidRp), askPx: pos(r.askRp) });
+      mergeInto(out, phemexScanName(r.symbol), { bidPx: pos(r.bidRp), askPx: pos(r.askRp) });
     }
   });
   return out;

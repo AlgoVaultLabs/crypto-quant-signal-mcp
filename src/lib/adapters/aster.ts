@@ -7,10 +7,10 @@
  * Plan-Mode probe (2026-05-16). Status: shadow.
  *
  * Differences from Binance adapter pattern:
- *   - No `SYMBOL_OVERRIDES` (Aster does not use the 1000-prefix meme-coin
- *     convention — base assets are listed at their native ticker).
- *   - No `TRADFI_ALIASES` (Aster does not list TradFi instruments — stocks,
- *     commodities, indices are HL-only / not on Aster's perp catalog).
+ *   - Its 1000× listings (`1000PEPEUSDT`) go by the coin's plain name, both ways,
+ *     through the pairs in `coin-overrides.ts`, as the scan names them.
+ *   - No `TRADFI_ALIASES`: its stocks, metals and commodities go by Aster's own
+ *     tickers (XAU, not GOLD).
  *   - Rate-limit headers not surfaced; conservative single-retry pattern.
  *
  * Base URL: https://fapi.asterdex.com
@@ -27,6 +27,7 @@ import { upstreamFetch, VENUE_FETCH_CONFIGS, safeUpstreamNum } from './_upstream
 import { makeServedIntervalMs } from '../served-interval.js';
 import { reconstructPrevDayOpen } from './_prev-day-open.js';
 import { resolveVenueInterval } from './_interval.js';
+import { lotOfCoin, normalizeBinanceCoin } from '../coin-overrides.js';
 
 const BASE_URL = 'https://fapi.asterdex.com';
 const MAX_RETRIES = 1;
@@ -42,11 +43,11 @@ const INTERVAL_MAP: Record<string, string> = {
 export const servedIntervalMs = makeServedIntervalMs(INTERVAL_MAP);
 
 export function toAsterSymbol(coin: string): string {
-  return coin + 'USDT';
+  return lotOfCoin(coin) + 'USDT';
 }
 
 export function fromAsterSymbol(symbol: string): string {
-  return symbol.replace(/USDT$/, '');
+  return normalizeBinanceCoin(symbol.replace(/USDT$/, ''));
 }
 
 async function asterGet<T>(path: string, params?: Record<string, string | number>, retries = MAX_RETRIES): Promise<T> {

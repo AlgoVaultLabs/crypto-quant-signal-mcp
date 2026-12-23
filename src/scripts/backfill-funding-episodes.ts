@@ -5,7 +5,6 @@
  * local Mac IP is blocked on Binance/Bybit/KuCoin — Step-0 R1). All parameters are pinned in the Step-0
  * SoT `audits/EDGE-CARRY-STEP0-W1-2026-07-04.md`; endpoints are transcribed from the shipped adapters
  * (cited inline), NOT imported, so paging/weight is controlled here (range-batch, never per-row).
- *
  * Phases:  schema | manifest | raw | episodes | report | all
  * Flags:   --venue=BINANCE  --limit=N (symbols)  --check (zero writes)  --floors=8,12,20
  *          --since-checkpoint (raw: resume each venue×symbol from MAX(ts) − 2 intervals; new symbols
@@ -17,6 +16,7 @@
  * transport's banStatuses NEVER retry a 418.
  */
 import { upstreamFetch, VENUE_FETCH_CONFIGS } from '../lib/adapters/_upstream-fetch.js';
+import { toAsterSymbol } from '../lib/adapters/aster.js';
 import { listHlMarkets, readHlMarketListing } from '../lib/adapters/hyperliquid.js';
 import { runScript } from '../lib/script-lifecycle.js';
 import { runAsCaller } from '../lib/upstream-weight-budget.js';
@@ -129,7 +129,7 @@ function dedupeSort(pts: FundingPoint[]): FundingPoint[] {
 /** BINANCE/ASTER — /fapi/v1/fundingRate (binance.ts:350 / aster.ts:151); 1000/pg, weight 1, ascending-from-startTime. */
 async function fetchBinanceLike(venue: 'BINANCE' | 'ASTER', coin: string, earliest: number): Promise<FundingPoint[]> {
   const host = venue === 'BINANCE' ? 'https://fapi.binance.com' : 'https://fapi.asterdex.com';
-  const symbol = `${coin}USDT`;
+  const symbol = venue === 'BINANCE' ? `${coin}USDT` : toAsterSymbol(coin);
   const out: FundingPoint[] = [];
   let cursor = earliest;
   for (let page = 0; page < 500; page++) {

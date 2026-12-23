@@ -19,6 +19,7 @@ import {
   toAsterSymbol,
   fromAsterSymbol,
 } from '../../src/lib/adapters/aster.js';
+import { BINANCE_OVERRIDES } from '../../src/lib/coin-overrides.js';
 import { UpstreamRateLimitError } from '../../src/lib/errors.js';
 
 // ── Test-double fetch ────────────────────────────────────────────────────
@@ -85,16 +86,46 @@ describe('toAsterSymbol / fromAsterSymbol — symbol round-trip', () => {
     expect(fromAsterSymbol('ASTERUSDT')).toBe('ASTER');
   });
 
-  it('does NOT apply 1000-prefix for meme coins (Aster does not use that convention)', () => {
-    expect(toAsterSymbol('PEPE')).toBe('PEPEUSDT');
-    expect(toAsterSymbol('SHIB')).toBe('SHIBUSDT');
-    expect(fromAsterSymbol('PEPEUSDT')).toBe('PEPE');
+  // Until OPS-VENUE-NAME-REACH-W1 these pairs were pinned to `PEPEUSDT`, a contract Aster never listed: the scan handed
+  // out PEPE, and no read could turn it back into `1000PEPEUSDT`.
+  it.each(Object.entries(BINANCE_OVERRIDES))('%sUSDT is called %s, and both names lead to it', (lot, coin) => {
+    expect(fromAsterSymbol(`${lot}USDT`)).toBe(coin);
+    expect(toAsterSymbol(coin)).toBe(`${lot}USDT`);
+    expect(toAsterSymbol(lot)).toBe(`${lot}USDT`);
   });
 
-  it('does NOT apply TradFi aliases (Aster has no TradFi listings)', () => {
-    // Even though our canonical maps GOLD → XAU on Binance, Aster has no
-    // TradFi catalog — so GOLD → GOLDUSDT (which Aster doesn't list).
+  it('a lot outside the pairs keeps its own name both ways', () => {
+    expect(fromAsterSymbol('1000WOJAKUSDT')).toBe('1000WOJAK');
+    expect(toAsterSymbol('1000WOJAK')).toBe('1000WOJAKUSDT');
+  });
+
+  it('applies no TradFi alias: Aster\'s metals go by their own tickers (XAU, XAG, XPT)', () => {
+    expect(toAsterSymbol('XAU')).toBe('XAUUSDT');
+    expect(fromAsterSymbol('XAUUSDT')).toBe('XAU');
     expect(toAsterSymbol('GOLD')).toBe('GOLDUSDT');
+  });
+});
+
+// ── A coin sold by the thousand ──────────────────────────────────────────
+
+describe('AsterAdapter — PEPE, which Aster sells by the thousand', () => {
+  it('candles, context, price and funding history all ask for 1000PEPEUSDT; the funding feed calls it PEPE', async () => {
+    const quote = { symbol: '1000PEPEUSDT', markPrice: '0.0041', lastFundingRate: '0.0001', nextFundingTime: 1 };
+    setMock('/fapi/v1/klines', { status: 200, body: [] });
+    setMock('/fapi/v1/premiumIndex?', { status: 200, body: quote });
+    setMock('/fapi/v1/openInterest', { status: 200, body: { symbol: '1000PEPEUSDT', openInterest: '7' } });
+    setMock('/fapi/v1/ticker/24hr', { status: 200, body: { symbol: '1000PEPEUSDT', lastPrice: '0.0041', openPrice: '0.004', quoteVolume: '9', closeTime: 1 } });
+    setMock('/fapi/v1/fundingRate', { status: 200, body: [] });
+    setMock('/fapi/v1/premiumIndex', { status: 200, body: [quote] });
+
+    const adapter = new AsterAdapter();
+    await adapter.getCandles('PEPE', '1h', 0);
+    expect(await adapter.getAssetContext('PEPE')).toMatchObject({ coin: 'PEPE', openInterest: 7, markPx: 0.0041 });
+    expect(await adapter.getCurrentPrice('PEPE')).toBe(0.0041);
+    await adapter.getFundingHistory('PEPE', 0);
+    expect(fetchCalls.map((c) => new URL(c.url).searchParams.get('symbol'))).toEqual(Array(6).fill('1000PEPEUSDT'));
+
+    expect((await adapter.getPredictedFundings()).map((f) => f.coin)).toEqual(['PEPE']);
   });
 });
 
