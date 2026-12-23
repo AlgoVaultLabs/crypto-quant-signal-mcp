@@ -579,8 +579,9 @@ When onboarding venue N+1:
    - The entry may be empty (`{}`). A label without a row is read by its word
      and checked against the other exchanges' lists; if the word says nothing,
      the label takes the class most of its coins have there.
-   - Add a row when the daily check fails with `label-undecided`: neither the
-     word nor the lists settled that label, and a coin only it covers reads
+   - Add a row when the daily check prints
+     `FAIL label key=label:<EXCHANGE>:<label>` with `by=none`: neither the word
+     nor the lists settled that label, and a coin only it covers reads
      `UNKNOWN`.
 3. Build the adapter's `TRADFI_ALIASES` from the exchange's own names, with the
    price probe above for each.

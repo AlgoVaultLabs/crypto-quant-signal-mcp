@@ -156,6 +156,15 @@ describe('a finding, one planted case per kind', () => {
     only(judge({ plus: okx('7', 'FOO BAR') }), { key: 'label:OKX:7', sees: /FOO, BAR on OKX .*no known type/, decide: /OKX's label 7 .*crypto/ });
   });
 
+  it('label, undecided: the onboarding runbook names the line as it is printed', () => {
+    const [line] = findings(judge({ plus: okx('7', 'FOO') }));
+    const [printed, by] = [line.match(/^FAIL label key=\S+/)![0], line.match(/ (by=\w+)/)![1]];
+    const runbook = fs.readFileSync(path.resolve(__dirname, '../../docs/RUNBOOK-VENUE-SHADOW-ONBOARDING.md'), 'utf8');
+    expect(runbook).toContain(`\`${printed.replace(':OKX:7', ':<EXCHANGE>:<label>')}\``);
+    expect(runbook).toContain(`\`${by}\``);
+    expect(runbook).not.toContain('label-undecided');
+  });
+
   it('label, undecided: its coins read what the other exchanges say, and the finding says so', () => {
     const r = judge({ plus: okx('7', 'NVDA AAPL SOLV') });
     only(r, { key: 'label:OKX:7', sees: /each coin on OKX with this label reads what most other exchanges list it as/, decide: /label 7/ });
