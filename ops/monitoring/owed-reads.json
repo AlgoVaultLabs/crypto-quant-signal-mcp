@@ -587,6 +587,19 @@
       },
       "criteria": "Kimi Code got three failed nights by hand at rehearsal_at. PASS = main's record then changed twice, to the safe line for the planned reason and back, both by the workflow; both live pages show ok; no CLIENT_CLAIM_DRIFT page was raised. FAIL = a page, another author or another way, or not back by 13:00Z the next day though a nightly check confirmed its page. Else INDETERMINATE, retried hourly.",
       "_expires_at_rule": "Spec OPS-CLIENT-ROUTE-AUTO-SWITCH-W1 CH4 AC 5: rehearsal_at = the UTC time Kimi Code got its three failed nights on signal-1, read from that host's clock; not_before = 08:27Z on the next day, the first tick a request at 06:43Z, its suite and its deploy can have passed; expires_at = not_before + 72 h."
+    },
+    {
+      "id": "listing-truth-30d",
+      "wave": "OPS-ASSET-CLASS-TOTALITY-W4",
+      "not_before": "2027-01-22T18:12:45Z",
+      "expires_at": "2027-01-29T18:12:45Z",
+      "script": "owed-read-listing-truth-30d.py",
+      "timeout_s": 120,
+      "anchors": {
+        "install_at": "2026-12-23T18:12:45Z"
+      },
+      "criteria": "Judges the listing canary's own records of the 30 days after install_at. PASS = at least 27 days with PASS or FAIL on which every exchange was read, 0 refused contracts on every record, no key paged more than twice, every new label settled or paged. FAIL = one of the last three is broken. Else INDETERMINATE, retried hourly.",
+      "_expires_at_rule": "Spec OPS-ASSET-CLASS-TOTALITY-W4 CH3/CH4: install_at = the UTC time the new canary's install on signal-1 finished, read from that host's clock; not_before = install_at + 30 d; expires_at = not_before + 7 d."
     }
   ]
 }
