@@ -13,7 +13,7 @@ import { PKG_VERSION } from './pkg-version.js';
 import { BAZAAR_ROUTES, X402_HTTP_BASE, bazaarRouteDescription } from './x402-bazaar.js';
 
 /** `tool` is a `BAZAAR_ROUTES` key, which can be an alias (`get_trade_signal`); the registry resolves it. */
-function isPublicPaidTool(tool: string): boolean {
+export function isPublicPaidTool(tool: string): boolean {
   const feature = getFeature(tool);
   return feature !== undefined && feature.channels.httpX402 && publicToolNames().includes(feature.name);
 }

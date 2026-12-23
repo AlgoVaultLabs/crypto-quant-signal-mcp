@@ -32,8 +32,8 @@ import { isOperatorWallet } from './x402-operator-wallets.js';
 const MINUTE = 60_000;
 
 /** A failure in our own words. A library's message can repeat the URL it was given, and a node URL can hold a key. */
-class NoAnswer extends Error {}
-const reason = (err: unknown): string => {
+export class NoAnswer extends Error {}
+export const reason = (err: unknown): string => {
   if (err instanceof NoAnswer) return err.message;
   const { name, cause } = err as Error & { cause?: { code?: string } };
   return cause?.code ?? name;
@@ -48,7 +48,7 @@ export const LIMITS: Limits = { perSecond: 12, attempts: 6, backoffMs: 500, time
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /** One host. Calls start evenly spaced, a failed one is asked again, and once one is given up no other is made. */
-class Endpoint {
+export class Endpoint {
   calls = 0;
   readonly host: string;
   private nextStart = 0;
@@ -71,7 +71,7 @@ class Endpoint {
       try {
         return await read(await fetch(url, {
           ...init,
-          headers: { 'content-type': 'application/json', 'user-agent': 'x402-channel-record/1' },
+          headers: { 'content-type': 'application/json', 'user-agent': 'link-check/1' }, // names nobody
           signal: AbortSignal.timeout(this.limits.timeoutMs),
         }));
       } catch (err) {
@@ -88,7 +88,10 @@ class Endpoint {
 /** One way we are paid. `circle` is the API that keeps its books; without it the chain does. */
 export interface Channel { rail: string; network: string; asset: string; payTo: string; circle?: string }
 
-interface Accept { network?: string; asset?: string; payTo?: string; extra?: { name?: string } }
+/** One way to pay, as a 402 offers it. `amount` is in atomic units. */
+export interface Accept { network?: string; asset?: string; amount?: string; payTo?: string; extra?: { name?: string } }
+/** What a paid route answers before it is paid. */
+export interface Offer { resource?: { url?: string; description?: string }; accepts: Accept[] }
 
 /** Every channel our live 402s offer: built from this host's config, or read from the 402s where there is none. */
 export async function liveChannels(limits: Limits = LIMITS): Promise<{ channels: Channel[]; source: string }> {
@@ -127,15 +130,19 @@ function configuredAccepts(): Accept[] {
 /** One unpaid call to each paid mount. Its tools all offer the same channels. */
 async function offeredAccepts(limits: Limits): Promise<Accept[]> {
   const site = new Endpoint(X402_HTTP_BASE, limits);
-  const offers = ['/x402/get_trade_signal', `${A2MCP_PREFIX}/get_trade_call`].map((path) =>
-    site.ask(`POST ${path}`, `${X402_HTTP_BASE}${path}`, { method: 'POST' }, async (res) => {
-      if (res.status !== 402) throw new NoAnswer(`HTTP ${res.status}, not a 402`);
-      const header = res.headers.get('payment-required');
-      const challenge = header ? JSON.parse(Buffer.from(header, 'base64').toString('utf8')) : await res.json();
-      if (!challenge.accepts?.length) throw new NoAnswer('a 402 that offers nothing');
-      return challenge.accepts as Accept[];
-    }));
-  return (await Promise.all(offers)).flat();
+  const offers = ['/x402/get_trade_signal', `${A2MCP_PREFIX}/get_trade_call`].map((path) => liveOffer(site, path));
+  return (await Promise.all(offers)).flatMap((offer) => offer.accepts);
+}
+
+/** The live 402 of one of our paid routes. */
+export function liveOffer(site: Endpoint, path: string): Promise<Offer> {
+  return site.ask(`POST ${path}`, `${site.url}${path}`, { method: 'POST' }, async (res) => {
+    if (res.status !== 402) throw new NoAnswer(`HTTP ${res.status}, not a 402`);
+    const header = res.headers.get('payment-required');
+    const offer = header ? JSON.parse(Buffer.from(header, 'base64').toString('utf8')) : await res.json();
+    if (!offer.accepts?.length) throw new NoAnswer('a 402 that offers nothing');
+    return offer as Offer;
+  });
 }
 
 // ─────────────────────────────────────────── reading a channel ────────────────────────────────────────
@@ -502,9 +509,12 @@ export interface Correction { finding: Finding; failed?: string }
 /**
  * Write what the channels know: correct each row that is wrong, then add each one that is missing. One row at
  * a time, so the next run finishes one that stopped half way, and a row that fails does not stop the others.
- * An EXTRA is left alone: that no channel knows a payment is for a person to explain.
+ * An EXTRA is left alone: that no channel knows a payment is for a person to explain. `told` hears of each row as
+ * soon as it is done, so a run that is killed has still said what it changed.
  */
-export async function correctLedger(findings: Finding[], tools: ReadonlyMap<string, string>): Promise<Correction[]> {
+export async function correctLedger(
+  findings: Finding[], tools: ReadonlyMap<string, string>, told: (done: Correction) => void = () => {},
+): Promise<Correction[]> {
   const done: Correction[] = [];
   const byChannel = findings.filter((f) => f.payment);
   for (const finding of [...byChannel.filter((f) => f.row), ...byChannel.filter((f) => !f.row)]) {
@@ -514,6 +524,7 @@ export async function correctLedger(findings: Finding[], tools: ReadonlyMap<stri
     } catch (err) {
       done.push({ finding, failed: err instanceof Error ? err.message : String(err) });
     }
+    told(done.at(-1)!);
   }
   return done;
 }
@@ -536,6 +547,70 @@ async function correctRow(p: ChannelPayment, row: LedgerRow): Promise<string | u
     [p.payer, p.rail, paidState(p), String(p.amount), p.ref, row.nonce, row.payerWallet ?? '', row.rail, row.state],
   );
   return updated.length > 0 ? undefined : 'the row changed since it was read';
+}
+
+/** What to read, and whether to write. With more than `most` rows to write, none is. */
+export interface Task {
+  period: Period; channelsOnly?: boolean; execute?: boolean; tools?: ReadonlyMap<string, string>; most?: number; told?: (done: Correction) => void;
+}
+
+/** `source` is `ledger`, `addresses`, or a rail. */
+export interface Unread { source: string; why: string }
+
+export interface Reading {
+  /** Where the channels' addresses came from; null when nowhere. */
+  addresses: string | null;
+  records: ChannelRecord[];
+  /** Everything the channels know, in time order, payments too young to judge included. */
+  payments: ChannelPayment[];
+  /** The ledger as last read, corrections included, and the comparison with it. Absent when it was not read. */
+  rows?: LedgerRow[];
+  comparison?: Comparison;
+  corrections: Correction[];
+  /** What gave no answer. Then no difference is to be named, and nothing more was written. */
+  unread: Unread[];
+}
+
+/** Read the ledger and every channel, and compare; with `execute`, correct and compare again. */
+export async function readAndCompare(
+  { period, channelsOnly = false, execute = false, tools = new Map(), most = Infinity, told }: Task, limits: Limits = LIMITS,
+): Promise<Reading> {
+  const unread: Unread[] = [];
+  const attempt = async <T>(source: string, work: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await work();
+    } catch (err) {
+      unread.push({ source, why: err instanceof Error ? err.message : String(err) });
+      return undefined;
+    }
+  };
+
+  // The ledger first. It is the quick one to fail, and opening Postgres starts a check of every table that would
+  // still be running, and complain about the closed connection after the verdict, if the read came last.
+  let rows = channelsOnly ? undefined : await attempt('ledger', readLedger);
+  const live = await attempt('addresses', () => liveChannels(limits));
+  const records = live ? await readChannels(live.channels, period, limits) : [];
+  unread.push(...records.flatMap((r) => (r.problem ? [{ source: r.channel.rail, why: r.problem }] : [])));
+  const payments = records.flatMap((r) => r.payments).sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime());
+
+  const compare = (): Comparison | undefined => {
+    if (!rows) return undefined;
+    const comparison = compareLedger(payments, rows, period);
+    const silent = unreadRails(records);
+    const blind = comparison.unexplained.find((row) => silent.includes(row.rail));
+    if (blind && unread.length === 0) {
+      unread.push({ source: blind.rail, why: `the ledger has rows on ${blind.rail}, and no channel offers it, so nobody can say who paid` });
+    }
+    return comparison;
+  };
+  let comparison = compare();
+  let corrections: Correction[] = [];
+  if (execute && comparison && unread.length === 0 && comparison.findings.filter((f) => f.payment).length <= most) {
+    corrections = await correctLedger(comparison.findings, tools, told);
+    rows = await attempt('ledger', readLedger);
+    comparison = compare();
+  }
+  return { addresses: live?.source ?? null, records, payments, rows, comparison, corrections, unread };
 }
 
 /** Run a comparison against planted ledgers, one for each name and two that are clean. Returns what it got wrong. */

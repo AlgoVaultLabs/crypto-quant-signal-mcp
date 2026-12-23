@@ -25,8 +25,7 @@ import { parseArgs } from 'node:util';
 import { runScript } from '../lib/script-lifecycle.js';
 import { isDiscoverableTool } from '../lib/x402-bazaar.js';
 import {
-  LIMITS, SETTLING_MS, compareLedger, correctLedger, inPeriod, liveChannels, readChannels, readLedger, saysPaid, selfTest, unreadRails,
-  type Comparison, type Correction, type Finding, type Limits,
+  LIMITS, SETTLING_MS, compareLedger, inPeriod, readAndCompare, saysPaid, selfTest, type Finding, type Limits, type Period, type Reading,
 } from '../lib/x402-channel-record.js';
 import { LEDGER_RAILS } from '../lib/x402-idempotency-store.js';
 import { isOperatorWallet, truncateWallet } from '../lib/x402-operator-wallets.js';
@@ -47,7 +46,7 @@ export async function main(argv: string[] = process.argv.slice(2), limits: Limit
       console.log(`X402_CHANNEL_RECORD_SELFTEST_VERDICT=${wrong.length === 0 ? 'PASS' : 'FAIL'}`);
       return wrong.length === 0 ? EXIT.PASS : EXIT.FAIL;
     }
-    const report = await readAndCompare(flags, limits);
+    const report = reportOn(await readAndCompare(flags, limits), flags.period);
     if (flags.json) console.log(JSON.stringify(report)); else print(report);
     verdict = report.verdict;
   } catch (err) {
@@ -56,8 +55,6 @@ export async function main(argv: string[] = process.argv.slice(2), limits: Limit
   console.log(`X402_CHANNEL_RECORD_VERDICT=${verdict}`);
   return EXIT[verdict];
 }
-
-type Flags = ReturnType<typeof readFlags>;
 
 function readFlags(argv: string[]) {
   const { values } = parseArgs({
@@ -111,44 +108,11 @@ function difference({ names, payment, row }: Finding) {
   };
 }
 
-type Report = Awaited<ReturnType<typeof readAndCompare>>;
+type Report = ReturnType<typeof reportOn>;
 
-/** Read the ledger and every channel, compare; with `--execute`, correct and compare again. */
-async function readAndCompare({ period, channelsOnly, execute, tools }: Flags, limits: Limits) {
-  const problems: string[] = [];
-  const attempt = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
-    try {
-      return await work();
-    } catch (err) {
-      problems.push(words(err));
-      return undefined;
-    }
-  };
-
-  // The ledger first. It is the quick one to fail, and opening Postgres starts a check of every table that would
-  // still be running, and complain about the closed connection after the verdict, if the read came last.
-  let rows = channelsOnly ? undefined : await attempt(readLedger);
-  const live = await attempt(() => liveChannels(limits));
-  const records = live ? await readChannels(live.channels, period, limits) : [];
-  problems.push(...records.flatMap((r) => (r.problem ? [`${r.channel.rail}: ${r.problem}`] : [])));
-  const payments = records.flatMap((r) => r.payments).sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime());
+function reportOn({ addresses, records, payments, comparison, corrections, unread }: Reading, period: Period) {
   const judged = payments.filter((p) => inPeriod(p.paidAt.getTime(), period));
-
-  const compare = (): Comparison | undefined => {
-    if (!rows) return undefined;
-    const comparison = compareLedger(payments, rows, period);
-    const unread = unreadRails(records);
-    const blind = comparison.unexplained.find((row) => unread.includes(row.rail));
-    if (blind && problems.length === 0) problems.push(`the ledger has rows on ${blind.rail}, and no channel offers it, so nobody can say who paid`);
-    return comparison;
-  };
-  let comparison = compare();
-  let corrections: Correction[] = [];
-  if (execute && comparison && problems.length === 0) {
-    corrections = await correctLedger(comparison.findings, tools);
-    rows = await attempt(readLedger);
-    comparison = compare();
-  }
+  const problems = unread.map(({ source, why }) => (records.some((r) => r.channel.rail === source) ? `${source}: ${why}` : why));
 
   const rails = [...new Set([...LEDGER_RAILS, ...(comparison?.rows ?? []).map((row) => row.rail)])].map((rail) => {
     const read = records.filter((r) => r.channel.rail === rail && !r.problem);
@@ -169,7 +133,7 @@ async function readAndCompare({ period, channelsOnly, execute, tools }: Flags, l
     verdict: (problems.length > 0 ? 'INDETERMINATE' : findings?.length ? 'FAIL' : 'PASS') as Verdict,
     since: period.since === undefined ? null : new Date(period.since).toISOString(),
     until: new Date(period.until).toISOString(),
-    addresses: live?.source ?? null,
+    addresses,
     ledger: comparison ? { backend: process.env.DATABASE_URL ? 'postgres' : 'sqlite', rows: comparison.rows.length } : null,
     rails: Object.fromEntries(rails),
     payments: judged.map((p) => ({
