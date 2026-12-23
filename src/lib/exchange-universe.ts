@@ -24,9 +24,9 @@ import { upstreamFetch, VENUE_FETCH_CONFIGS } from './adapters/_upstream-fetch.j
 import type { PromotedVenueId } from './capabilities.js';
 import { normalizeBinanceCoin } from './coin-overrides.js';
 import {
-  ADMISSION_SOURCES, admitRows, formatAdmissionLine, gateList, isStatusKind, resolveAdmissionMode,
+  ADMISSION_SOURCES, admitRows, formatAdmissionLine, gateList, isStatusKind, readListPages, resolveAdmissionMode,
   type AdmissionDecision, type AdmissionMode, type AdmissionRow, type AdmissionSide, type AdmissionTally,
-  type StatusFields, type StatusMap,
+  type StatusMap,
 } from './universe-admission.js';
 
 export interface ExchangeAsset {
@@ -187,40 +187,16 @@ interface ListPage { contracts: StatusMap; readAt: number }
 const lastGoodLists = new Map<string, ListPage>();
 /** A list is read again from this share of its validity on, so it is renewed before it runs out. */
 const LIST_REFRESH_SHARE = 0.8;
-/** Bybit's 945 contracts fit on one page today; an exchange that names more than ten is going round in circles. */
-const LIST_MAX_PAGES = 10;
 
-/** One read of one address of an exchange's list, page after page: THE requests behind both admission's status and the
- *  listing gate. Throws when the first page fails. `cut` = why it ended before the last page, null for a whole list. */
+/** One read of one address of an exchange's list, page after page (`readListPages`): THE requests behind both
+ *  admission's status and the listing gate. */
 async function readContractList(venue: ExchangeId, url: string): Promise<ListPage & { cut: string | null }> {
-  const list = gateList(venue);
-  if (!list) throw new Error(`${venue} declares no contract list`);
   const readAt = Date.now();
-  const contracts = new Map<string, StatusFields>();
-  const asked: string[] = [];
-  const cutHere = (why: string) => ({ contracts, readAt, cut: `page ${asked.length}: ${why}` });
-  let next: string | null = url;
-  while (next !== null) {
-    if (asked.includes(next)) return cutHere('names one we have read');
-    if (asked.length === LIST_MAX_PAGES) return cutHere('is not the last');
-    asked.push(next);
-    try {
-      const payload: unknown = await upstreamFetch<unknown>(
-        { ...VENUE_FETCH_CONFIGS[venue], transientRetries: 0 },
-        { url: next, weightHint: 1 },
-      );
-      const page = list.parse(payload);
-      // No exchange lists nothing, or names a page with nothing on it (Bybit refuses a bad cursor that way), so an empty
-      // page is a fault; an extra address may well be empty.
-      if (page.size === 0 && (next !== url || url === list.urls[0])) return cutHere('empty');
-      for (const [contract, fields] of page) contracts.set(contract, fields);
-      next = list.nextPage(payload, url);
-    } catch (err) {
-      if (next === url) throw err;
-      return cutHere(err instanceof Error ? err.message : String(err));
-    }
-  }
-  return { contracts, readAt, cut: null };
+  const { contracts, cut } = await readListPages(venue, (page) => upstreamFetch<unknown>(
+    { ...VENUE_FETCH_CONFIGS[venue], transientRetries: 0 },
+    { url: page, weightHint: 1 },
+  ), url);
+  return { contracts, readAt, cut };
 }
 
 /** The exchange's last good list, from memory only: a page per address, main list first, as old as its oldest page.

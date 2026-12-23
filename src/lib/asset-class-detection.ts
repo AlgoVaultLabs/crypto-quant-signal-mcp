@@ -73,6 +73,7 @@ import { toAsterSymbol } from './adapters/aster.js';
 import { toKucoinSymbol } from './adapters/kucoin.js';
 import { toWeexSymbol } from './adapters/weex.js';
 import { fetchHlMarketListing, hlClaimedName, readHlMarketListing } from './adapters/hyperliquid.js';
+import { readListPages } from './universe-admission.js';
 
 /**
  * Crypto tickers that collide with (or resemble) TradFi symbols — never Tier 3, whatever a venue
@@ -520,20 +521,16 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
       'BITGET', 'https://api.bitget.com/api/v2/mix/market/contracts?productType=usdt-futures');
     return (j.data ?? []).filter((c) => c.symbol?.endsWith('USDT')).map((c) => venueRecord('BITGET', c.symbol!, c.isRwa === 'YES' ? 'isRwa' : ''));
   },
-  // Bybit — symbolType ('' / innovation = crypto; stock/ETF/commodity/forex); USDT perps; paginated.
+  // Bybit — symbolType ('' / innovation = crypto; stock/ETF/commodity/forex); USDT perps. The answer comes in pages,
+  // read by the rule admission and the gate use; one that ends before its last page is a failed fetch.
   BYBIT: async () => {
+    type Instruments = { result?: { list?: Array<{ symbol?: string; symbolType?: string; contractType?: string; quoteCoin?: string }> } };
+    const { payloads, cut } = await readListPages('BYBIT', (url) => fetchVenue<Instruments>('BYBIT', url));
+    if (cut !== null) throw new Error(`Bybit answered with part of its list (${cut})`);
     const out: VenueRecord[] = [];
-    let cursor = '';
-    for (let page = 0; page < 6; page++) {
-      const url = `https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-      const j = await fetchVenue<{ result?: { list?: Array<{ symbol?: string; symbolType?: string; contractType?: string; quoteCoin?: string }>; nextPageCursor?: string } }>('BYBIT', url);
-      const list = j.result?.list ?? [];
-      for (const c of list) {
-        if (c.contractType !== 'LinearPerpetual' || c.quoteCoin !== 'USDT' || !c.symbol) continue;
-        out.push(venueRecord('BYBIT', c.symbol, c.symbolType ?? ''));
-      }
-      cursor = j.result?.nextPageCursor ?? '';
-      if (!cursor || list.length === 0) break;
+    for (const c of payloads.flatMap((j) => j.result?.list ?? [])) {
+      if (c.contractType !== 'LinearPerpetual' || c.quoteCoin !== 'USDT' || !c.symbol) continue;
+      out.push(venueRecord('BYBIT', c.symbol, c.symbolType ?? ''));
     }
     return out;
   },

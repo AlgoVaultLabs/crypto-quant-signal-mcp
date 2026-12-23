@@ -1,7 +1,8 @@
 /**
  * universe-admission.ts — OPS-ALARM-SINGLE-DERIVATION-W1 CH2. ONE admission predicate for every
- * venue universe. PURE: declarations, predicates and parsers only — the status FETCH (I/O, cache,
- * budget) lives in `exchange-universe.ts`, the one module both universe derivations already share.
+ * venue universe. PURE: declarations, predicates, parsers and the paging rule, which is handed its
+ * reads — the status FETCH (I/O, cache, budget) lives in `exchange-universe.ts`, the one module both
+ * universe derivations already share.
  *
  * ── THE DEFECT ──────────────────────────────────────────────────────────────────────────────────
  * The universe admitted contracts the venue itself had switched off, because neither derivation read
@@ -404,6 +405,46 @@ export function gateList(venue: ExchangeId): GateList | null {
     isDelisted: decl.isDelisted,
     cacheTtlMs: decl.cacheTtlMs,
   };
+}
+
+/** Bybit's 945 contracts fit on one page today; an exchange that names more than ten is going round in circles. */
+const LIST_MAX_PAGES = 10;
+
+/**
+ * One address of an exchange's list, the main one unless `at` names another, page after page: THE paging rule behind
+ * admission's status, the listing gate and the class engine, which each bring their own `read`. Throws when the first
+ * page fails. `cut` = why it ended before the last page, null for a whole list.
+ */
+export async function readListPages<T>(
+  venue: ExchangeId, read: (page: string) => Promise<T>, at?: string,
+): Promise<{ payloads: T[]; contracts: Map<string, StatusFields>; cut: string | null }> {
+  const list = gateList(venue);
+  if (!list) throw new Error(`${venue} declares no contract list`);
+  const url = at ?? list.urls[0];
+  const payloads: T[] = [];
+  const contracts = new Map<string, StatusFields>();
+  const asked: string[] = [];
+  const cutHere = (why: string) => ({ payloads, contracts, cut: `page ${asked.length}: ${why}` });
+  let next: string | null = url;
+  while (next !== null) {
+    if (asked.includes(next)) return cutHere('names one we have read');
+    if (asked.length === LIST_MAX_PAGES) return cutHere('is not the last');
+    asked.push(next);
+    try {
+      const payload = await read(next);
+      const page = list.parse(payload);
+      // No exchange lists nothing, or names a page with nothing on it (Bybit refuses a bad cursor that way), so an empty
+      // page is a fault; an extra address may well be empty.
+      if (page.size === 0 && (next !== url || url === list.urls[0])) return cutHere('empty');
+      payloads.push(payload);
+      for (const [contract, fields] of page) contracts.set(contract, fields);
+      next = list.nextPage(payload, url);
+    } catch (err) {
+      if (next === url) throw err;
+      return cutHere(err instanceof Error ? err.message : String(err));
+    }
+  }
+  return { payloads, contracts, cut: null };
 }
 
 /** The one decision for one row. PURE. */

@@ -585,4 +585,32 @@ describe('detectors — every venue’s own field, parsed (mocked upstreamFetch)
     await _warmForTest();
     expect(_getAssetClassLedgerForTest()!.failed).toContain('PHEMEX');
   });
+
+  const bybitPage = (rows: string[][], nextPageCursor = '') => ({ retCode: 0, retMsg: 'OK', result: { category: 'linear', nextPageCursor, list: rows.map(
+    ([symbol, symbolType]) => ({ symbol, symbolType, contractType: 'LinearPerpetual', quoteCoin: 'USDT' })) } });
+  it.each<[string, (page: number) => unknown]>([
+    ['refuses the second page with HTTP 200', () => ({ ...bybitPage([]), retCode: 10001, retMsg: 'params error: cursor is invalid' })],
+    ['answers the second page with nothing on it', () => bybitPage([])],
+    ['names one more page on every page', (page) => bybitPage([[`P${page}USDT`, '']], `p${page + 1}`)],
+  ])('Bybit %s: a failed fetch, not the end of its list, and no class moves', async (_what, broken) => {
+    const page1 = bybitPage([['BTCUSDT', '']], 'p2');
+    let later = (_page: number): unknown => bybitPage([['ZINCUSDT', 'commodity']]);
+    _setDetectorsForTest(null); // the REAL detector registry; every venue but these two fails open
+    (upstreamFetch as unknown as Mock).mockImplementation(async (_cfg: unknown, req: { url: string }) => {
+      const { hostname, searchParams } = new URL(req.url);
+      if (hostname === 'api.bitget.com') return { data: [{ symbol: 'ZINCUSDT', isRwa: 'YES' }, { symbol: 'BTCUSDT', isRwa: 'NO' }] };
+      if (hostname !== 'api.bybit.com') throw new Error(`unmocked ${req.url}`);
+      const page = Number(searchParams.get('cursor')?.slice(1) ?? 1);
+      return page === 1 ? page1 : later(page);
+    });
+    // Bitget's own tag says only "TradFi"; that zinc is a commodity, the second page of Bybit's list says.
+    const classes = () => [getAssetClass('ZINC', 'BITGET'), getAssetClass('ZINC', 'BYBIT'), getAssetClass('BTC', 'BYBIT')];
+    await _warmForTest();
+    expect(_getAssetClassLedgerForTest()!.failed).not.toContain('BYBIT');
+    expect(classes()).toEqual(['COMMODITY', 'COMMODITY', 'CRYPTO']);
+    later = broken;
+    await _warmForTest();
+    expect(_getAssetClassLedgerForTest()!.failed).toContain('BYBIT');
+    expect(classes()).toEqual(['COMMODITY', 'COMMODITY', 'CRYPTO']);
+  });
 });
