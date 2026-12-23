@@ -45,6 +45,10 @@ const { hl } = vi.hoisted(() => {
     metaFailure: null as null | (() => Error),
     /** When a market's first funding was paid, or what HL answers instead to a request for its records since `from`. */
     firstFunding: {} as Record<string, number | ((from: number) => unknown)>,
+    /** The markets in HL's `predictedFundings` answer. */
+    fundings: [] as string[],
+    /** How many hourly bars a candle answer holds. */
+    bars: 3,
     requests: [] as HlBody[],
     /** What each of them reserves of the weight budget. */
     weights: [] as (number | undefined)[],
@@ -55,6 +59,8 @@ const { hl } = vi.hoisted(() => {
       state.price = {};
       state.metaFailure = null;
       state.firstFunding = {};
+      state.fundings = [];
+      state.bars = 3;
       state.requests = [];
       state.weights = [];
     },
@@ -95,14 +101,17 @@ const { hl } = vi.hoisted(() => {
         return Array.from({ length: 3 }, (_, i) => ({ time: first + i * 3_600_000, coin: body.coin, fundingRate: '0.0001', premium: '0' }));
       }
       if (body.type === 'candleSnapshot') {
-        // Three hourly bars ending at the slot of the request's end, as HL answers [startTime, endTime ?? now]. A
+        // Hourly bars ending at the slot of the request's end, as HL answers [startTime, endTime ?? now]. A
         // fixed past instant would read as a stale venue window to a SERVING read (no endTime), which the getAdapter
         // seam refuses (OPS-SERVED-CANDLE-TRUTH-W1 CH1); the labeler's probe below is one.
         const end = (body.req as { endTime?: number } | undefined)?.endTime ?? Date.now();
-        const t0 = Math.floor(end / 3_600_000) * 3_600_000 - 2 * 3_600_000;
-        return Array.from({ length: 3 }, (_, i) => ({ t: t0 + i * 3_600_000, o: '1', h: '1', l: '1', c: '1', v: '1' }));
+        const t0 = Math.floor(end / 3_600_000) * 3_600_000 - (state.bars - 1) * 3_600_000;
+        return Array.from({ length: state.bars }, (_, i) => ({ t: t0 + i * 3_600_000, o: '1', h: '1', l: '1', c: '1', v: '1' }));
       }
-      if (body.type === 'predictedFundings') return [];
+      if (body.type === 'predictedFundings') {
+        const venue = (fundingRate: string, hours: number) => ({ fundingRate, nextFundingTime: 1, fundingIntervalHours: hours });
+        return state.fundings.map((name) => [name, [['HlPerp', venue('0.0000125', 1)], ['BinPerp', venue('0.0004', 8)], ['BybitPerp', null]]]);
+      }
       throw new Error(`hl-market-resolution: unmodelled HL info type ${String(body.type)}`);
     },
   };
@@ -127,6 +136,7 @@ import {
   resolveHlMarket,
   HL_MARKET_TTL_MS,
   _resetHyperliquidMetaCache,
+  _resetHyperliquidPredictedFundingsCache,
 } from '../../src/lib/adapters/hyperliquid.js';
 import { _resetOiRankingCache, getTopAssetsByOI } from '../../src/lib/oi-ranking.js';
 import { warmTierCaches } from '../../src/lib/asset-tiers.js';
@@ -136,6 +146,7 @@ import { marketUnserved } from '../../src/scripts/backfill-directional-labels.js
 import { fetchTradFiFundingByVenue, _clearTradFiFundingCache } from '../../src/lib/tradfi-funding.js';
 import { fetchVenueUniverse } from '../../src/lib/exchange-universe.js';
 import { UNIVERSE_FETCHERS } from '../../src/scripts/seed-signals.js';
+import { getMarketRegime } from '../../src/tools/get-market-regime.js';
 import {
   buildAssetClassSnapshot,
   collectVenueRecords,
@@ -159,6 +170,7 @@ const adapter = new HyperliquidAdapter();
 beforeEach(() => {
   hl.reset();
   _resetHyperliquidMetaCache();
+  _resetHyperliquidPredictedFundingsCache();
   _clearTradFiFundingCache();
 });
 
@@ -216,11 +228,11 @@ describe('AC1 — a COLD process names the market from HL\'s own listing', () =>
     expect(hl.requests).toEqual([]);
   });
 
-  it('the market is HL\'s own spelling: exact and case-sensitive; delisted markets stay listed', async () => {
+  it('a request carries HL\'s own spelling, however the coin is spelled; delisted markets stay listed', async () => {
     await adapter.getCandles('kPEPE', '1h', START, undefined, END);
-    await adapter.getCandles('KPEPE', '1h', START, undefined, END); // HL answers `KPEPE` with HTTP 500 — never asked
+    await adapter.getCandles('KPEPE', '1h', START, undefined, END); // HL answers `KPEPE` itself with HTTP 500 — never asked
     await adapter.getCandles('MATIC', '1d', START, undefined, END); // delisted, still served (MATIC 1d, 200)
-    expect(hl.candleCoins()).toEqual(['kPEPE', 'MATIC']);
+    expect(hl.candleCoins()).toEqual(['kPEPE', 'kPEPE', 'MATIC']);
   });
 
   it('one listing serves every request: single-flight, ONE read per universe for a concurrent burst', async () => {
@@ -698,8 +710,11 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     hl.delisted.delete('xyz:LATE'); // it starts
     vi.setSystemTime(START + 2 * HL_MARKET_TTL_MS);
     expect([await market('LATE'), await market('LATESTOCK')]).toEqual(['LATE', 'xyz:LATE']);
-    expect(hl.ageReads()).toEqual(['LATE', 'xyz:LATE', 'xyz:LATE', 'xyz:LATE']); // the flagged stock twice, and again when it trades
+    expect(hl.ageReads()).toEqual(['LATE', 'xyz:LATE', 'xyz:LATE']); // the flagged stock twice, and no caller waits for its start
+    await listHlMarkets();
+    expect(hl.ageReads()).toEqual(['LATE', 'xyz:LATE', 'xyz:LATE', 'xyz:LATE']); // the listing reads it, now that it trades
     vi.setSystemTime(START + 4 * HL_MARKET_TTL_MS);
+    await listHlMarkets();
     expect([await market('LATE'), await market('LATESTOCK')]).toEqual(['LATE', 'xyz:LATE']);
     expect(hl.ageReads()).toHaveLength(4); // none of them later
   });
@@ -844,11 +859,302 @@ describe('OPS-ASSET-CLASS-TOTALITY-W2 CH1 — one name means one contract on HL'
     ], START, new Map());
     expect(Object.fromEntries(l.markets)).toEqual({
       BTC: { market: 'BTC', dex: 'standard', delisted: false },
-      kPEPE: { market: 'kPEPE', dex: 'standard', delisted: false },
+      KPEPE: { market: 'kPEPE', dex: 'standard', delisted: false },
       SPCX: { market: 'xyz:SPCX', dex: 'xyz', delisted: false },
     });
     expect([[...l.ambiguous.keys()], l.unnamed]).toEqual([[], []]);
-    expect(['xyz:STX', 'XYZ:STX', 'STX', 'flx:NVDA'].map(hlClaimedName)).toEqual(['STX', 'STX', 'STX', 'flx:NVDA']);
+    expect(['xyz:STX', 'XYZ:STX', 'STX', 'kPEPE', 'flx:NVDA'].map(hlClaimedName)).toEqual(['STX', 'STX', 'STX', 'KPEPE', 'FLX:NVDA']);
+  });
+
+  describe('any spelling reaches the market (OPS-VENUE-NAME-REACH-W1 CH1)', () => {
+    /** HL's markets with a small letter that trade. The scan, the seeder and every tool upper-case a coin. */
+    const SMALL = ['kPEPE', 'kSHIB', 'kBONK', 'kLUNC', 'kFLOKI', 'kNEIRO'];
+
+    it.each(SMALL)('%s: candles, funding history, context and price ask HL for it, however the coin is spelled', async (own) => {
+      hl.standard = ['BTC', ...SMALL];
+      hl.price = { [own]: '7' };
+      for (const coin of [own, own.toUpperCase(), own.toLowerCase()]) {
+        hl.requests = [];
+        expect(await resolveHlMarket(coin)).toEqual({ coin, market: own, dex: 'standard' });
+        await adapter.getCandles(coin, '1h', START, undefined, END);
+        await adapter.getFundingHistory(coin, START);
+        expect([hl.candleCoins(), hl.of('fundingHistory').map((b) => b.coin)]).toEqual([[own], [own]]);
+        expect((await adapter.getAssetContext(coin)).markPx).toBe(7);
+        expect(await adapter.getCurrentPrice(coin)).toBe(7);
+      }
+    });
+
+    it.each([
+      ['both before the stock dexes', () => { hl.standard = ['BTC', 'kPEPE', 'KPEPE']; }, 'kPEPE', 'KPEPE'],
+      ['both before them, the other way round', () => { hl.standard = ['BTC', 'KPEPE', 'kPEPE']; }, 'KPEPE', 'kPEPE'],
+      ['the second one after them', () => { fillTo(217); list(['KPEPE'], []); }, 'kPEPE', 'KPEPE'],
+    ])('two coins that differ in case alone are two claims on one name: the one HL listed first has it, and nothing is read for that (%s)', async (_which, listed, holder, other) => {
+      listed();
+      for (const coin of ['KPEPE', 'kPEPE']) expect(await market(coin)).toBe(holder);
+      expect(await market('KPEPESTOCK')).toBeNull();
+      expect(await unnamed()).toEqual([`${other} younger_standard`]);
+      expect(hl.ageReads()).toEqual([]);
+    });
+
+    it('of two later coins that differ in case alone the one with the older first record has the name', async () => {
+      fillTo(217);
+      list(['kNEW', 'KNEW'], [], { kNEW: at('2026-12-20T09:00:00.031'), KNEW: at('2026-12-19T09:00:00.031') });
+      expect([await market('KNEW'), await unnamed()]).toEqual(['KNEW', ['kNEW younger_standard']]);
+    });
+
+    it('a stock is the STOCK of a coin whatever the case of either: xyz:kPEPE is KPEPESTOCK', async () => {
+      list([], ['xyz:kPEPE']);
+      expect([await market('KPEPE'), await market('KPEPESTOCK'), await market('kPEPEstock')]).toEqual(['kPEPE', 'xyz:kPEPE', 'xyz:kPEPE']);
+    });
+
+    it('two stocks that differ in case alone: the older one is the STOCK, the other has no name, and neither has while an age is unread', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(START);
+      list(['FOO'], ['xyz:Foo', 'xyz:FOO'], { 'xyz:Foo': hl500, 'xyz:FOO': at('2026-02-01T15:00') });
+      expect(await market('FOO')).toBe('FOO');
+      await refused('FOOSTOCK');
+      expect(await unnamed()).toEqual(['xyz:Foo age_unread', 'xyz:FOO age_unread']);
+      hl.firstFunding['xyz:Foo'] = at('2026-03-01T15:00');
+      vi.setSystemTime(START + 40_000);
+      expect([await market('FOO'), await market('FOOSTOCK')]).toEqual(['FOO', 'xyz:FOO']);
+      expect(await unnamed()).toEqual(['xyz:Foo stock_name_taken']);
+    });
+
+    it('HL\'s funding feed hands out our names, and no row for a market without one; the names cost no request', async () => {
+      hl.fundings = ['BTC', 'kPEPE', 'BB'];
+      const coins = async (): Promise<string[]> => (await adapter.getPredictedFundings()).map((f) => f.coin);
+      expect(await coins()).toEqual(['BTC', 'KPEPE', 'BB']); // HL's listing isn't read yet: its own standard names, as in the scan
+      expect(hl.requests).toEqual([{ type: 'predictedFundings' }]);
+      for (const stock of [hl500, at('2026-05-26T19:00:00.012')]) { // BB is refused, then it is the stock
+        _resetHyperliquidMetaCache();
+        listBb({ 'xyz:BB': stock });
+        await listHlMarkets();
+        const asked = hl.requests.length;
+        expect(await coins()).toEqual(['BTC', 'KPEPE']);
+        expect(hl.requests).toHaveLength(asked);
+      }
+    });
+
+    it('a coin HL listed after our last listing keeps its funding row, unless another market has its name', async () => {
+      hl.fundings = ['BTC', 'kNEW', 'SPCX'];
+      await listHlMarkets(); // xyz:SPCX is SPCX
+      expect((await adapter.getPredictedFundings()).map((f) => f.coin)).toEqual(['BTC', 'KNEW']);
+    });
+
+    it('get_market_regime on KPEPE has its funding part, as on BTC', async () => {
+      hl.fundings = ['BTC', 'kPEPE'];
+      hl.bars = 168;
+      _setDetectorsForTest({ HL: _detectorForTest('HL') });
+      const funding = async (coin: string) => {
+        const { metrics } = await getMarketRegime({ coin, timeframe: '1h', exchange: 'HL' });
+        return [metrics.cross_venue_funding_sentiment, metrics.funding_divergence_note.replaceAll(coin, '<coin>'), metrics.funding_by_venue];
+      };
+      const btc = await funding('BTC');
+      expect(btc[2]).toEqual({
+        HL: { rate: 0.0000125, interval_min: 60, rate_8h_equiv: expect.closeTo(0.0001, 12) },
+        BINANCE: { rate: 0.0004, interval_min: 480, rate_8h_equiv: expect.closeTo(0.0004, 12) },
+      });
+      expect(await funding('KPEPE')).toEqual(btc);
+      expect(hl.candleCoins()).toEqual(['BTC', 'kPEPE']);
+      _clearAssetClassCache();
+    });
+
+    it('the seeder asks for the six like for any other coin', async () => {
+      hl.standard = ['BTC', ...SMALL];
+      expect(await UNIVERSE_FETCHERS.HL!(0)).toEqual(expect.arrayContaining(['BTC', ...SMALL.map((own) => own.toUpperCase())]));
+    });
+  });
+
+  describe('a newcomer takes no name from a market that traded before it (OPS-VENUE-NAME-REACH-W1 CH1)', () => {
+    const bb = async (): Promise<(string | null)[]> => [await market('BB'), await market('BBSTOCK')];
+    /** HL starts a market it had only listed, and does not answer for its first record. */
+    const startUnread = (m: string): void => {
+      hl.delisted.delete(m);
+      hl.firstFunding[m] = hl500;
+    };
+    /** HL's list as it was before `fresh`; what it returns puts them back. */
+    const before = (...fresh: string[]): (() => void) => {
+      const now = [hl.standard, hl.xyz];
+      [hl.standard, hl.xyz] = now.map((names) => names.filter((m) => !fresh.includes(m)));
+      return () => { [hl.standard, hl.xyz] = now; };
+    };
+
+    it('a coin that trades keeps its name when a stock HL had listed ahead starts on it, while HL does not answer for the stock', async () => {
+      listBb({ 'xyz:BB': noRecord });
+      hl.delisted.add('xyz:BB');
+      clock('2026-12-22T10:50');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+      startUnread('xyz:BB');
+      clock('2026-12-22T11:50');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+      expect(await unnamed()).toEqual([]);
+    });
+
+    /** BB trades since `hour`; xyz:BB had no record when hour 101 was the next one to come. */
+    const ruleAlone = (hour: number, flagged: boolean) => buildHlMarketListing([
+      { dex: 'standard', markets: [{ name: 'BB', delisted: false, position: 300 }] },
+      { dex: 'xyz', markets: [{ name: 'xyz:BB', delisted: flagged, position: 0 }] },
+    ], START, new Map([['BB', { from: hour, to: hour }], ['xyz:BB', { from: 101, to: Infinity, notStarted: true }]]));
+
+    it('the rule alone: BB trades since hour 100, xyz:BB was read as not started and is no longer flagged', () => {
+      const l = ruleAlone(100, false);
+      expect([...l.names]).toEqual([['BB', 'BB'], ['xyz:BB', 'BBSTOCK']]);
+      expect([l.unnamed, [...l.ambiguous.keys()]]).toEqual([[], []]);
+    });
+
+    it.each([101, 102])('the rule alone: a stock no longer flagged may have started in the look\'s own hour or since, so BB from hour %i is refused', (hour) => {
+      expect([[...ruleAlone(hour, false).names], [...ruleAlone(hour, false).ambiguous.keys()]]).toEqual([[], ['BB', 'BBSTOCK']]);
+      expect([...ruleAlone(hour, true).names]).toEqual([['BB', 'BB'], ['xyz:BB', 'BBSTOCK']]); // still flagged: not started
+    });
+
+    it.each([
+      ['a stock on the name of a coin', 'xyz:BB', ['BB', 'xyz:BB'], []],
+      ['a coin on the name of a stock', 'BB', ['xyz:BB', null], ['BB younger_standard']],
+    ] as [string, string, (string | null)[], string[]][])('a market that was not in the last list of its dex is the younger one from its first minute, whether HL answers for it or not (%s)', async (_who, fresh, meaning, without) => {
+      listBb({ [fresh]: hl500 });
+      const listed = before(fresh);
+      clock('2026-12-22T10:50');
+      await listHlMarkets();
+      listed();
+      clock('2026-12-22T11:50');
+      expect([await bb(), await unnamed()]).toEqual([meaning, without]);
+    });
+
+    it.each([
+      ['neither list was read', () => { hl.metaFailure = () => new Error('HL API 500: Internal Server Error'); }],
+      ['the stocks\' was not', () => { hl.xyz = []; }],
+    ])('a list that failed is no look: a market new since the last good one can be as old as that (%s)', async (_which, fail) => {
+      listBb({ BB: at('2026-12-22T11:00:00.031'), 'xyz:BB': hl500 });
+      const listed = before('BB', 'xyz:BB');
+      clock('2026-12-22T10:50');
+      await listHlMarkets();
+      fail(); // both start before 11:00
+      clock('2026-12-22T11:50');
+      await listHlMarkets();
+      hl.metaFailure = null;
+      listed();
+      clock('2026-12-22T12:05');
+      await refused('BB', 'BBSTOCK');
+      expect(await unnamed()).toEqual(['BB age_unread', 'xyz:BB age_unread']);
+    });
+
+    it('an entry of the last list that could not be read is no market that was missing from it', async () => {
+      listBb({ 'xyz:BB': hl500 });
+      const xyz = hl.xyz;
+      hl.xyz = xyz.map((m) => (m === 'xyz:BB' ? '' : m));
+      clock('2026-12-22T10:50');
+      await listHlMarkets();
+      hl.xyz = xyz;
+      clock('2026-12-22T11:50');
+      await refused('BB', 'BBSTOCK');
+    });
+
+    it('a market that was in an earlier list of this process is no newcomer when a shorter one comes in between', async () => {
+      listBb({ 'xyz:BB': hl500 });
+      clock('2026-12-22T09:50');
+      await refused('BB');
+      const listed = before('xyz:BB');
+      clock('2026-12-22T10:50');
+      expect(await bb()).toEqual(['BB', null]);
+      listed();
+      clock('2026-12-22T11:50');
+      await refused('BB', 'BBSTOCK');
+    });
+
+    it.each([['BB', 'xyz:BB'], ['xyz:BB', 'BB']])('two newcomers that start in one hour, read one after the other: neither has the name in between (%s first)', async (first, second) => {
+      listBb({ [first]: noRecord, [second]: hl500 });
+      const listed = before('BB', 'xyz:BB');
+      clock('2026-12-22T13:10');
+      await listHlMarkets();
+      listed();
+      clock('2026-12-22T13:20');
+      await refused('BB', 'BBSTOCK');
+      hl.firstFunding[first] = at('2026-12-22T14:00:00.031');
+      clock('2026-12-22T14:05');
+      await refused('BB', 'BBSTOCK');
+      expect(await unnamed()).toEqual(['BB age_unread', 'xyz:BB age_unread']);
+      hl.firstFunding[second] = at('2026-12-22T14:00:00.007');
+      clock('2026-12-22T14:06');
+      await refused('BB', 'BBSTOCK');
+      expect(await unnamed()).toEqual(['BB same_age', 'xyz:BB same_age']);
+    });
+
+    it('a market that starts in the first minute of an hour has its record an hour later, like one that starts after it', async () => {
+      listBb({ BB: noRecord, 'xyz:BB': noRecord }); // BB started at 13:00:10
+      hl.delisted.add('xyz:BB');
+      clock('2026-12-22T13:00:20');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+      clock('2026-12-22T13:08:30');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']); // by this list too the stock has not started
+      startUnread('xyz:BB'); // it does at 13:24: both have the record of 14:00 as their first
+      clock('2026-12-22T13:32:30');
+      await refused('BB', 'BBSTOCK');
+    });
+
+    it('a new coin keeps the name of a stock HL listed ahead and starts later: the last list that flags the stock counts, not the first', async () => {
+      listBb({ BB: noRecord, 'xyz:BB': noRecord });
+      hl.delisted.add('xyz:BB');
+      const listed = before('BB');
+      clock('2026-12-22T09:00');
+      await listHlMarkets();
+      listed(); // BB starts at 09:35
+      clock('2026-12-22T09:40');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+      hl.firstFunding.BB = at('2026-12-22T10:00:00.031');
+      clock('2026-12-22T10:30');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+      startUnread('xyz:BB'); // at 11:15
+      clock('2026-12-22T11:20');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+    });
+
+    it('a stock seen trading has started: when HL flags it again it is closed, and no newcomer', async () => {
+      listBb({ BB: noRecord, 'xyz:BB': noRecord });
+      for (const m of ['BB', 'xyz:BB']) hl.delisted.add(m);
+      clock('2026-12-22T10:50');
+      await refused('BB', 'BBSTOCK'); // neither has started
+      for (const m of ['BB', 'xyz:BB']) hl.delisted.delete(m); // both do at 11:20
+      clock('2026-12-22T11:30');
+      await market('BTC'); // a new list, and no start is read
+      hl.delisted.add('xyz:BB'); // HL closes the stock
+      clock('2026-12-22T12:30');
+      await market('BTC');
+      hl.firstFunding.BB = at('2026-12-22T12:00:00.031');
+      hl.firstFunding['xyz:BB'] = hl500;
+      await refused('BB', 'BBSTOCK');
+    });
+
+    it('a restart forgets the look: both names are refused until HL answers', async () => {
+      listBb({ 'xyz:BB': noRecord });
+      hl.delisted.add('xyz:BB');
+      clock('2026-12-22T10:50');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+      startUnread('xyz:BB');
+      _resetHyperliquidMetaCache();
+      clock('2026-12-22T11:50');
+      await refused('BB', 'BBSTOCK');
+      hl.firstFunding['xyz:BB'] = at('2026-12-22T11:00:00.031');
+      clock('2026-12-22T11:51');
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+    });
+
+    it('a name kept by a look costs its caller no request; the next listing asks for the start, and HL\'s record decides', async () => {
+      listBb({ 'xyz:BB': noRecord });
+      hl.delisted.add('xyz:BB');
+      clock('2026-12-22T10:50');
+      await bb();
+      startUnread('xyz:BB');
+      clock('2026-12-22T11:50');
+      hl.requests = [];
+      expect(await bb()).toEqual(['BB', 'xyz:BB']);
+      expect(hl.ageReads()).toEqual([]);
+      await listHlMarkets();
+      expect(hl.ageReads()).toEqual(['xyz:BB']); // the coin's own start is known
+      hl.firstFunding['xyz:BB'] = at('2026-05-26T19:00:00.012'); // it had traded, long before HL flagged it
+      clock('2026-12-22T11:51');
+      await listHlMarkets();
+      expect([await bb(), await unnamed()]).toEqual([['xyz:BB', null], ['BB younger_standard']]);
+    });
   });
 
   describe('its readers take the names from the listing', () => {

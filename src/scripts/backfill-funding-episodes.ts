@@ -12,12 +12,12 @@
  *            forward-accumulate from a bounded lookback — never a deep re-backfill) [EDGE-CARRY-RANKER-W1 CH2]
  *          --reclose-censored (episodes: rows previously closed as exit_reason='data_end' may be re-closed
  *            as new data extends them; real closes stay immutable) [EDGE-CARRY-RANKER-W1 CH2]
- *
  * Data Integrity: `net_carry` / `net_apr` are outcome-class — INTERNAL, never exposed via MCP/API/landing.
  * Rate discipline: ≤50% of each documented budget, per-venue pacing delay, HL ≤25% off-peak; the shared
  * transport's banStatuses NEVER retry a 418.
  */
 import { upstreamFetch, VENUE_FETCH_CONFIGS } from '../lib/adapters/_upstream-fetch.js';
+import { listHlMarkets, readHlMarketListing } from '../lib/adapters/hyperliquid.js';
 import { runScript } from '../lib/script-lifecycle.js';
 import { runAsCaller } from '../lib/upstream-weight-budget.js';
 import { getAdapter } from '../lib/exchange-adapter.js';
@@ -219,43 +219,15 @@ async function fetchSeed(venue: 'OKX' | 'GATE', coin: string, startMs?: number):
   } catch { return []; }
 }
 
-// ── HL wire names (OPS-BDIR-V3-PANEL-READINESS-W1 CH1) ──
-// HL's `fundingHistory` is case-sensitive, but the manifest carries the estate's upper-cased coin
-// (`exchange-universe.ts` upper-cases HL names): 'KPEPE' returned null while 'kPEPE' returned prints
-// (measured 2026-09-26), so kPEPE and kBONK had never accrued a row. The wire name comes from HL's OWN
-// `meta`, read once per process — never a hardcoded k-list. The STORED symbol stays the manifest's
-// upper-cased coin, which is what signals, oi_snapshots and the checkpoint query all key on.
-let hlNativeNames: Promise<Map<string, string | null>> | null = null;
-function loadHlNativeNames(): Promise<Map<string, string | null>> {
-  if (!hlNativeNames) {
-    hlNativeNames = upstreamFetch<{ universe?: Array<{ name?: unknown }> }>(VENUE_FETCH_CONFIGS.HL, {
-      url: 'https://api.hyperliquid.xyz/info',
-      method: 'POST',
-      body: JSON.stringify({ type: 'meta' }),
-      headers: { 'content-type': 'application/json' },
-      weightHint: 20,
-    })
-      .then((meta) => {
-        const byUpper = new Map<string, string | null>();
-        for (const u of meta?.universe ?? []) {
-          if (typeof u.name !== 'string' || u.name === '') continue;
-          const key = u.name.toUpperCase();
-          const prior = byUpper.get(key);
-          // two native names folding to one key is ambiguous → null → the manifest name is used
-          byUpper.set(key, prior === undefined || prior === u.name ? u.name : null);
-        }
-        return byUpper;
-      })
-      .catch(() => new Map<string, string | null>()); // best-effort: the manifest name, as before
-  }
-  return hlNativeNames;
-}
+// ── HL wire names ──
+// HL's `fundingHistory` is case-sensitive, and the manifest carries the estate's name for a market: KPEPE for `kPEPE`,
+// which had never accrued a row (OPS-BDIR-V3-PANEL-READINESS-W1 CH1). The adapter owns that mapping, and the manifest has
+// loaded its listing in this process, so nothing is asked for it here. The STORED symbol stays the manifest's coin, which
+// is what signals, oi_snapshots and the checkpoint query all key on. Without a listing the manifest's name goes out, and
+// the run goes on.
 async function hlWireName(coin: string): Promise<string> {
-  return (await loadHlNativeNames()).get(coin.toUpperCase()) ?? coin;
-}
-/** Test seam (`_…ForTest` convention): each test starts with no memoised meta. */
-export function _resetHlNativeNamesForTest(): void {
-  hlNativeNames = null;
+  const listing = readHlMarketListing() ?? (await listHlMarkets().catch(() => null));
+  return listing?.markets.get(coin.toUpperCase())?.market ?? coin;
 }
 
 async function fetchVenueFunding(venue: ExchangeId, coin: string, startMs?: number): Promise<FundingPoint[]> {

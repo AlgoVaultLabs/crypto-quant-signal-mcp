@@ -8,7 +8,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 //  2. HL: the manifest carries the estate's upper-cased coin (`exchange-universe.ts` upper-cases
 //     HL names), but HL's `fundingHistory` is case-sensitive — measured 2026-09-26:
 //     coin 'KPEPE' → null, coin 'kPEPE' → 24 prints. kPEPE and kBONK had never accrued a row.
-//     The wire name must come from HL's own `meta`, never from a hardcoded k-list.
+//     The wire name comes from the adapter, which knows every market by name (OPS-VENUE-NAME-REACH-W1 CH1), never from
+//     a hardcoded k-list.
 
 const env = vi.hoisted(() => {
   // pacing sleeps are real timers in the writer; keep the hermetic run fast
@@ -18,7 +19,7 @@ const env = vi.hoisted(() => {
   return {
     adapterCalls: [] as Array<{ venue: string; coin: string; startTime: number }>,
     hlPosts: [] as Array<Record<string, unknown>>,
-    metaFails: false,
+    listingFails: false,
   };
 });
 
@@ -37,9 +38,10 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (orig) => ({
   upstreamFetch: vi.fn(async (_cfg: unknown, req: { url: string; body?: string }) => {
     const body = JSON.parse(req.body ?? '{}') as Record<string, unknown>;
     env.hlPosts.push(body);
-    if (body.type === 'meta') {
-      if (env.metaFails) throw new Error('simulated meta failure');
-      return { universe: [{ name: 'BTC' }, { name: 'kPEPE' }, { name: 'kBONK' }] };
+    if (body.type === 'metaAndAssetCtxs') {
+      if (env.listingFails) throw new Error('simulated listing failure');
+      const names = body.dex === 'xyz' ? ['xyz:SPCX'] : ['BTC', 'kPEPE', 'kBONK'];
+      return [{ universe: names.map((name) => ({ name })) }, names.map(() => ({}))];
     }
     if (body.type === 'fundingHistory') {
       // HL is case-sensitive on the coin (measured): only the native name returns data.
@@ -50,15 +52,16 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (orig) => ({
   }),
 }));
 
-import { fetchVenueFunding, _resetHlNativeNamesForTest } from '../../src/scripts/backfill-funding-episodes.js';
+import { fetchVenueFunding } from '../../src/scripts/backfill-funding-episodes.js';
+import { listHlMarkets, _resetHyperliquidMetaCache } from '../../src/lib/adapters/hyperliquid.js';
 
 const DAY = 86_400_000;
 
 beforeEach(() => {
   env.adapterCalls.length = 0;
   env.hlPosts.length = 0;
-  env.metaFails = false;
-  _resetHlNativeNamesForTest?.();
+  env.listingFails = false;
+  _resetHyperliquidMetaCache();
 });
 
 describe('funding writer — OKX follows the incremental checkpoint', () => {
@@ -84,7 +87,7 @@ describe('funding writer — OKX follows the incremental checkpoint', () => {
 });
 
 describe("funding writer — HL uses the venue's native coin name on the wire", () => {
-  it('fetches kPEPE for the manifest coin KPEPE (resolved from HL meta)', async () => {
+  it('fetches kPEPE for the manifest coin KPEPE (resolved from the adapter\'s listing)', async () => {
     const pts = await fetchVenueFunding('HL', 'KPEPE', Date.now() - DAY);
     const funding = env.hlPosts.filter((b) => b.type === 'fundingHistory');
     expect(funding.length).toBeGreaterThan(0);
@@ -98,15 +101,22 @@ describe("funding writer — HL uses the venue's native coin name on the wire", 
     expect(funding.every((b) => b.coin === 'BTC')).toBe(true);
   });
 
-  it('reads HL meta once per process, not once per coin', async () => {
-    await fetchVenueFunding('HL', 'KPEPE', Date.now() - DAY);
-    await fetchVenueFunding('HL', 'KBONK', Date.now() - DAY);
-    expect(env.hlPosts.filter((b) => b.type === 'meta')).toHaveLength(1);
-    expect(env.hlPosts.filter((b) => b.type === 'fundingHistory').map((b) => b.coin)).toEqual(['kPEPE', 'kBONK']);
+  it('the names cost no request: the manifest has read the listing in this process, however long the run takes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await listHlMarkets(); // what `fetchVenueUniverse('HL')` does for the manifest
+      env.hlPosts.length = 0;
+      await fetchVenueFunding('HL', 'KPEPE', Date.now() - DAY);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      await fetchVenueFunding('HL', 'KBONK', Date.now() - DAY);
+      expect(env.hlPosts.map((b) => [b.type, b.coin])).toEqual([['fundingHistory', 'kPEPE'], ['fundingHistory', 'kBONK']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('a meta failure falls back to the manifest name and never throws', async () => {
-    env.metaFails = true;
+  it('a listing that cannot be read falls back to the manifest name and never throws', async () => {
+    env.listingFails = true;
     await expect(fetchVenueFunding('HL', 'BTC', Date.now() - DAY)).resolves.toBeDefined();
     const funding = env.hlPosts.filter((b) => b.type === 'fundingHistory');
     expect(funding.every((b) => b.coin === 'BTC')).toBe(true);
