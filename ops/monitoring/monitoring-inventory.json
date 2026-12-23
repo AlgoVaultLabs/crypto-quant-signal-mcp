@@ -1877,7 +1877,7 @@
       "schedule": "23 4 * * *",
       "invoked_by": "crontab:root",
       "install_state": "installed",
-      "sha256": "12571d0f8249c065431abe7c847cfce5229b836402be605f855b7f7f7872c8d5",
+      "sha256": "375793a23aacbae73bfc61c83f19ca1e50769b78841baae4ab8310f90c271a79",
       "alert_ids": [
         "X402_UNRECORDED_SETTLEMENT"
       ],
