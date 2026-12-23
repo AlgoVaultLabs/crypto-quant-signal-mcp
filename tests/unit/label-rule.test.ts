@@ -416,12 +416,12 @@ describe('the class a list gives a coin on other exchanges, while that list is m
   });
 
   it('moves no coin between crypto and TradFi, and lists nothing: that is read from today’s lists', () => {
-    const lists = { ...JP, OKX: { 1: 'TOYOTA', 7: 'SONY' }, MEXC: { jpstocks: 'TOYOTASTOCK SONY KEYENCESTOCK' } };
+    const lists = { OKX: { 1: 'TOYOTA', 7: 'SONY FANUC' }, BITGET: { isRwa: 'TOYOTA FANUC' }, MEXC: { jpstocks: 'TOYOTASTOCK SONY FANUC KEYENCESTOCK' } };
     const full = next(listed(lists), null);
     const now = next(listed(minus(lists, 'MEXC')), full, ['MEXC']);
-    const read = (s: AssetClassSnapshot) => [assetClassIn(s, 'TOYOTA', 'OKX'), assetClassIn(s, 'SONY', 'OKX'), assetClassIn(s, 'KEYENCESTOCK', 'MEXC')];
-    expect(read(full)).toEqual(['CRYPTO', 'INTL_EQUITY', 'INTL_EQUITY']);
-    expect(read(now)).toEqual(['CRYPTO', 'UNKNOWN', null]);
+    const read = (s: AssetClassSnapshot) => [...['TOYOTA', 'FANUC', 'SONY'].map((c) => assetClassIn(s, c, 'OKX')), assetClassIn(s, 'KEYENCESTOCK', 'MEXC')];
+    expect(read(full)).toEqual(['CRYPTO', 'INTL_EQUITY', 'INTL_EQUITY', 'INTL_EQUITY']);
+    expect(read(now)).toEqual(['CRYPTO', 'INTL_EQUITY', 'UNKNOWN', null]); // under the undecided 7: Bitget still has FANUC, nobody has SONY
     expect(now.byNative.has('MEXC')).toBe(false);
     expect(report(now)).toEqual(report(next(listed(minus(lists, 'MEXC')), null, ['MEXC'])));
   });
