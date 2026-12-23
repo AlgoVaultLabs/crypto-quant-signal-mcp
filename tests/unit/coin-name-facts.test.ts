@@ -31,10 +31,11 @@ vi.mock('../../src/lib/adapters/_upstream-fetch.js', async (orig) => ({
 }));
 vi.mock('../../src/lib/asset-class-detection.js', async (orig) => ({
   ...(await orig<typeof import('../../src/lib/asset-class-detection.js')>()),
-  getAssetClass: (coin: string, exchange: string) => net.classOf(coin, exchange),
+  assetClassIn: (_lists: unknown, coin: string, exchange: string) => net.classOf(coin, exchange),
 }));
 
 import { _resetHyperliquidMetaCache } from '../../src/lib/adapters/hyperliquid.js';
+import { _setDetectorsForTest, FIELD_VENUES, venueRecord } from '../../src/lib/asset-class-detection.js';
 import { PROMOTED_VENUE_IDS } from '../../src/lib/capabilities.js';
 import { collectFacts } from '../../src/lib/coin-name-facts.js';
 import type { KnownContract } from '../../src/lib/coin-name-facts.js';
@@ -71,9 +72,13 @@ const PRE_MARKET = '&status=PreLaunch';
 const TICKERS_OF_BYBIT = 'bybit.com/v5/market/tickers';
 const rowsOf = (payload: unknown): Row[] => (payload as { result: { list: Row[] } }).result.list;
 
-/** The recorded day, to change per test, and the addresses that fail. */
+/** The recorded day, to change per test, the addresses that fail, and the exchanges whose list of classes does. */
 let day: typeof RECORDED;
 let down: string[];
+let noClassesFrom: string[];
+/** What was read by the time each exchange was asked for its classes. */
+let readBefore: Map<string, string[]>;
+let classesReadAs: Set<string>;
 
 function answer(url: string, body: Row): unknown {
   const address = url.includes('hyperliquid') ? `hyperliquid.xyz ${String(body.type)} ${String(body.dex ?? 'main')}` : url;
@@ -104,10 +109,21 @@ beforeEach(() => {
   const classes = new Map([...W1.values()].map((c) => [`${c.exchange}|${c.key}`, c.assetClass]));
   classes.set('BINANCE|CAT', 'CRYPTO'); // what the engine says: it asks Binance about 1000CATUSDT, the coin
   net.classOf = (coin, exchange) => classes.get(`${exchange}|${coin}`) ?? null;
+  // The two exchanges we don't promote give no list on the server either.
+  noClassesFrom = FIELD_VENUES.filter((v) => !(PROMOTED_VENUE_IDS as readonly string[]).includes(v));
+  readBefore = new Map();
+  classesReadAs = new Set();
+  _setDetectorsForTest(Object.fromEntries(FIELD_VENUES.map((v) => [v, async () => {
+    readBefore.set(v, [...net.readAs.keys()]);
+    classesReadAs.add(currentWeightClass());
+    if (noClassesFrom.includes(v)) throw new Error('it is down');
+    return [venueRecord(v, 'NVDAUSDT', v === 'BINANCE' ? 'EQUITY' : '')];
+  }])));
   _resetAdmissionStatusCacheForTest();
   _resetHyperliquidMetaCache();
 });
 afterEach(() => {
+  _setDetectorsForTest(null);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -162,6 +178,7 @@ describe('collectFacts — the recorded day', () => {
     const { 'api.hyperliquid.xyz': hyperliquid, ...others } = Object.fromEntries(net.readAs);
     expect(hyperliquid).toEqual(new Set(['interactive']));
     expect(new Set(Object.values(others).flatMap((classes) => [...classes]))).toEqual(new Set(['batch']));
+    expect(classesReadAs).toEqual(new Set(['batch']));
   });
 });
 
@@ -189,6 +206,52 @@ describe('collectFacts — the price', () => {
   });
 });
 
+describe('collectFacts — the classes', () => {
+  it('are read once the lists are, because only then Hyperliquid\'s shared names are settled', async () => {
+    const { classes } = await collectFacts([]);
+    expect([...classes].sort()).toEqual([...PROMOTED_VENUE_IDS].sort());
+    expect([...readBefore.values()].map((hosts) => hosts.length)).toEqual(FIELD_VENUES.map(() => net.readAs.size));
+  });
+
+  it('one promoted exchange\'s list missing: a contract the table knows keeps its class, a new one gets what the others say', async () => {
+    const known = remembered((await collectFacts([])).contracts);
+    const newcomer = known.pop()!;
+    const classed = (contracts: readonly { exchange: string; symbol: string; assetClass: unknown }[]) =>
+      Object.fromEntries(contracts.map((c) => [idOf(c), c.assetClass]));
+    net.classOf = () => 'INDEX'; // what is said without that list is said about any exchange's contracts
+    for (const missing of PROMOTED_VENUE_IDS) {
+      noClassesFrom = [missing];
+      const { contracts, classes, failures } = await collectFacts(known);
+      expect(PROMOTED_VENUE_IDS.filter((v) => !classes.has(v))).toEqual([missing]);
+      expect(failures.get(missing)).toBe('classes: no list');
+      expect(classed(contracts)).toEqual({
+        ...classed(known.map((c) => ({ ...c, assetClass: c.assetClass ?? 'INDEX' }))), 'BINANCE|CATUSDT': null, [idOf(newcomer)]: 'INDEX',
+      });
+    }
+  });
+
+  it('all lists there: the class of now wins over the table\'s', async () => {
+    const known = remembered((await collectFacts([])).contracts);
+    net.classOf = () => 'INDEX';
+    const { contracts } = await collectFacts(known);
+    expect(new Set(contracts.filter((c) => idOf(c) !== 'BINANCE|CATUSDT').map((c) => c.assetClass))).toEqual(new Set(['INDEX']));
+  });
+
+  it('what a missing list said the last time still counts, and one that never answers takes no other with it', async () => {
+    const { classLists } = await collectFacts([]);
+    expect(classLists.named.get('BINANCE')).toEqual([{ bare: 'NVDA', cls: 'EQUITY' }]);
+    vi.useFakeTimers();
+    _setDetectorsForTest(Object.fromEntries(FIELD_VENUES.map((v) => [v, () => (v === 'BINANCE'
+      ? new Promise<never>(() => {})
+      : Promise.resolve([venueRecord(v, 'NVDAUSDT', '')]))])));
+    const work = collectFacts([], classLists);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const later = await work;
+    expect(PROMOTED_VENUE_IDS.filter((v) => !later.classes.has(v))).toEqual(['BINANCE']);
+    expect(later.classLists.named.get('BINANCE')).toEqual(classLists.named.get('BINANCE'));
+  });
+});
+
 describe('collectFacts — what can\'t be read now', () => {
   it('a list: the exchange\'s contracts come from the table, at the prices it gives now', async () => {
     const known = remembered((await collectFacts([])).contracts);
@@ -205,6 +268,16 @@ describe('collectFacts — what can\'t be read now', () => {
     expect(PROMOTED_VENUE_IDS.filter((v) => !prices.has(v))).toEqual(['HL']);
     expect([...failures.keys()].sort()).toEqual(['GATE', 'HL']);
     expect(failures.get('GATE')).toContain('it is down');
+  });
+
+  it('a list without a contract is none: an exchange under maintenance pauses all of its contracts at once', async () => {
+    const before = (await collectFacts([])).contracts;
+    for (const market of day.answers['whitebit.com/api/v4/public/markets'] as Row[]) market.tradesEnabled = false;
+    _resetAdmissionStatusCacheForTest();
+    const { contracts, lists, failures } = await collectFacts(remembered(before));
+    expect(on(contracts, 'WHITEBIT').map(idOf)).toEqual(on(before, 'WHITEBIT').map(idOf));
+    expect(lists.has('WHITEBIT')).toBe(false);
+    expect(failures.get('WHITEBIT')).toBe('list: it lists nothing');
   });
 
   it('a price page: the exchange keeps its list and has no price, never an old one', async () => {

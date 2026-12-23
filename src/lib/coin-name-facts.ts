@@ -8,6 +8,10 @@
  * WHAT CAN'T BE READ comes from the last run's table: a whole exchange when its list is missing, a class when nobody
  * could tell it this hour. A price never does. An old price would fail the rule's checks for a contract that is fine, and
  * a missing one is no miss.
+ *
+ * THE CLASSES are read here once more, with the engine's own functions, because the ones the server keeps don't say which
+ * exchange's list they lack, and a class told without a list can be a wrong one: replayed on 2026-12-23's day, a first run
+ * without one of the lists gives up to 12 other names, a later one without Hyperliquid's or OKX's moves 25 for good.
  */
 import { fromAsterSymbol } from './adapters/aster.js';
 import { fromBinanceSymbol } from './adapters/binance.js';
@@ -24,7 +28,8 @@ import { fromPhemexSymbol, phemexScanName } from './adapters/phemex.js';
 import { fromWeexSymbol } from './adapters/weex.js';
 import { fromWhitebitSymbol } from './adapters/whitebit.js';
 import { fromXtSymbol } from './adapters/xt.js';
-import { getAssetClass, venueNativeName, venueRecord } from './asset-class-detection.js';
+import { assetClassIn, buildAssetClassSnapshot, collectVenueRecords, FIELD_VENUES, venueNativeName, venueRecord } from './asset-class-detection.js';
+import type { AssetClassSnapshot } from './asset-class-detection.js';
 import { processScopedTag } from './caller-tags.js';
 import { PROMOTED_VENUE_IDS } from './capabilities.js';
 import type { PromotedVenueId } from './capabilities.js';
@@ -44,6 +49,10 @@ export interface CollectedFacts {
   lists: ReadonlySet<PromotedVenueId>;
   /** The exchanges whose prices were read. The others' contracts have none. */
   prices: ReadonlySet<PromotedVenueId>;
+  /** The exchanges whose list of classes was read. Without one of them, a contract the table knows keeps its class. */
+  classes: ReadonlySet<PromotedVenueId>;
+  /** For the next run: what a missing list said the last time still counts. */
+  classLists: AssetClassSnapshot;
   /** Why the rest is missing, by exchange. */
   failures: ReadonlyMap<PromotedVenueId, string>;
 }
@@ -118,6 +127,7 @@ async function readList(venue: ListedVenue): Promise<Listed[]> {
       if (contract) contracts.set(symbol, contract);
     }
   }
+  if (contracts.size === 0) throw new Error('it lists nothing');
   return [...contracts.values()];
 }
 
@@ -157,6 +167,27 @@ async function readHlPrices(dex: { dex?: string }, prices: Prices): Promise<void
   });
 }
 
+// ── The classes ──
+
+/** Asked by its key, Binance's Caterpillar (`CATUSDT`) answers as the coin `1000CATUSDT`: whatever comes back is no
+ *  answer about this contract. */
+export function answersToItsKey({ exchange, symbol, key }: Pick<ContractFacts, 'exchange' | 'symbol' | 'key'>): boolean {
+  const asked = venueNativeName(exchange, key);
+  return asked === null || asked === symbol;
+}
+
+/** One exchange at a time, so that one that hangs takes no other with it. */
+async function readClassLists(last: AssetClassSnapshot | null): Promise<AssetClassSnapshot> {
+  const read = await Promise.all(FIELD_VENUES.map(async (venue) =>
+    withinReadLimit(collectVenueRecords(new Set(FIELD_VENUES.filter((other) => other !== venue))))
+      .catch(() => ({ records: {}, failed: [venue] }))));
+  return buildAssetClassSnapshot(
+    Object.assign({}, ...read.map(({ records }) => records)),
+    read.flatMap(({ failed }) => failed),
+    Date.now(), undefined, last,
+  );
+}
+
 // ── One hour's facts ──
 
 interface VenueFacts { list: Listed[] | null; prices: Prices; priced: boolean; failures: string[] }
@@ -185,22 +216,27 @@ async function readVenue(venue: PromotedVenueId): Promise<VenueFacts> {
   return facts;
 }
 
-/** Reads all 15 exchanges side by side, so that their prices are of one moment. Never rejects. */
-export async function collectFacts(known: readonly KnownContract[]): Promise<CollectedFacts> {
+/**
+ * Reads all 15 exchanges side by side, so that their prices are of one moment. Never rejects. `lastClassLists` is what
+ * the run before this one read.
+ */
+export async function collectFacts(known: readonly KnownContract[], lastClassLists: AssetClassSnapshot | null = null): Promise<CollectedFacts> {
   const read = await Promise.all(PROMOTED_VENUE_IDS.map(async (venue) => ({
     venue,
     // HL's load is the one a customer's own HL call joins, so it must not queue behind batch work for request budget.
     ...await (venue === 'HL' ? runAsInteractive : runAsBatch)(() => readVenue(venue), processScopedTag('coin_names')),
   })));
 
+  // After the lists: Hyperliquid's names its contracts only once their shared names are settled.
+  const classLists = await runAsBatch(() => readClassLists(lastClassLists), processScopedTag('coin_names'));
+  const classes = new Set(PROMOTED_VENUE_IDS.filter((venue) => !classLists.ledger.failed.includes(venue)));
+
   const remembered = new Map(known.map((contract) => [`${contract.exchange}|${contract.symbol}`, contract]));
-  const classOf = ({ exchange, symbol, key }: Listed): ContractFacts['assetClass'] => {
-    // Asked by name, Binance's Caterpillar (`CATUSDT`) gets the class of the coin `1000CATUSDT`. That is no answer.
-    const asked = venueNativeName(exchange, key);
-    const now = asked === null || asked === symbol ? getAssetClass(key, exchange) : null;
-    if (now !== null && now !== 'UNKNOWN') return now;
-    const before = remembered.get(`${exchange}|${symbol}`)?.assetClass ?? null;
-    return before !== null && before !== 'UNKNOWN' ? before : now;
+  const isClass = (answer: ContractFacts['assetClass']): boolean => answer !== null && answer !== 'UNKNOWN';
+  const classOf = (contract: Listed): ContractFacts['assetClass'] => {
+    const now = answersToItsKey(contract) ? assetClassIn(classLists, contract.key, contract.exchange) : null;
+    const before = remembered.get(`${contract.exchange}|${contract.symbol}`)?.assetClass ?? null;
+    return isClass(before) && (!isClass(now) || classes.size < PROMOTED_VENUE_IDS.length) ? before : now;
   };
   const contracts = read.flatMap(({ venue, list, prices }) =>
     (list ?? known.filter((contract) => contract.exchange === venue && contract.listed))
@@ -213,6 +249,11 @@ export async function collectFacts(known: readonly KnownContract[]): Promise<Col
     contracts,
     lists: new Set(read.filter(({ list }) => list !== null).map(({ venue }) => venue)),
     prices: new Set(read.filter(({ priced }) => priced).map(({ venue }) => venue)),
-    failures: new Map(read.filter(({ failures }) => failures.length > 0).map(({ venue, failures }) => [venue, failures.join('; ')])),
+    classes,
+    classLists,
+    failures: new Map(read
+      .map(({ venue, failures }): [PromotedVenueId, string[]] => [venue, classes.has(venue) ? failures : [...failures, 'classes: no list']])
+      .filter(([, failures]) => failures.length > 0)
+      .map(([venue, failures]) => [venue, failures.join('; ')])),
   };
 }
