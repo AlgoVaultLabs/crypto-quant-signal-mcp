@@ -1,9 +1,10 @@
 /**
  * coin-name-job.test.ts — the hourly run, from the facts to the record (OPS-COIN-NAMES-W2 CH2, CH3).
  *
- * THE DAY IS RECORDED: the contracts and closes of 2026-12-23 that W1 tested the rule on. The exchanges are stubbed
- * where the job meets them (`collectFacts`, `getAdapter`), the clock stands still between two steps, and the rule and
- * the database are the real ones, SQLite here and Postgres in its own lane.
+ * THE DAY IS RECORDED: the contracts and closes of 2026-12-23, 04:00Z, that W1 tested the rule on. BingX pauses its US
+ * stocks at that hour, and no first run starts from such a list, so `DAY` has the prices BingX gave them at 18:37Z. The
+ * exchanges are stubbed where the job meets them (`collectFacts`, `getAdapter`), the clock stands still between two
+ * steps, and the rule and the database are the real ones, SQLite here and Postgres in its own lane.
  */
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
@@ -83,8 +84,12 @@ import { currentWeightClass, WeightBudgetSkipError } from '../../src/lib/upstrea
 
 const fixture = <T>(name: string): T =>
   JSON.parse(gunzipSync(readFileSync(path.resolve(import.meta.dirname, '../fixtures/coin-names', `${name}.json.gz`))).toString('utf8')) as T;
-const DAY = fixture<ContractFacts[]>('contracts');
-const EXPECTED = fixture<{ run: { exchange: string; symbol: string; name: string | null; asset: string }[] }>('expected').run;
+const NIGHT = fixture<ContractFacts[]>('contracts');
+const { bingxPricesOf20261223T1837Z: BY_DAY } = JSON.parse(
+  readFileSync(path.resolve(import.meta.dirname, '../fixtures/coin-names/lists.json'), 'utf8'),
+) as { bingxPricesOf20261223T1837Z: Record<string, number> };
+const DAY = NIGHT.map((c) => (c.exchange === 'BINGX' && c.price === null ? { ...c, price: BY_DAY[c.symbol] ?? null } : c));
+const W1_NAMES = fixture<{ run: { exchange: string; symbol: string; name: string | null }[] }>('expected').run;
 const { hour: HOUR, closes: PACKED } = fixture<{ hour: number; closes: Record<string, [number, number, (number | null)[]]> }>('closes');
 
 const HOUR_MS = 3_600_000;
@@ -104,6 +109,17 @@ function recordedCandles(exchange: string, key: string): { time: number; close: 
     { time: Date.now(), close: 999 },
   ];
 }
+
+/** What the rule makes of the day with every recorded close. The recording has 807 of the 1,068 that this day asks for:
+ *  W1's day didn't need the others, most of them of the stocks that BingX had paused. */
+const { rows: EXPECTED, unread: WITHOUT_CLOSES } = (await vi.importActual<typeof import('../../src/lib/coin-names.js')>('../../src/lib/coin-names.js'))
+  .nameContracts({
+    hour: HOUR,
+    contracts: DAY,
+    closes: Object.fromEntries(DAY.map((c) => [idOf(c), Object.fromEntries(
+      recordedCandles(c.exchange, c.key).slice(0, -1).map(({ time, close }) => [time / HOUR_MS, close]),
+    )])),
+  });
 
 // ── The world, to change per test ──
 
@@ -179,10 +195,20 @@ const fieldsOf = (rows: readonly object[]): Record<string, string> => Object.fro
   [idOf(row as StoredName), JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)))]));
 const EXPECTED_NAMES = Object.fromEntries(EXPECTED.map((row) => [idOf(row), row.name]));
 
+describe('the recorded day', () => {
+  it('has W1\'s names, and better ones for the stocks BingX had paused', () => {
+    const w1 = new Map(W1_NAMES.map((row) => [idOf(row), row.name]));
+    const other = EXPECTED.filter((row) => row.name !== w1.get(idOf(row))).map((row) => `${w1.get(idOf(row))} → ${row.name}`);
+    expect(other).toHaveLength(22);
+    expect(other).toEqual(expect.arrayContaining(['GMUS → GM', 'GMSTOCK → GM', 'RTXUS → RTXSTOCK']));
+    expect(other.filter((change) => !/^\w+(US|STOCK) → /.test(change))).toEqual([]);
+  });
+});
+
 describe('a run', () => {
   it('stores what the rule gave, field by field, and records it', async () => {
     await tick();
-    const { rows, unread, log } = rule.results.at(-1)!;
+    const { rows, log } = rule.results.at(-1)!;
     const facts = new Map(DAY.map((c) => [idOf(c), c]));
     const expected = rows.map((row) => {
       const { base, display, assetClass } = facts.get(idOf(row))!;
@@ -196,12 +222,12 @@ describe('a run', () => {
     const { rule_ms, ran_at, ...record } = await lastRecord();
     expect(record).toEqual({
       hour: HOUR, contracts: 10_845, assets: new Set(EXPECTED.map((row) => row.asset)).size, nameless: 3,
-      changed: 0, added: 10_845, gone: 0, unread, closes_read: 723, from_table: '[]', log: JSON.stringify(log),
+      changed: 0, added: 10_845, gone: 0, unread: WITHOUT_CLOSES, closes_read: 807, from_table: '[]', log: JSON.stringify(log),
     });
     expect(new Date(ran_at as string).getTime()).toBe(START);
     expect(rule_ms).toBeGreaterThan(0);
     expect(said).toHaveLength(1);
-    expect(said[0]).toMatch(/^\[coin-names\] 10845 contracts, \d+ assets, 3 without a name; 0 renamed, 10845 new, 0 gone; 723 closes read, 0 questions unread; 10845 rows written, rule \d+ ms$/);
+    expect(said[0]).toMatch(/^\[coin-names\] 10845 contracts, \d+ assets, 3 without a name; 0 renamed, 10845 new, 0 gone; 807 closes read, 162 questions unread; 10845 rows written, rule \d+ ms$/);
   });
 
   it('an hour later, with the same facts: not one row written, one more record', async () => {
@@ -288,10 +314,37 @@ describe('the first store', () => {
     expect(await records()).toEqual([]);
     expect(net.asked).toEqual([]);
     expect(said).toHaveLength(2);
-    expect(said[0]).toContain(`XT (${what}: it is down)`);
+    expect(said[0]).toMatch(new RegExp(`missing: XT \\(${what}: it is down\\)$`));
     without[what] = [];
     await runAt(61 / 60);
     expect(await records()).toHaveLength(1);
+  });
+
+  it('waits while BingX pauses its US stocks, looks every ten minutes, and says how many once an hour', async () => {
+    contracts = NIGHT;
+    for (let minute = 0; minute <= 60; minute++) await runAt(minute / 60);
+    expect(await loadNames()).toEqual([]);
+    expect(await records()).toEqual([]);
+    expect(net.asked).toEqual([]);
+    expect(vi.mocked(collectFacts)).toHaveBeenCalledTimes(7);
+    expect(said).toEqual(Array(2).fill(
+      '[coin-names] the first names wait for all 15 exchanges, still missing: BINGX (385 of 1,294 contracts without a price)',
+    ));
+    contracts = DAY;
+    await runAt(70 / 60);
+    expect(moved(names(await loadNames()), EXPECTED_NAMES)).toEqual([]);
+    contracts = NIGHT; // a later run doesn't wait for them
+    await runAt(130 / 60);
+    expect(await records()).toHaveLength(2);
+    expect(moved(names(await loadNames()), EXPECTED_NAMES)).toEqual([]);
+  });
+
+  it.each([[5, 1], [6, 0]])('with %i of 100 contracts of one exchange without a price: %i runs', async (unpriced, runs) => {
+    const hundred = DAY.filter((c) => c.exchange === 'PHEMEX').slice(0, 100);
+    contracts = [...DAY.filter((c) => c.exchange !== 'PHEMEX'), ...hundred.map((c, i) => (i < unpriced ? { ...c, price: null } : c))];
+    await tick();
+    expect(await records()).toHaveLength(runs);
+    if (runs === 0) expect(said).toEqual([expect.stringContaining('missing: PHEMEX (6 of 100 contracts without a price)')]);
   });
 
   it('that dies in its third block starts over after a restart, and gives the names of an unbroken one', async () => {
@@ -397,10 +450,10 @@ describe('the closes', () => {
 
   it('aren\'t asked of a contract without a price, nor of one whose key reaches another contract', async () => {
     await runAt(0);
-    expect(askedOf('BINGX')).toHaveLength(52);
+    expect(askedOf('BINGX')).toHaveLength(191);
     contracts = DAY.map((c) => (c.exchange === 'BINGX' ? { ...c, price: null } : c));
     await runAt(24);
-    expect(askedOf('BINGX')).toHaveLength(52);
+    expect(askedOf('BINGX')).toHaveLength(191);
     expect(rule.results[0].needed).toContainEqual(['BINANCE', 'CATUSDT']);
     expect(askedOf('BINANCE')).not.toContain('CAT');
     expect(askedOf('BINANCE').length).toBeGreaterThan(51);
@@ -411,6 +464,7 @@ describe('the closes', () => {
     const first = net.asked.length;
     for (const hours of [1, 23]) await runAt(hours);
     expect(net.asked).toHaveLength(first);
+    const { unread } = await lastRecord();
     net.candles = async () => { throw new Error('it is down'); };
     let withCloses = 0;
     rule.sees = ({ closes }) => { withCloses = Object.values(closes).filter((hours) => Object.keys(hours).length > 0).length; };
@@ -418,10 +472,9 @@ describe('the closes', () => {
     const exchanges = new Set(rule.results.at(-1)!.needed.map(([exchange]) => exchange));
     expect(exchanges.size).toBeGreaterThan(10);
     expect(net.asked).toHaveLength(first + exchanges.size); // one contract an exchange, and no more
-    expect((await lastRecord()).closes_read).toBe(0);
-    expect((await lastRecord()).unread).toBe(0);
+    expect(await lastRecord()).toMatchObject({ closes_read: 0, unread });
     await runAt(25);
-    expect(withCloses).toBe(723);
+    expect(withCloses).toBe(807);
   });
 
   it.each([
@@ -430,26 +483,33 @@ describe('the closes', () => {
     ['any failure we can\'t place', () => new Error('code 510: too frequent')],
   ])('%s on the second contract ends the exchange\'s reads for this run, and the next one asks the others first', async (_, refusal) => {
     const asks = new Map<string, number>();
+    let gave = 0;
     net.candles = async (exchange, key) => {
       asks.set(exchange, (asks.get(exchange) ?? 0) + 1);
       if (asks.get(exchange) === 2) throw refusal();
-      return recordedCandles(exchange, key);
+      const candles = recordedCandles(exchange, key);
+      if (candles.length > 0) gave++;
+      return candles;
     };
     await runAt(0);
+    expect(gave).toBeGreaterThan(10);
     expect([...asks.values()]).toEqual(Array(15).fill(2));
     const { unread } = rule.results.at(-1)!;
     expect(unread).toBeGreaterThan(0);
-    expect(await lastRecord()).toMatchObject({ unread, closes_read: 15 });
+    expect(await lastRecord()).toMatchObject({ unread, closes_read: gave });
     expect(said.at(-1)).toContain(`${unread} questions unread`);
     for (const exchange of PROMOTED_VENUE_IDS) expect(said.at(-1)).toContain(`${exchange} (reads ended: ${refusal().message})`);
     const [read, refused] = askedOf('ASTER');
 
+    const firstRuns = rule.results.length;
     await runAt(1);
     const later = askedOf('ASTER').slice(2);
     expect(later).toHaveLength(17);
     expect(later).not.toContain(read);
     expect(later.at(-1)).toBe(refused);
-    expect(await lastRecord()).toMatchObject({ unread: 0 });
+    const keyOf = new Map(DAY.map((c) => [idOf(c), c.key]));
+    const notAsked = rule.results[firstRuns].needed.filter(([on, symbol]) => !askedOf(on).includes(keyOf.get(`${on}|${symbol}`)!));
+    expect(notAsked).toEqual([['BINANCE', 'CATUSDT']]); // its key reaches another contract
     expect(moved(names(await loadNames()), EXPECTED_NAMES)).toEqual([]);
   });
 

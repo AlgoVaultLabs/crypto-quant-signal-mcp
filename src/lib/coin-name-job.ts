@@ -4,7 +4,9 @@
  * A RUN: the facts of now → the rule → the hourly closes it asks for → the rule again → store → record.
  *
  * THE FIRST RUN DECIDES FOR GOOD, because a name once given stays. So it waits until every exchange gave its list, its
- * prices and its classes. Later runs do without what is missing: names and classes come from the table then.
+ * prices and its classes, and until none has more than 5 % of its contracts without a price: BingX pauses its US stocks
+ * for hours (385 of 1,294 at 04:00Z on 2026-12-23, 10 at 18:37Z), and names nobody could confirm would stay. Later runs
+ * do without what is missing: names and classes come from the table then.
  *
  * AN HOUR LIES BETWEEN TWO RUNS, counted from when the last recorded one read its prices, whatever restarts in between:
  * the rule lets go of a contract at its third price miss in a row, and that must mean three hours, not three minutes.
@@ -26,6 +28,10 @@ import { runAsBatch } from './upstream-weight-budget.js';
 
 const TICK_MS = 60_000;
 const HOUR_MS = 60 * 60_000;
+/** The first run waits while an exchange has a larger share of its contracts without a price. */
+const MAX_UNPRICED = 0.05;
+/** A pause lasts hours and one look at all exchanges is 29 MB, so looking every minute would be 1.7 GB an hour. */
+const PAUSED_LOOK_MS = 10 * 60_000;
 
 /** A contract's hourly closes, by hour since 1970. */
 interface Reading {
@@ -49,11 +55,14 @@ interface Job {
   dark: Set<PromotedVenueId>;
   /** When we last said what the first run waits for. */
   waitingSaidAt: number;
+  /** Before this, a first run that waits for paused contracts doesn't look again. */
+  looksAgainAt: number;
   /** What is being reported as failing. */
   failing: string | null;
 }
 const newJob = (): Job => ({
-  timer: null, running: false, base: null, classLists: null, closes: new Map(), dark: new Set(), waitingSaidAt: -Infinity, failing: null,
+  timer: null, running: false, base: null, classLists: null, closes: new Map(), dark: new Set(), waitingSaidAt: -Infinity, looksAgainAt: -Infinity,
+  failing: null,
 });
 let job = newJob();
 
@@ -160,7 +169,18 @@ function rowsToStore(
 }
 
 const missingFrom = (read: ReadonlySet<PromotedVenueId>): PromotedVenueId[] => PROMOTED_VENUE_IDS.filter((venue) => !read.has(venue));
-const told = (failures: CollectedFacts['failures']): string => [...failures].map(([venue, why]) => `${venue} (${why})`).join(', ');
+const told = (troubles: Iterable<[PromotedVenueId, string]>): string => [...troubles].map(([venue, why]) => `${venue} (${why})`).join(', ');
+
+/** The exchanges that gave prices, but too few to start from, and how many contracts have none. */
+function tooFewPrices({ contracts, prices }: CollectedFacts): [PromotedVenueId, string][] {
+  return [...prices].flatMap((venue): [PromotedVenueId, string][] => {
+    const all = contracts.filter((contract) => contract.exchange === venue);
+    const unpriced = all.filter((contract) => contract.price === null);
+    if (unpriced.length <= MAX_UNPRICED * all.length) return [];
+    const [some, total] = [unpriced, all].map(({ length }) => length.toLocaleString('en-US'));
+    return [[venue, `${some} of ${total} contracts without a price`]];
+  });
+}
 
 /** One line when an exchange stops giving its list, and one when it is back. */
 function reportDark({ lists, failures }: CollectedFacts, j: Job): void {
@@ -178,7 +198,7 @@ async function runIfDue(j: Job): Promise<void> {
   createCoinNameTables();
   const recordedAt = await lastRunAt();
   const ranAt = Date.now();
-  if (recordedAt !== null && ranAt - recordedAt < HOUR_MS) return;
+  if (recordedAt === null ? ranAt < j.looksAgainAt : ranAt - recordedAt < HOUR_MS) return;
 
   const table = await loadNames();
   // Names without a record are an unfinished first store: no run stands behind them.
@@ -187,12 +207,16 @@ async function runIfDue(j: Job): Promise<void> {
   const given = byId(names);
   const facts = await collectFacts(names.map(known), j.classLists);
   j.classLists = facts.classLists;
-  if (recordedAt === null && [facts.lists, facts.prices, facts.classes].some((read) => missingFrom(read).length > 0)) {
-    if (ranAt - j.waitingSaidAt >= HOUR_MS) {
-      j.waitingSaidAt = ranAt;
-      console.warn(`[coin-names] the first names wait for all ${PROMOTED_VENUE_IDS.length} exchanges, still missing: ${told(facts.failures)}`);
+  if (recordedAt === null) {
+    const unpriced = tooFewPrices(facts);
+    if (unpriced.length > 0) j.looksAgainAt = ranAt + PAUSED_LOOK_MS;
+    if (unpriced.length > 0 || [facts.lists, facts.prices, facts.classes].some((read) => missingFrom(read).length > 0)) {
+      if (ranAt - j.waitingSaidAt >= HOUR_MS) {
+        j.waitingSaidAt = ranAt;
+        console.warn(`[coin-names] the first names wait for all ${PROMOTED_VENUE_IDS.length} exchanges, still missing: ${told([...facts.failures, ...unpriced])}`);
+      }
+      return;
     }
-    return;
   }
   if (facts.lists.size === 0) throw new Error('no exchange gave its list');
   if (facts.classes.size === 0) throw new Error('no exchange gave its classes');
