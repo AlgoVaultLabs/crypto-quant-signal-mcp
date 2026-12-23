@@ -38,9 +38,9 @@
       "by": "nightly"
     },
     "kimi": {
-      "state": "ok",
-      "since": "2026-12-22",
-      "why": "its setup page matches our steps",
+      "state": "safe",
+      "since": "2026-12-23",
+      "why": "a planned one-day test",
       "by": "nightly"
     },
     "glm-zcode": {
