@@ -566,7 +566,7 @@ When onboarding venue N+1:
    (`isTradeable`) and which are gone for good (`isDelisted`). tsc refuses an
    exchange without an entry.
    - The list must be whole, or the gate refuses what is missing from it. If
-     the answer comes in pages, say how to tell (`isWhole`). If the exchange
+     the answer comes in pages, name the next one (`nextPage`). If the exchange
      keeps contracts that trade at a second address, add it (`alsoAt`; Bybit
      does this with its pre-market contracts).
    - Take the status values from the exchange's documentation and check them

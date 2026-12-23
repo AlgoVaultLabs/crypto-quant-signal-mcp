@@ -77,10 +77,15 @@ function hyperliquid(rawBody?: string): unknown {
 }
 
 /**
+ * Contracts that trade and that no name reaches yet, with who puts that right and by when. An entry that is no longer
+ * needed fails the test. A date that has passed does not: no clock is read, so it can't turn another change's land red.
+ *
  * Binance's `CATUSDT` is Caterpillar, a stock since 2026-07, while CAT there means the memecoin's `1000CATUSDT`, listed in
- * 2024. The stock needs a name of its own in `adapters/binance.ts`; its line goes with that change.
+ * 2024. The stock needs a name of its own in `adapters/binance.ts`; its entry goes with that change.
  */
-const NOT_YET: Partial<Record<ExchangeId, string[]>> = { BINANCE: ['CATUSDT'] };
+const NOT_YET: Partial<Record<ExchangeId, { contracts: string[]; owner: string; since: string; until: string }>> = {
+  BINANCE: { contracts: ['CATUSDT'], owner: 'ARC-LISTING-TRUTH T1', since: '2026-12-23', until: '2027-02-01' },
+};
 
 const EXCHANGES = (Object.keys(ADMISSION_SOURCES) as ExchangeId[]).filter((e) => ADMISSION_SOURCES[e].kind !== 'retired');
 
@@ -136,7 +141,7 @@ describe('a name the scan hands out reaches its contract', () => {
   it.each(EXCHANGES)('%s: every contract that trades is reached by its own name, and shares it with no other', async (exchange) => {
     const { handedOut, trades } = await scan(exchange);
     expect(handedOut.filter((h) => trades(h.contract)).length).toBeGreaterThan(100); // the smallest, Phemex, had 133
-    expect(await lost(exchange, wayBack)).toEqual(NOT_YET[exchange] ?? []);
+    expect(await lost(exchange, wayBack)).toEqual(NOT_YET[exchange]?.contracts ?? []);
 
     const contracts = new Map<string, string[]>();
     for (const { contract, name } of handedOut) contracts.set(name, [...(contracts.get(name) ?? []), contract]);
