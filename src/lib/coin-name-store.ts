@@ -85,7 +85,7 @@ const DDL = `
   );
 `;
 
-/** Before every run, not once per process: a database that was away at the first one gets its tables at the next. */
+/** Neither waits nor says whether it worked. Only a query that answers shows that, so call this until one has. */
 export function createCoinNameTables(): void {
   dbExec(DDL);
 }

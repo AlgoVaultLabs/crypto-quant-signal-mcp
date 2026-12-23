@@ -15,7 +15,7 @@ import type { ContractFacts, NamingInput, NamingResult } from '../../src/lib/coi
 const { db, rule, net } = vi.hoisted(() => {
   if (!process.env.DATABASE_URL) process.env.PERFORMANCE_DB_PATH = ':memory:';
   return {
-    db: { blocks: 0, diesAt: Infinity, recordFails: false, isDown: false, own: (sql: string) => sql.replaceAll('coin_name', 'coin_name_job_test') },
+    db: { schemas: 0, blocks: 0, diesAt: Infinity, recordFails: false, isDown: false, own: (sql: string) => sql.replaceAll('coin_name', 'coin_name_job_test') },
     rule: { results: [] as NamingResult[], fails: false, sees: (_input: NamingInput): void => {} },
     net: {
       collect: (): unknown => undefined,
@@ -30,7 +30,10 @@ vi.mock('../../src/lib/performance-db.js', async (orig) => {
   const real = await orig<typeof import('../../src/lib/performance-db.js')>();
   return {
     ...real,
-    dbExec: (sql: string) => real.dbExec(db.own(sql)),
+    dbExec: (sql: string) => {
+      if (sql.includes('CREATE TABLE')) db.schemas++;
+      real.dbExec(db.own(sql));
+    },
     dbQuery: async (sql: string, params?: unknown[]) => {
       const dies = db.isDown || (/INSERT INTO coin_names /.test(sql) && ++db.blocks >= db.diesAt)
         || (/INSERT INTO coin_name_runs/.test(sql) && db.recordFails);
@@ -175,7 +178,7 @@ beforeEach(() => {
   at(START);
   dropTables();
   createCoinNameTables();
-  Object.assign(db, { blocks: 0, diesAt: Infinity, recordFails: false, isDown: false });
+  Object.assign(db, { schemas: 0, blocks: 0, diesAt: Infinity, recordFails: false, isDown: false });
   Object.assign(rule, { results: [], fails: false, sees: () => {} });
   Object.assign(net, { collect: () => {}, candles: async (exchange: string, key: string) => recordedCandles(exchange, key), asked: [], pauses: [] });
   contracts = DAY;
@@ -312,16 +315,19 @@ describe('a run', () => {
 });
 
 describe('the first store', () => {
-  it.each(['lists', 'prices', 'classes'] as const)('waits while one exchange gives no %s, and says so once an hour', async (what) => {
+  it.each(['lists', 'prices', 'classes'] as const)('waits while one exchange gives no %s, looks every ten minutes, and says so once an hour', async (what) => {
     without[what] = ['XT'];
-    for (const minutes of [0, 1, 59, 60]) await runAt(minutes / 60);
+    for (let minute = 0; minute <= 60; minute++) await runAt(minute / 60);
     expect(await loadNames()).toEqual([]);
     expect(await records()).toEqual([]);
     expect(net.asked).toEqual([]);
+    expect(vi.mocked(collectFacts)).toHaveBeenCalledTimes(7);
     expect(said).toHaveLength(2);
     expect(said[0]).toMatch(new RegExp(`missing: XT \\(${what}: it is down\\)$`));
     without[what] = [];
-    await runAt(61 / 60);
+    await runAt(69 / 60);
+    expect(await records()).toEqual([]);
+    await runAt(70 / 60);
     expect(await records()).toHaveLength(1);
   });
 
@@ -558,6 +564,26 @@ describe('the minute timer', () => {
     breaks(true);
     await runAt(2);
     expect(said.filter((line) => line.includes(why))).toHaveLength(2);
+    breaks(false);
+    await runAt(2 + 1 / 60); // a later run that is due doesn't wait either
+    expect(await records()).toHaveLength(2);
+  });
+
+  it('makes the tables until the database has answered once, and again after a failure', async () => {
+    const schemas = async (...minutes: number[]): Promise<number> => {
+      const before = db.schemas;
+      for (const minute of minutes) await runAt(minute / 60);
+      return db.schemas - before;
+    };
+    db.isDown = true;
+    expect(await schemas(0, 1)).toBe(2);
+    db.isDown = false;
+    expect(await schemas(...Array.from({ length: 61 }, (_, i) => 2 + i))).toBe(1);
+    expect(await records()).toHaveLength(2);
+    db.isDown = true;
+    expect(await schemas(63)).toBe(0);
+    db.isDown = false;
+    expect(await schemas(64, 65)).toBe(1);
   });
 
   it('never has two runs at once', async () => {

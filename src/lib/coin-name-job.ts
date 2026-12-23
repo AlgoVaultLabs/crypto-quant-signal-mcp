@@ -30,8 +30,8 @@ const TICK_MS = 60_000;
 const HOUR_MS = 60 * 60_000;
 /** The first run waits while an exchange has a larger share of its contracts without a price. */
 const MAX_UNPRICED = 0.05;
-/** A pause lasts hours and one look at all exchanges is 29 MB, so looking every minute would be 1.7 GB an hour. */
-const PAUSED_LOOK_MS = 10 * 60_000;
+/** What the first run waits for can take hours, and one look at all exchanges is 29 MB: every minute, 1.7 GB an hour. */
+const WAITING_LOOK_MS = 10 * 60_000;
 
 /** A contract's hourly closes, by hour since 1970. */
 interface Reading {
@@ -45,6 +45,9 @@ interface Reading {
 interface Job {
   timer: NodeJS.Timeout | null;
   running: boolean;
+  /** Whether the tables are there. On Postgres every query of the server waits behind a schema statement, so none goes
+   *  out while the database answers. */
+  hasTables: boolean;
   /** The table as the last recorded run left it. A run that dies while storing has changed the table already; the next
    *  attempt must not count its price misses again. */
   base: { recordedAt: number | null; names: StoredName[] } | null;
@@ -55,14 +58,14 @@ interface Job {
   dark: Set<PromotedVenueId>;
   /** When we last said what the first run waits for. */
   waitingSaidAt: number;
-  /** Before this, a first run that waits for paused contracts doesn't look again. */
+  /** Before this, a first run that waits doesn't look again. */
   looksAgainAt: number;
   /** What is being reported as failing. */
   failing: string | null;
 }
 const newJob = (): Job => ({
-  timer: null, running: false, base: null, classLists: null, closes: new Map(), dark: new Set(), waitingSaidAt: -Infinity, looksAgainAt: -Infinity,
-  failing: null,
+  timer: null, running: false, hasTables: false, base: null, classLists: null, closes: new Map(), dark: new Set(),
+  waitingSaidAt: -Infinity, looksAgainAt: -Infinity, failing: null,
 });
 let job = newJob();
 
@@ -195,8 +198,9 @@ function reportDark({ lists, failures }: CollectedFacts, j: Job): void {
 }
 
 async function runIfDue(j: Job): Promise<void> {
-  createCoinNameTables();
+  if (!j.hasTables) createCoinNameTables();
   const recordedAt = await lastRunAt();
+  j.hasTables = true;
   const ranAt = Date.now();
   if (recordedAt === null ? ranAt < j.looksAgainAt : ranAt - recordedAt < HOUR_MS) return;
 
@@ -209,8 +213,8 @@ async function runIfDue(j: Job): Promise<void> {
   j.classLists = facts.classLists;
   if (recordedAt === null) {
     const unpriced = tooFewPrices(facts);
-    if (unpriced.length > 0) j.looksAgainAt = ranAt + PAUSED_LOOK_MS;
     if (unpriced.length > 0 || [facts.lists, facts.prices, facts.classes].some((read) => missingFrom(read).length > 0)) {
+      j.looksAgainAt = ranAt + WAITING_LOOK_MS;
       if (ranAt - j.waitingSaidAt >= HOUR_MS) {
         j.waitingSaidAt = ranAt;
         console.warn(`[coin-names] the first names wait for all ${PROMOTED_VENUE_IDS.length} exchanges, still missing: ${told([...facts.failures, ...unpriced])}`);
@@ -262,6 +266,7 @@ async function tick(j: Job): Promise<void> {
     await runIfDue(j);
     j.failing = null;
   } catch (err) {
+    j.hasTables = false;
     const why = messageOf(err);
     if (why !== j.failing) console.warn(`[coin-names] no run (${why}); the names stay as they are, next try in a minute`);
     j.failing = why;
