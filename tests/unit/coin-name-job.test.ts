@@ -179,7 +179,10 @@ beforeEach(() => {
   contracts = DAY;
   without = { lists: [], prices: [], classes: [] };
   said = [];
-  for (const method of ['log', 'warn'] as const) vi.spyOn(console, method).mockImplementation((line: string) => { said.push(line); });
+  // Only the job's own lines: on Postgres the database says what it migrates, at a moment of its own.
+  for (const method of ['log', 'warn'] as const) {
+    vi.spyOn(console, method).mockImplementation((line: string) => { if (line.startsWith('[coin-names]')) said.push(line); });
+  }
   vi.mocked(collectFacts).mockClear();
   _resetCoinNameJobForTest();
 });
