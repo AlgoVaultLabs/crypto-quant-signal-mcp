@@ -9,6 +9,9 @@
  *
  *   A3: SamplingAwareFacilitator — `{ success: false, sampling: true }` from the inner facilitator is
  *   served (200 + the handler's body); `{ success: false }` without the flag stays a 402.
+ *
+ * A settle here reaches the ledger hook, so the file has its own in-memory ledger: never the
+ * developer's, never CI's Postgres. What the hook writes is tests/unit/x402-paid-call-ledger.test.ts.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express, { type Express } from 'express';
@@ -23,6 +26,11 @@ import {
   okxA2mcpTools,
 } from '../../src/lib/okx-a2mcp.js';
 import { servedState, _resetRailServedStateForTest } from '../../src/lib/rail-served-state.js';
+
+vi.hoisted(() => {
+  process.env.PERFORMANCE_DB_PATH = ':memory:';
+  delete process.env.DATABASE_URL;
+});
 
 const CREDS = { OKX_AI_ENABLED: 'true', OKX_API_KEY: 'k', OKX_SECRET_KEY: 's', OKX_PASSPHRASE: 'p', OKX_A2MCP_PAYTO: '0x62366c50e1bb14ed4ff2b6c8c143f6049df075b9' };
 const PAYTO = CREDS.OKX_A2MCP_PAYTO;

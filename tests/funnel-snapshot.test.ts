@@ -31,7 +31,7 @@ import {
 } from '../src/lib/funnel-snapshot.js';
 import { closeDb, dbQuery, dbRun, recordFunnelEvent } from '../src/lib/performance-db.js';
 import { initAnalytics } from '../src/lib/analytics.js';
-import { ensureProcessedX402PaymentsSchema } from '../src/lib/x402-idempotency-store.js';
+import { ensureProcessedX402PaymentsSchema, LEDGER_RAILS } from '../src/lib/x402-idempotency-store.js';
 import { ensureSignupAttributionSchema } from '../src/lib/subscriber-attribution.js';
 
 const SKIP_REASON = process.env.DATABASE_URL ? 'DATABASE_URL set — skipping local SQLite tests' : '';
@@ -401,11 +401,11 @@ describeOrSkip('funnel-snapshot — 14-stage extension', () => {
   // ── REVENUE-METER-TRUTH-W6 CH5 — paid_upgrade tells the truth about settlement ──
 
   /** Seed one x402 ledger row. `state` is the whole point of these tests. */
-  async function seedPayment(nonce: string, wallet: string, state: string, atIso: string) {
+  async function seedPayment(nonce: string, wallet: string, state: string, atIso: string, rail = 'base-usdc') {
     await dbRun(
       `INSERT INTO processed_x402_payments (nonce, tool, amount, payer_wallet, settlement_state, rail, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      `${SENTINEL_PREFIX}${nonce}`, 'get_trade_call', '0.02', wallet, state, 'base-usdc', atIso,
+      `${SENTINEL_PREFIX}${nonce}`, 'get_trade_call', '0.02', wallet, state, rail, atIso,
     );
   }
 
@@ -476,6 +476,23 @@ describeOrSkip('funnel-snapshot — 14-stage extension', () => {
     // TWO distinct paying parties, not four payment events: the unit is wallets.
     expect(snap.paid_upgrade_detail.x402_settled_wallets).toBe(2);
     expect(snap.funnel.paid_upgrade).toBe(2);
+  });
+
+  it('counts payers on every rail, okx.ai included, and names the rails', async () => {
+    const to = new Date();
+    const from = new Date(to.getTime() - 7 * 86_400_000);
+    const midIso = new Date(to.getTime() - 86_400_000).toISOString();
+
+    await seedPayment('rail-base', EXTERNAL_A, 'SETTLED', midIso, 'base-usdc');
+    await seedPayment('rail-gateway', '0xcccc000000000000000000000000000000000003', 'SETTLED', midIso, 'op-gateway-usdc');
+    await seedPayment('rail-okx', EXTERNAL_B, 'SETTLED', midIso, 'xlayer-usdt0');
+    await seedPayment('rail-okx-again', EXTERNAL_A, 'SETTLED', midIso, 'xlayer-usdt0'); // the Base payer: one party
+
+    const { x402_settled_wallets, unit_note } = (await generateFunnelSnapshot({ since: from.toISOString(), until: to.toISOString() })).paid_upgrade_detail;
+    expect(x402_settled_wallets).toBe(3);
+    expect(LEDGER_RAILS).toContain('xlayer-usdt0');
+    for (const rail of LEDGER_RAILS) expect(unit_note).toContain(rail);
+    expect(unit_note).not.toMatch(/only|not in this ledger/i);
   });
 
   it('CH5: operator self-settlement and unattributable rows are excluded (externalPayerSql)', async () => {

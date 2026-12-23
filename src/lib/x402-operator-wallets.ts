@@ -6,7 +6,7 @@
  * agent conversion, not operator self-settle — the `instrumentation_artifact: operator_dev_key`
  * pattern (CLAUDE.md Data Integrity: tier-tagged/dev rows are cross-checked + never inflate a
  * conversion count). **3 of the 7** historical `processed_x402_payments` rows resolve on-chain to
- * the one harness buyer below (2026-06-30 self-settle burst that listed the Bazaar routes); the
+ * the harness buyer, first below (2026-06-30 self-settle burst that listed the Bazaar routes); the
  * other 4 have NO `AuthorizationUsed` log at all and are `CLAIMED_UNSETTLED`.
  *
  * _(Corrected 2026-08-04 REVENUE-METER-TRUTH-W1 CH2. This said "All 7 … resolved on-chain", and
@@ -29,6 +29,10 @@
 /** Lowercased operator payer wallets excluded from the distinct-paying-wallet conversion count. */
 export const OPERATOR_X402_WALLETS: readonly string[] = [
   '0x76de895fdd3f7b5814eb59ccd244b06b47d8c755', // self-settle harness buyer (AuthorizationUsed-confirmed 2026-06-30 on 3 of the 7 pre-instrumentation rows; the other 4 never settled — REVENUE-METER-TRUTH-W1 CH2)
+  '0x7da6de194fed97fb745137faddde5699afe37a45', // Circle Gateway smoke buyer: the wallet scripts/circle-gateway-buyer-smoke.mjs pays from
+  '0x4a840ecdb6c0096e534e98ab35ff139bd7c07840', // June 2026 Base test payer: the first mainnet settle
+  '0x6a06dc6d679d260bc1e71e18d35a64674a5740e1', // June 2026 Base test payer, funded by the payout wallet
+  '0xc89939d49706372d7a651b8179d66b6888b8f144', // June 2026 Base throwaway payer, funded by the payout wallet
 ];
 
 /** Case-insensitive membership test. */

@@ -22,10 +22,9 @@
  * STUB-FIRST: `OKX_AI_ENABLED=true` but OKX creds / payTo absent → `StubOkxA2mcpProvider`
  *   ([STUB] 402 + [STUB] receipt; the wave's tested surface).
  *
- * LIVE-UNVERIFIED NOTE: the live path is wired against the `@okxweb3/x402-*` v0.1.x .d.ts
- * (typed, compiles) but CANNOT be exercised without OKX dev-portal creds + the manual okx.ai
- * registration (R5, Mr.1). At enablement, confirm the USDT0 asset/domain resolution against
- * `facilitator.getSupported()` before flipping `OKX_AI_ENABLED=true`.
+ * LEDGER (OPS-A2MCP-SETTLEMENT-RECORDING-W1): every payment this rail settles is one row in
+ * `processed_x402_payments`, rail `xlayer-usdt0`, written by the after-settle hook in
+ * `buildOkxHttpResourceServer`. Stub mode settles nothing and writes nothing.
  */
 import express, { type Express, type Request, type Response } from 'express';
 import {
@@ -44,11 +43,17 @@ import { HTTP_TOOLS, validateToolInput, tolerantJson, type HttpTool } from './x4
 import { callTool } from './tool-call-pipeline.js';
 import type { LicenseInfo } from '../types.js';
 import { markServed, markDark } from './rail-served-state.js';
-import { createRailDispatcher, hasVerifiedPayment, type RailMountTimers } from './rail-mount.js';
+import { createRailDispatcher, hasVerifiedPayment, normalizeRailPath, type RailMountTimers } from './rail-mount.js';
+import {
+  TOOL_UNATTRIBUTED, extractPayerWallet, extractPaymentNonce, railForRequirement, recordRailPayment,
+} from './x402-idempotency-store.js';
+import { isOperatorWallet } from './x402-operator-wallets.js';
 // OKX managed facilitator (HMAC-signed verify/settle → web3.okx.com). Live path only —
 // constructed lazily inside mountLive(), so importing this module is side-effect-free.
 import { OKXFacilitatorClient } from '@okxweb3/x402-core';
-import { x402ResourceServer, x402HTTPResourceServer } from '@okxweb3/x402-core/server';
+import {
+  x402ResourceServer, x402HTTPResourceServer, type HTTPTransportContext, type SettleResultContext,
+} from '@okxweb3/x402-core/server';
 import { registerExactEvmScheme } from '@okxweb3/x402-evm/exact/server';
 import { ExpressAdapter, paymentMiddlewareFromHTTPServer } from '@okxweb3/x402-express';
 
@@ -263,7 +268,7 @@ function mountStub(app: Express, tools: string[], provider: StubOkxA2mcpProvider
           return;
         }
         // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path; no request context on this rail
-        // today (Q-PIPE-3 deferred — the channel row records nothing).
+        // today (Q-PIPE-3 deferred: no `request_log` row; the live rail's payment is its ledger row).
         const outcome = await callTool({ tool: ht, input: gate.input, channel: 'a2mcp', license: X402_LICENSE });
         if (!outcome.ok) {
           if (outcome.kind === 'refused') { res.status(outcome.http.status).json(outcome.payload); return; }
@@ -285,12 +290,67 @@ function mountStub(app: Express, tools: string[], provider: StubOkxA2mcpProvider
   return mounted;
 }
 
+/** OKX's word that a settle was a Sampling Call: answered free, no money moved (UA §7.7). */
+function isSamplingSettle(settle: unknown): boolean {
+  const r = settle as { sampling?: unknown; extensions?: { sampling?: unknown } } | null | undefined;
+  return r?.sampling === true || r?.extensions?.sampling === true;
+}
+
+/** The tool name the Base route stores, read from the ROUTE that was paid, in any spelling its matcher accepts. */
+function paidTool(transportContext: unknown, tools: string[]): string {
+  const path = normalizeRailPath((transportContext as HTTPTransportContext | undefined)?.request?.path ?? '').toLowerCase();
+  const tool = tools.find((t) => path === `${A2MCP_PREFIX}/${t}`);
+  return (tool && toHttpTool(tool)) || TOOL_UNATTRIBUTED;
+}
+
+/**
+ * One settled okx.ai payment → one row in `processed_x402_payments`. (OPS-A2MCP-SETTLEMENT-RECORDING-W1)
+ *
+ * The settle answer is read in the order the SDK reads it to decide what to serve. `pending`, and a
+ * `timeout` that names its transaction, are payments OKX has not confirmed: CLAIMED_PENDING, with the
+ * reference that can confirm them. Sampling, a failure and a timeout without a transaction moved nothing
+ * we can name, so they are not rows.
+ *
+ * NEVER REJECTS. The whole body is inside the `try`, because the SDK awaits its hooks inside the settle:
+ * an error here would turn a paid call into a 402. A write that fails is one log line. The payment itself
+ * is still on the channel's own record, where `x402-channel-record` finds what the ledger lacks.
+ */
+async function recordOkxSettle(settle: SettleResultContext, tools: string[]): Promise<void> {
+  let rail = '';
+  let tool = '';
+  try {
+    const { paymentPayload, requirements, result, transportContext } = settle;
+    const unconfirmed = result.status === 'pending' || (result.status === 'timeout' && !!result.transaction);
+    const moved = result.status === 'success' || (result.success === true && result.status !== 'timeout');
+    if (isSamplingSettle(result) || !(unconfirmed || moved)) return;
+
+    rail = railForRequirement(requirements);
+    tool = paidTool(transportContext, tools);
+    const nonce = extractPaymentNonce(paymentPayload);
+    const payerWallet = extractPayerWallet(paymentPayload);
+    if (!nonce || !payerWallet) throw new Error('the payment payload names no payer or no nonce');
+    await recordRailPayment({
+      nonce,
+      payerWallet,
+      tool,
+      amount: String(requirements.amount),
+      rail,
+      state: unconfirmed ? 'CLAIMED_PENDING' : isOperatorWallet(payerWallet) ? 'OPERATOR' : 'SETTLED',
+      settlementRef: result.transaction,
+    });
+  } catch (err: unknown) {
+    const line = { rail, tool, transaction: settle.result?.transaction, error: err instanceof Error ? err.message : String(err) };
+    console.error(`[okx-a2mcp] X402_LEDGER_WRITE_FAILED ${JSON.stringify(line)}`);
+  }
+}
+
 /**
  * Build the x402 HTTP resource server for the a2mcp routes. **Registers the `exact` EVM scheme
  * for X Layer** — the step whose omission threw `RouteConfigurationError: No scheme
  * implementation registered for "exact" on network "eip155:196"` and crash-looped the server
  * (OKX-AI-FIRST-MOVER incident 2026-07-01). Exported so the boot-test can `initialize()` it with
  * a fake facilitator and prove it no longer throws. `facilitator` is any `FacilitatorClient`.
+ * **Registers the after-settle hook** that writes each payment to the ledger.
  */
 export function buildOkxHttpResourceServer(
   facilitator: ConstructorParameters<typeof x402ResourceServer>[0],
@@ -299,6 +359,8 @@ export function buildOkxHttpResourceServer(
 ): x402HTTPResourceServer {
   const server = new x402ResourceServer(facilitator);
   registerExactEvmScheme(server, { networks: [XLAYER_NETWORK] });
+  // Started, never awaited: the SDK awaits this hook before it answers, and the buyer has paid.
+  server.onAfterSettle(async (settle) => { void recordOkxSettle(settle, tools); });
   const routes: ConstructorParameters<typeof x402HTTPResourceServer>[1] = {};
   for (const tool of tools) {
     if (!toHttpTool(tool)) continue;
@@ -321,8 +383,8 @@ export function buildOkxHttpResourceServer(
   return new x402HTTPResourceServer(server, routes);
 }
 
-/** The three facilitator calls the x402 resource server makes. */
-type OkxFacilitatorLike = Pick<OKXFacilitatorClient, 'verify' | 'settle' | 'getSupported'>;
+/** The four facilitator calls the x402 resource server makes. */
+type OkxFacilitatorLike = Pick<OKXFacilitatorClient, 'verify' | 'settle' | 'getSupported' | 'getSettleStatus'>;
 
 /**
  * CH2-A (A3) — SAMPLING-AWARE SETTLE (okx.ai User Agreement §7.7). OKX sends "Sampling Calls"
@@ -332,10 +394,12 @@ type OkxFacilitatorLike = Pick<OKXFacilitatorClient, 'verify' | 'settle' | 'getS
  * output and answers 402 — and `onSettleFailure` hooks run only on a thrown error and never see the
  * settle body. So the recognition has to sit in the facilitator itself (F8).
  *
- * `verify` and `getSupported` pass through. `settle` calls the inner client; when the response
- * carries `sampling === true` at the top level or under `extensions.sampling`, it is returned with
- * `success: true` so the buffered output is served, and counted. Every other failure stays a
- * failure. The first sampling settle is logged once, with the response's KEY NAMES only.
+ * `verify`, `getSupported` and `getSettleStatus` pass through. The SDK asks the last one whether a settle
+ * that timed out went through after all; without it that buyer pays and gets a 402. `settle` calls the
+ * inner client; when the response carries `sampling === true` at the top level or under
+ * `extensions.sampling`, it is returned with `success: true` so the buffered output is served, and
+ * counted. Every other failure stays a failure. The first sampling settle is logged once, with the
+ * response's KEY NAMES only.
  * LIVE-UNVERIFIED until OKX sends a real sampling call: the flag's location is taken from the UA.
  */
 export class SamplingAwareFacilitator implements OkxFacilitatorLike {
@@ -351,14 +415,16 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
     return this.inner.verify(...args);
   }
 
+  getSettleStatus(...args: Parameters<OkxFacilitatorLike['getSettleStatus']>): ReturnType<OkxFacilitatorLike['getSettleStatus']> {
+    return this.inner.getSettleStatus(...args);
+  }
+
   async settle(...args: Parameters<OkxFacilitatorLike['settle']>): Promise<Awaited<ReturnType<OkxFacilitatorLike['settle']>>> {
     const res = await this.inner.settle(...args);
-    const r = res as unknown as Record<string, unknown> | null;
-    const ext = r?.extensions as Record<string, unknown> | undefined;
-    if (r && (r.sampling === true || ext?.sampling === true)) {
+    if (isSamplingSettle(res)) {
       this.samplingSettles++;
       if (this.samplingSettles === 1) {
-        console.log(`[okx-a2mcp] sampling settle (okx.ai UA §7.7) — served free; response keys: ${Object.keys(r).join(',')}`);
+        console.log(`[okx-a2mcp] sampling settle (okx.ai UA §7.7) — served free; response keys: ${Object.keys(res).join(',')}`);
       }
       return { ...res, success: true };
     }
@@ -459,8 +525,7 @@ export function mountLiveRoutes(app: Express, tools: string[], payTo: string): s
 
 /**
  * LIVE routes: the OKX managed facilitator gates each route (verify+settle on X Layer), then the
- * SAME core handler runs (output parity). Still LIVE-UNVERIFIED end-to-end until a real buyer
- * settles USDT0 on X Layer.
+ * SAME core handler runs (output parity).
  *
  * CH2-A (A2): the facilitator is initialised by `rail-mount`'s background loop, not once at boot.
  * The app-level dispatcher is registered FIRST, so it sits in front of the route handlers below:

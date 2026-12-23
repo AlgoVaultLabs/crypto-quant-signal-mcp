@@ -32,6 +32,7 @@ import { intentCountSql, type IntentSeries } from './signup-intent.js';
 import { execSync } from 'node:child_process';
 import { dbQuery } from './performance-db.js';
 import { externalPayerSql, settledPaymentSql } from './x402-operator-wallets.js';
+import { LEDGER_RAILS } from './x402-idempotency-store.js';
 
 // ── Types ──
 
@@ -553,8 +554,7 @@ async function getCheckoutStartedCount(
  *  3. COUNT DISTINCT on the normalized wallet — the unit is PAYING PARTIES, not
  *     payment events, so a repeat buyer is one paid upgrade, not five.
  *
- * Base/USDC rail only: OKX a2mcp settlements are not recorded in this table at all
- * (OPS-A2MCP-SETTLEMENT-RECORDING-W{NEXT}).
+ * Every rail counts, okx.ai included: this is a number of paying parties, not a rate over one rail's callers.
  */
 async function getSettledX402PayerCount(
   windowFromIso: string,
@@ -1959,7 +1959,7 @@ export async function generateFunnelSnapshot(
         'x402_settled_wallets counts DISTINCT EXTERNAL PAYER WALLETS whose payment SETTLED ' +
         '(processed_x402_payments, windowed on created_at, operator self-settlement excluded). ' +
         'The two share no join key, so paid_upgrade is their sum, not a single population. ' +
-        'Base/USDC rail only — OKX a2mcp settlements are not in this ledger.',
+        `Rails counted: ${LEDGER_RAILS.join(', ')}.`,
     },
     conversion,
     stage_retentions: stageRetentions,

@@ -31,6 +31,7 @@
  */
 import { dbExec, dbQuery } from './performance-db.js';
 import { recordIndeterminate } from './indeterminate-counter.js';
+import { XLAYER_NETWORK, XLAYER_USDT0_EIP712_NAME } from './okx-a2mcp-config.js';
 
 /**
  * REVENUE-METER-TRUTH-W4 Step 0B — the settlement vocabulary, imported rather than re-declared.
@@ -92,12 +93,13 @@ const UNSERVED_FROM: SettlementClass = 'CLAIMED_PENDING';
 /** Rail written when a caller does not declare one — never guessed on their behalf. */
 export const RAIL_UNKNOWN = 'unknown';
 
+/** Tool written for a payment whose route nothing on record names — never guessed either. */
+export const TOOL_UNATTRIBUTED = 'unattributed';
+
 /**
  * The Base/USDC rail (CDP facilitator, `eip155:8453`).
  *
- * `rail` describes ROWS THAT EXIST, never all x402 revenue: OKX `/a2mcp/*` (X-Layer/USDT0) does not
- * write here at all, so a SUM over this table excludes it and must be labelled accordingly.
- * Making OKX record here is `OPS-A2MCP-SETTLEMENT-RECORDING-W{NEXT}` — filed, not fixed.
+ * This table holds every rail, so a SUM over it mixes them: a reader that means one rail filters on it.
  *
  * _(Corrected 2026-08-10 OPS-X402-RAIL-DERIVE-FROM-NETWORK-W1. This said "Both writers of this
  * table settle on Base, so this is structural today", and BOTH call sites passed this constant as
@@ -110,6 +112,9 @@ export const RAIL_BASE_USDC = 'base-usdc';
 
 /** The Circle Gateway rail (`eip155:10`, GatewayWalletBatched EIP-712 domain). */
 export const RAIL_OP_GATEWAY_USDC = 'op-gateway-usdc';
+
+/** The okx.ai rail (`/a2mcp/*`, USDT0 on X Layer `eip155:196`, settled by OKX's facilitator). */
+export const RAIL_XLAYER_USDT0 = 'xlayer-usdt0';
 
 /**
  * THE rail derivation — `(network, EIP-712 domain name) → rail id`, allowlisted.
@@ -158,7 +163,11 @@ export function railForRequirement(requirements: unknown): string {
 const RAIL_BY_NETWORK_AND_DOMAIN: Readonly<Record<string, string>> = Object.freeze({
   'eip155:8453|USD Coin': RAIL_BASE_USDC,
   'eip155:10|GatewayWalletBatched': RAIL_OP_GATEWAY_USDC,
+  [`${XLAYER_NETWORK}|${XLAYER_USDT0_EIP712_NAME}`]: RAIL_XLAYER_USDT0,
 });
+
+/** Every rail the ledger can name, so a count over all of them says which ones without its own list. */
+export const LEDGER_RAILS: readonly string[] = Object.freeze([...new Set(Object.values(RAIL_BY_NETWORK_AND_DOMAIN))]);
 
 /**
  * OPS-X402-PAYER-WALLET-MIGRATION-W1 — CONVERGE THE PRIMARY KEY, because the repo's schema-idempotency
@@ -466,6 +475,66 @@ export async function recordSettlementOutcome(
     );
     return 'ERROR';
   }
+}
+
+/** What one payment on a rail tells the ledger. */
+export interface RailPayment {
+  nonce: string;
+  /** `extractPayerWallet(payload)`; '' when the rail named no payer. */
+  payerWallet: string;
+  /** The `HTTP_TOOLS` name every rail stores, or `TOOL_UNATTRIBUTED`. */
+  tool: string;
+  /** Atomic units. */
+  amount: string;
+  rail: string;
+  /** SETTLED / OPERATOR: money moved. CLAIMED_PENDING: the rail has not confirmed it yet. */
+  state: 'SETTLED' | 'OPERATOR' | 'CLAIMED_PENDING';
+  /** The rail's own reference for the settlement. Blank ⇒ NULL, as in `recordSettlementOutcome`. */
+  settlementRef?: string;
+  /** When it was paid. Absent ⇒ now. */
+  paidAt?: Date;
+}
+
+/**
+ * RECORD A PAYMENT A RAIL REPORTS — for every rail that takes no claim before it serves.
+ * (OPS-A2MCP-SETTLEMENT-RECORDING-W1)
+ *
+ * Base and Circle claim the nonce first (`tryClaimPayment`) and promote the claim when it settles. On
+ * okx.ai OKX's facilitator arbitrates the authorization, so there is nothing to claim: the row is
+ * written once, from the settle answer. A new rail needs one allowlist row above and a call to this.
+ *
+ * NEVER DOUBLES, NEVER DEMOTES. The insert conflicts on the same `(payer_wallet, nonce)` key as a claim.
+ * When the row is already there, money that moved promotes it through `recordSettlementOutcome`, which
+ * keeps its one-way rule; an unconfirmed report leaves it alone.
+ *
+ * REJECTS WHEN THE DATABASE FAILS, unlike the functions around it: the caller owns the failure line, and
+ * must not let this call delay or fail a paid answer.
+ */
+export async function recordRailPayment(p: RailPayment): Promise<'INSERTED' | 'PROMOTED' | 'UNCHANGED'> {
+  if (!p.nonce) throw new Error('a payment without a nonce has no ledger key');
+  ensureProcessedX402PaymentsSchema();
+  const isPg = !!process.env.DATABASE_URL;
+  const columns = '(nonce, tool, amount, payer_wallet, settlement_state, rail, settlement_ref, created_at)';
+  const sql = isPg
+    ? `INSERT INTO processed_x402_payments ${columns}
+       VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?::timestamptz, now()))
+       ON CONFLICT (payer_wallet, nonce) DO NOTHING
+       RETURNING nonce`
+    : `INSERT OR IGNORE INTO processed_x402_payments ${columns}
+       VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))
+       RETURNING nonce`;
+  const iso = p.paidAt?.toISOString() ?? null;
+  const inserted = await dbQuery<{ nonce: string }>(sql, [
+    p.nonce, p.tool, p.amount, p.payerWallet, p.state, p.rail,
+    p.settlementRef?.trim() ? p.settlementRef : null,
+    // SQLite compares these as text, so a given time is stored in its column default's own format.
+    isPg ? iso : iso && iso.slice(0, 19).replace('T', ' '),
+  ]);
+  if (inserted.length > 0) return 'INSERTED';
+  if (p.state === 'CLAIMED_PENDING') return 'UNCHANGED';
+  const outcome = await recordSettlementOutcome(p.nonce, p.payerWallet, p.state, p.settlementRef);
+  if (outcome === 'ERROR') throw new Error(`the row exists and its promotion to ${p.state} failed`);
+  return outcome === 'PROMOTED' ? 'PROMOTED' : 'UNCHANGED';
 }
 
 /**

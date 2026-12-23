@@ -22,6 +22,11 @@ describe('x402 operator wallet filter', () => {
     expect(OPERATOR_X402_WALLETS.every((w) => w === w.toLowerCase())).toBe(true); // stored lowercased
   });
 
+  it('lists every wallet of ours that has paid: the harness, the Gateway smoke buyer, the three June payers', () => {
+    // Shortened on purpose: a full wallet belongs in the list, its mirror and the vault, nowhere else.
+    expect(OPERATOR_X402_WALLETS.map(truncateWallet)).toEqual(['0x76de…c755', '0x7da6…7a45', '0x4a84…7840', '0x6a06…40e1', '0xc899…f144']);
+  });
+
   it('isOperatorWallet is case-insensitive; false for non-operator / null', () => {
     expect(isOperatorWallet(HARNESS.toUpperCase().replace('0X', '0x'))).toBe(true);
     expect(isOperatorWallet('0xabc0000000000000000000000000000000000abc')).toBe(false);
@@ -45,6 +50,7 @@ describe('x402 operator wallet filter', () => {
     const json = JSON.parse(fs.readFileSync(path.join(here, '..', 'audits', 'OPERATOR_X402_WALLET_FILTER.json'), 'utf8'));
     const fromJson = (json.operator_wallets as string[]).map((w) => w.toLowerCase()).sort();
     expect([...OPERATOR_X402_WALLETS].sort()).toEqual(fromJson);
+    expect(Object.keys(json.wallet_labels).sort(), 'every listed wallet says why it is ours').toEqual(fromJson);
   });
 
   /**
@@ -68,7 +74,7 @@ describe('x402 operator wallet filter', () => {
    * future copy in a directory nobody thought of is caught by construction rather than by someone
    * remembering to widen a list.
    */
-  it('AC 7.10 CANARY: every copy of the operator literal repo-wide sits in a DECLARED file', () => {
+  it('AC 7.10 CANARY: every copy of an operator literal repo-wide sits in a DECLARED file', { timeout: 60_000 }, () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const repoRoot = path.join(here, '..');
     const selfRel = path.relative(repoRoot, fileURLToPath(import.meta.url)).split(path.sep).join('/');
@@ -85,7 +91,11 @@ describe('x402 operator wallet filter', () => {
         'migration self-documents that matching the operator wallet is NOT what makes a row settled ' +
         'and names the on-chain scan as the forward path. It has already run; it is history, not a ' +
         'derivation — but it is still a COPY, and before REVENUE-METER-TRUTH-W6 CH7 nothing checked it.',
+      'scripts/circle-gateway-buyer-smoke.mjs':
+        'The Gateway smoke itself: it refuses to run unless its key derives this buyer wallet.',
       'tests/x402-idempotency-store.test.ts': 'Fixture: exercises the operator-exclusion path.',
+      'tests/x402-rejection-diagnostics.test.ts': 'Fixture: the real Gateway payload whose rejection was diagnosed.',
+      'tests/x402-settlement-forward-promotion.test.ts': 'Fixture: the real Gateway payment whose promotion was broken.',
       'tests/x402-settlement-classification.test.ts': 'Fixture: the OPERATOR settlement class.',
     };
 
@@ -99,6 +109,8 @@ describe('x402 operator wallet filter', () => {
 
     const ADDRESS = /0x[0-9a-fA-F]{40}/g;
     const governed = new Set(OPERATOR_X402_WALLETS.map((w) => w.toLowerCase()));
+    // The first four bytes of EVERY governed wallet, any case: a checksummed copy is still a copy.
+    const looksGoverned = new RegExp([...governed].map((w) => w.slice(0, 10)).join('|'), 'i');
     const carriers = new Set<string>();
     const nearMisses = new Set<string>();
     let scanned = 0;
@@ -113,11 +125,11 @@ describe('x402 operator wallet filter', () => {
       if (buf.includes(0)) continue; // binary — the greppability gate already forbids NULs in source
       scanned += 1;
       const text = buf.toString('utf8');
-      if (!text.includes('0x76de895f')) continue; // cheap prefilter
+      if (!looksGoverned.test(text)) continue; // cheap prefilter
       for (const m of text.matchAll(ADDRESS)) {
         const addr = m[0].toLowerCase();
         if (governed.has(addr)) carriers.add(rel);
-        else if (addr.startsWith('0x76de895f')) nearMisses.add(`${rel}: ${addr}`);
+        else if (looksGoverned.test(addr)) nearMisses.add(`${rel}: ${addr}`);
       }
     }
 
@@ -130,7 +142,7 @@ describe('x402 operator wallet filter', () => {
 
     // (1) No UNDECLARED carrier. This is the AC: a new copy in a directory nobody thought of.
     const undeclared = [...carriers].filter((f) => !(f in DECLARED)).sort();
-    expect(undeclared, `UNDECLARED copies of the operator wallet:\n  ${undeclared.join('\n  ')}`).toEqual([]);
+    expect(undeclared, `UNDECLARED copies of an operator wallet:\n  ${undeclared.join('\n  ')}`).toEqual([]);
 
     // (2) No STALE declaration. A file that no longer carries a copy must be removed from DECLARED,
     // or the record quietly becomes a list of places the literal used to be. Bidirectional, same

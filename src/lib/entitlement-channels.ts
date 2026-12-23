@@ -103,9 +103,10 @@ export const CHANNEL_BILLING_POLICY: Readonly<Record<ChannelId, ChannelBillingPo
     debitMode: 'none',
     refusesAtWall: false,
     rationale:
-      'Declared in feature-registry.ts and staged for the okx.ai listing, but no wave has ' +
-      'decided how it debits. consumeEntitlement REFUSES it rather than guessing a mode. ' +
-      'Deciding it later is a one-row change here plus a test — the primitive already works.',
+      'Live on okx.ai, where every call is paid per use (USDT0 on X Layer) and recorded in ' +
+      'processed_x402_payments, so no plan is debited today. No wave has ruled on ever debiting ' +
+      'one: consumeEntitlement REFUSES it rather than guessing a mode, and deciding later is a ' +
+      'one-row change here plus a test.',
   },
   acp: {
     debitMode: 'none',

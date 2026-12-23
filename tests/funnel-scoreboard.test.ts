@@ -7,7 +7,10 @@
  *   - a cohort with <90d history → retention d90 = null (NEVER 0),
  *   - default-deny: a NaN / broken DB read → null, never a favorable number.
  */
-import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import {
   getFunnelScoreboard,
   computeRetentionCurve,
@@ -580,6 +583,63 @@ describe('getFunnelScoreboard (composed, injected deps)', () => {
 // of the filter, which would agree with itself). The two totals are deliberately compared:
 // `reconciliation.profiles_total` counts ACTIVE rows, `enrichment.profiles_total` counts ALL of
 // them — if the filter were dropped, the first would silently become the second.
+// OPS-A2MCP-SETTLEMENT-RECORDING-W1 AC1.7: the ledger holds every rail, so each count says which it reads.
+// Real SQLite, whatever the lane: a stub answers a query whether or not it filters on the rail.
+describe('x402 counts over a ledger with payments on every rail', () => {
+  const ENV = { DATABASE_URL: process.env.DATABASE_URL, PERFORMANCE_DB_PATH: process.env.PERFORMANCE_DB_PATH };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cqs-scoreboard-rails-'));
+  const payer = (digit: number) => `0x${String(digit).repeat(40)}`;
+  let store: typeof import('../src/lib/x402-idempotency-store.js');
+  let board: typeof import('../src/lib/funnel-scoreboard.js');
+  let db: typeof import('../src/lib/performance-db.js');
+
+  beforeAll(async () => {
+    delete process.env.DATABASE_URL;
+    process.env.PERFORMANCE_DB_PATH = path.join(dir, 'performance.db');
+    vi.resetModules();
+    db = await import('../src/lib/performance-db.js');
+    store = await import('../src/lib/x402-idempotency-store.js');
+    board = await import('../src/lib/funnel-scoreboard.js');
+    for (const [nonce, wallet, rail] of [
+      ['base', payer(1), store.RAIL_BASE_USDC],
+      ['gateway', payer(2), store.RAIL_OP_GATEWAY_USDC],
+      ['okx-1', payer(3), store.RAIL_XLAYER_USDT0],
+      ['okx-2', payer(3), store.RAIL_XLAYER_USDT0],
+    ]) {
+      expect(await store.recordRailPayment({
+        nonce, payerWallet: wallet, tool: 'get_trade_signal', amount: '20000', rail,
+        state: 'SETTLED', settlementRef: `ref-${nonce}`, paidAt: new Date(NOW - DAY),
+      })).toBe('INSERTED');
+    }
+  });
+  afterAll(() => {
+    db.closeDb();
+    for (const [k, v] of Object.entries(ENV)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    vi.resetModules();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('the agent funnel counts Base only: its other stages are sessions, and an okx.ai call opens none', async () => {
+    const a = await board.getAgentFunnel('all', { ...makeDeps(), query: db.dbQuery });
+    expect(a.stages.at(-1)).toMatchObject({ key: 'paid_x402', count: 1 });
+    expect(a.paid_detail).toEqual({
+      distinct_wallets: 1, payments: 1, repeat_payers: [{ wallet: '0x1111…1111', calls: 1 }],
+    });
+    expect(a.paid_note).toContain(`Base rail only (${store.RAIL_BASE_USDC})`);
+  });
+
+  it('the census counts every rail, and names them', async () => {
+    const sb = await board.getFunnelScoreboard({ days: 90 }, { ...makeDeps(), query: db.dbQuery });
+    const x402 = sb.paying_subscribers.x402_separate;
+    expect(x402).toMatchObject({ payments_in_window: 4, distinct_wallets_in_window: 3 });
+    expect(store.LEDGER_RAILS).toEqual([store.RAIL_BASE_USDC, store.RAIL_OP_GATEWAY_USDC, store.RAIL_XLAYER_USDT0]);
+    for (const rail of store.LEDGER_RAILS) expect(x402.note).toContain(rail);
+  });
+});
+
 describe('active-count derivations exclude a cancelled profile (CH2)', () => {
   const twoProfiles = async () => ([
     { customer_id: 'c_live', status: 'active', tier: 'pro', channel: 'direct',

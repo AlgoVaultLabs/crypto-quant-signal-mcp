@@ -45,6 +45,7 @@ import { classifySource, mediumForSource, type AttributionSource } from './attri
 // OPS-X402-WALLET-ATTRIBUTION-W1: operator self-settle wallets are excluded from the distinct-
 // paying-wallet CONVERSION metric (instrumentation_artifact); operator display is truncated.
 import { externalPayerSql, settledPaymentSql, truncateWallet } from './x402-operator-wallets.js';
+import { LEDGER_RAILS, RAIL_BASE_USDC } from './x402-idempotency-store.js';
 // The cutover date is DERIVED, never a second literal (single-derivation rule).
 import { FLAT_BILLING_CUTOVER_DATE, billablePredicate } from './call-class.js';
 // FUNNEL-TRUTH-AND-PAID-ATTRIBUTION-W1 CH3: the ONE definition of checkout intent. A pure LEAF —
@@ -840,18 +841,22 @@ export async function getAgentFunnel(window: FunnelWindow, deps: ScoreboardDeps 
   // rows. There are ZERO NULLs in the table and never were on this path, so that sentence described
   // a filter that could not fire, which is exactly why three separate reviewers read three separate
   // copies of this predicate as correct.)_
-  // Base/USDC rail only (okx a2mcp settlements are not in processed_x402_payments — OPS-X402-OKX-METRICS-W1).
+  // Base rail only: the ledger holds every rail, but the stages above are MCP/API sessions and an okx.ai
+  // call opens none. Counting those buyers here would read as conversion of callers the denominator
+  // doesn't hold; the census (`x402_separate`) counts every rail.
   // DECISION-CALL-V1-W3: SETTLED rows only, via `settledPaymentSql` — a claim is not a payment. These
   // three reads (the third in `topX402Payers`) had no state filter, so every claimed row counted,
   // settled or not.
   const { clause: settledClause, params: settledParams } = settledPaymentSql();
   const { clause: extClause, params: extParams } = externalPayerSql();
+  const railClause = ' AND rail = ?';
   const paidWalletsX402 = await scalar(deps, 'agent_x402_wallets',
-    `SELECT COUNT(DISTINCT lower(trim(payer_wallet))) AS c FROM processed_x402_payments WHERE created_at >= ?${settledClause}${extClause}`,
-    [iso, ...settledParams, ...extParams], warnings);
+    `SELECT COUNT(DISTINCT lower(trim(payer_wallet))) AS c FROM processed_x402_payments WHERE created_at >= ?${settledClause}${extClause}${railClause}`,
+    [iso, ...settledParams, ...extParams, RAIL_BASE_USDC], warnings);
   const paidPaymentsX402 = await scalar(deps, 'agent_x402_payments',
-    `SELECT COUNT(*) AS c FROM processed_x402_payments WHERE created_at >= ?${settledClause}`, [iso, ...settledParams], warnings);
-  const repeatPayers = await topX402Payers(deps, iso, extClause, extParams, warnings);
+    `SELECT COUNT(*) AS c FROM processed_x402_payments WHERE created_at >= ?${settledClause}${railClause}`,
+    [iso, ...settledParams, RAIL_BASE_USDC], warnings);
+  const repeatPayers = await topX402Payers(deps, iso, extClause + railClause, [...extParams, RAIL_BASE_USDC], warnings);
   // OPS-QUOTA-FUNNEL-WALL-SPLIT-W1 — the split the arc has carried unread since flat billing.
   // Uses THIS funnel's window (all-time for `all`), which the composed snapshot's 90-day cap does
   // not match — so it is derived here rather than projected from `snap`, over the SHARED builder.
@@ -881,12 +886,12 @@ export async function getAgentFunnel(window: FunnelWindow, deps: ScoreboardDeps 
       ? buildAgentQuotaWallSplit(wallSplit, activated, quotaCross, wallWarnings)
       : null,
     paid_detail: { distinct_wallets: paidWalletsX402, payments: paidPaymentsX402, repeat_payers: repeatPayers },
-    paid_note: 'Distinct paying WALLETS (COUNT DISTINCT payer_wallet), SETTLED payments only (a claimed-but-unsettled row is not a payment), operator self-settle EXCLUDED (instrumentation_artifact) — the EXACT quota→paid conversion, not payment events. Secondary payment count in paid_detail.payments; unattributable pre-instrumentation rows (empty-string wallet, SEC-49) not counted. Base/USDC rail only — okx a2mcp settlements are not yet in this count (OPS-X402-OKX-METRICS-W1).',
+    paid_note: 'Distinct paying WALLETS (COUNT DISTINCT payer_wallet), SETTLED payments only (a claimed-but-unsettled row is not a payment), operator self-settle EXCLUDED (instrumentation_artifact) — the EXACT quota→paid conversion, not payment events. Secondary payment count in paid_detail.payments; unattributable pre-instrumentation rows (empty-string wallet, SEC-49) not counted. Base rail only (base-usdc): the stages above are MCP/API sessions and an okx.ai call opens none. Every rail: paying_subscribers.x402_separate.',
   };
 }
 
-/** OPS-X402-WALLET-ATTRIBUTION-W1: top paying wallets by call count (operator-excluded, truncated,
- *  OPERATOR-ONLY display — addresses are on-chain-public but never published). Multi-row via
+/** OPS-X402-WALLET-ATTRIBUTION-W1: top paying wallets by call count (filtered by the caller's payer
+ *  and rail clause, truncated, OPERATOR-ONLY display — addresses are on-chain-public but never published). Multi-row via
  *  deps.query; fail-soft to []. */
 async function topX402Payers(
   deps: ScoreboardDeps,
@@ -1372,8 +1377,8 @@ export async function getFunnelScoreboard(
     [fromIso, ...settledParamsCensus], warnings,
   );
   // OPS-X402-WALLET-ATTRIBUTION-W1 (Q5): distinct paying wallets alongside the payment count,
-  // operator self-settle AND unattributable empty-string rows excluded via the one shared predicate
-  // — byte-consistent with the agent-funnel conversion metric above (single-derivation rule).
+  // operator self-settle AND unattributable empty-string rows excluded via the one shared predicate.
+  // Every rail counts here; the agent funnel above counts Base alone, so the two differ on purpose.
   const { clause: extClauseCensus, params: extParamsCensus } = externalPayerSql();
   const x402Wallets = await scalar(
     deps, 'x402_wallets',
@@ -1390,7 +1395,7 @@ export async function getFunnelScoreboard(
     x402_separate: {
       payments_in_window: x402Payments,
       distinct_wallets_in_window: x402Wallets,
-      note: 'x402 micro-payments are a SEPARATE rail (per-call USDC, not subscriptions) — never folded into the subscriber headline. Both counts read SETTLED payments only (a claimed-but-unsettled row is not a payment). distinct_wallets excludes operator self-settle (instrumentation_artifact) AND unattributable empty-string wallets (SEC-49); Base rail only (okx a2mcp not yet counted — OPS-X402-OKX-METRICS-W1).',
+      note: 'x402 micro-payments are a SEPARATE rail (per-call USDC or USDT0, not subscriptions) — never folded into the subscriber headline. Both counts read SETTLED payments only (a claimed-but-unsettled row is not a payment). distinct_wallets excludes operator self-settle (instrumentation_artifact) AND unattributable empty-string wallets (SEC-49). Rails counted: ' + LEDGER_RAILS.join(', ') + '.',
     },
     enrichment: { profiles_total: profAgg.total, by_channel: profAgg.byChannel },
     reconciliation,

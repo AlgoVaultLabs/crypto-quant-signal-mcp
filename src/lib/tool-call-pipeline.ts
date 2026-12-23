@@ -24,8 +24,9 @@
  *        request scope with the canonical projection; the x402 HTTP twin records OUTSIDE the scope with
  *        the twin projection it has always written (no `confidence`, no HOLD-capture quartet, no
  *        user agent) — a non-NULL `holdCapture` would enrol an x402 row in the hold-decision population
- *        (analytics.ts, `hold-decision-capture.ts`, the directional labeler). A2MCP and ACP record
- *        nothing (Q-PIPE-3 = defer). Arbiter: tests/fixtures/tool-call-parity/recorded-rows.json.
+ *        (analytics.ts, `hold-decision-capture.ts`, the directional labeler). A2MCP and ACP write no
+ *        row here (Q-PIPE-3 = defer); an okx.ai PAYMENT is the rail's own `processed_x402_payments` row
+ *        (okx-a2mcp.ts). Arbiter: tests/fixtures/tool-call-parity/recorded-rows.json.
  *   Q-PIPE-2 rows 1–2 (a): every channel's `get_trade_call` goes through `routeTradeCall`, so
  *        `DEFAULT_PERP_TIMEFRAME` (market-route.ts) is the ONLY runtime perp default and the engine's
  *        `|| '1h'` is unreachable from any channel.

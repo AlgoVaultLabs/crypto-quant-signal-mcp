@@ -9,10 +9,12 @@
  * 90b232a1c5d8). Money moved correctly; only the attribution lied, which is the kind of defect
  * that reconciles cleanly forever.
  *
- * FIXTURES ARE THE REAL WIRE SHAPE, not invented. Both requirement objects below are copied
+ * FIXTURES ARE THE REAL WIRE SHAPE, not invented. The Base and Gateway requirements below are copied
  * verbatim from the live `402` response of `POST https://api.algovault.com/x402/get_trade_signal`
- * captured 2026-08-10. A hand-shaped fixture is exactly how a derivation passes its suite and
- * fails on the wire (CLAUDE.md's hermetic-self-test law).
+ * captured 2026-08-10, the X Layer one from `POST https://api.algovault.com/a2mcp/get_trade_call`
+ * captured 2026-12-23. A hand-shaped fixture is exactly how a derivation passes its suite and
+ * fails on the wire (CLAUDE.md's hermetic-self-test law). That every requirement the running code
+ * advertises maps to a named rail is tests/unit/x402-paid-call-ledger.test.ts.
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -21,7 +23,9 @@ import {
   railForRequirement,
   RAIL_BASE_USDC,
   RAIL_OP_GATEWAY_USDC,
+  RAIL_XLAYER_USDT0,
   RAIL_UNKNOWN,
+  LEDGER_RAILS,
 } from '../src/lib/x402-idempotency-store.js';
 
 /** Live `accepts[0]` — CDP rail, Base mainnet. */
@@ -46,6 +50,15 @@ const GATEWAY_OP = Object.freeze({
   },
 });
 
+/** Live okx.ai requirement — OKX facilitator, X Layer. Its domain name carries U+20AE, not a `T`. */
+const OKX_XLAYER = Object.freeze({
+  scheme: 'exact',
+  network: 'eip155:196',
+  asset: '0x779ded0c9e1022225f8e0630b35a9b54be713736',
+  payTo: '0x62366c50e1bb14ed4ff2b6c8c143f6049df075b9',
+  extra: { name: 'USD₮0', version: '1', asset: '0x779Ded0c9e1022225f8E0630b35a9b54bE713736' },
+});
+
 describe('railForRequirement — the rail is a function of the payment, not of the call site', () => {
   it('an eip155:10 Gateway payment records the OP rail (the row that was wrong)', () => {
     expect(railForRequirement(GATEWAY_OP)).toBe(RAIL_OP_GATEWAY_USDC);
@@ -55,8 +68,14 @@ describe('railForRequirement — the rail is a function of the payment, not of t
     expect(railForRequirement(CDP_BASE)).toBe(RAIL_BASE_USDC);
   });
 
-  it('the two rails are DISTINCT — a constant-returning stub would pass everything else', () => {
-    expect(railForRequirement(GATEWAY_OP)).not.toBe(railForRequirement(CDP_BASE));
+  it('an eip155:196 okx.ai payment records xlayer-usdt0', () => {
+    expect(railForRequirement(OKX_XLAYER)).toBe(RAIL_XLAYER_USDT0);
+  });
+
+  it('the three rails are DISTINCT and are every rail the ledger names — a constant-returning stub would pass everything else', () => {
+    const rails = [CDP_BASE, GATEWAY_OP, OKX_XLAYER].map((r) => railForRequirement(r));
+    expect(new Set(rails).size).toBe(3);
+    expect([...LEDGER_RAILS].sort()).toEqual([...rails].sort());
   });
 
   it('array and bare-object forms agree (the SDK returns either)', () => {
@@ -81,6 +100,7 @@ describe('railForRequirement — ORDER-INDEPENDENT, never rented from upstream i
     expect(forward).toBe(RAIL_UNKNOWN);
     expect(reverse).toBe(RAIL_UNKNOWN);
     expect(forward).toBe(reverse);
+    expect(railForRequirement([OKX_XLAYER, CDP_BASE])).toBe(RAIL_UNKNOWN);
   });
 });
 
@@ -90,6 +110,8 @@ describe('railForRequirement — NEVER GUESSES (unknown beats a plausible defaul
     ['unrecognised domain', { ...CDP_BASE, extra: { name: 'Something Else', version: '2' } }],
     ['Gateway domain on the Base network (the collision case the guard exists for)',
       { ...CDP_BASE, extra: { name: 'GatewayWalletBatched', version: '1' } }],
+    ['the X Layer coin spelled with a plain T', { ...OKX_XLAYER, extra: { name: 'USDT0', version: '1' } }],
+    ['a second coin on X Layer', { ...OKX_XLAYER, extra: { name: 'Global Dollar', version: '1' } }],
     ['missing extra', { scheme: 'exact', network: 'eip155:8453' }],
     ['missing network', { scheme: 'exact', extra: { name: 'USD Coin' } }],
     ['empty object', {}],

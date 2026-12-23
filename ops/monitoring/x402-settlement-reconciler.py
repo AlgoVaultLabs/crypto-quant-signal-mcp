@@ -37,7 +37,8 @@ would mark live authorizations expired.
 
 So every live run first calls the SAME code path against a nonce we independently know was
 consumed — a row already `SETTLED` **with a non-empty `settlement_ref`**, i.e. one the rail
-itself confirmed. If that control does not come back TRUE, the instrument cannot see, and the
+itself confirmed, on a rail in `RAIL_CONTRACTS`: the ledger holds every rail, and a newer payment
+on one we cannot read must not blind the run. If that control does not come back TRUE, the instrument cannot see, and the
 whole run is INDETERMINATE with zero writes. The control is DERIVED from our own data, so it
 keeps working as the ledger grows and needs no maintenance.
 
@@ -67,6 +68,7 @@ Usage:
 import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import urllib.request
@@ -142,11 +144,14 @@ def build_control_query():
 
     The `settlement_ref <> ''` half is load-bearing. A SETTLED row without a reference is an
     assertion nobody checked, so using one as the control would validate the instrument against
-    another unverified claim — proving nothing while looking rigorous.
+    another unverified claim — proving nothing while looking rigorous. So is the rail filter: the
+    newest payment of all may be on a rail this file cannot read.
     """
+    rails = ", ".join("'" + rail + "'" for rail in sorted(RAIL_CONTRACTS))
     return (
         "SELECT nonce, payer_wallet, rail FROM processed_x402_payments "
         "WHERE settlement_state = 'SETTLED' AND coalesce(settlement_ref,'') <> '' "
+        "AND rail IN (" + rails + ") "
         "ORDER BY created_at DESC LIMIT 1"
     )
 
@@ -310,9 +315,9 @@ def main(apply_writes=False):
         print("X402_SETTLEMENT_RECONCILE_VERDICT=INDETERMINATE")
         return EXIT_INDETERMINATE
     if not ctrl:
-        log("CONTROL_ABSENT: no SETTLED row carries a settlement_ref, so the chain read cannot "
-            "be validated. Refusing to classify anything — a `false` from an unvalidated "
-            "instrument is indistinguishable from a wrong selector.")
+        log("CONTROL_ABSENT: no SETTLED row on a rail we can read (%s) carries a settlement_ref, "
+            "so the chain read cannot be validated. Refusing to classify anything — a `false` from an unvalidated "
+            "instrument is indistinguishable from a wrong selector." % ", ".join(sorted(RAIL_CONTRACTS)))
         print("X402_SETTLEMENT_RECONCILE_VERDICT=INDETERMINATE")
         return EXIT_INDETERMINATE
     c_nonce, c_payer, c_rail = (ctrl.splitlines()[0].split("|") + ["", "", ""])[:3]
@@ -484,6 +489,23 @@ def self_test():
     check("control demands a SETTLED row", "'SETTLED'" in c)
     check("🛑 control demands a real rail REFERENCE, not merely a SETTLED claim",
           "coalesce(settlement_ref,'') <> ''" in c)
+    # Run the query itself: the ledger holds every rail, and one okx.ai payment is enough to be newest.
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE processed_x402_payments "
+               "(nonce, payer_wallet, rail, settlement_state, settlement_ref, created_at)")
+    db.executemany("INSERT INTO processed_x402_payments VALUES (?, ?, ?, ?, ?, ?)", [
+        ("older-base", P, "base-usdc", "SETTLED", "0xref", "2026-12-01"),
+        ("newest-base", P, "base-usdc", "SETTLED", "0xref", "2026-12-14"),
+        ("base-without-ref", P, "base-usdc", "SETTLED", "", "2026-12-15"),
+        ("base-pending", P, "base-usdc", PENDING_STATE, "0xref", "2026-12-16"),
+        ("okx-ai", P, "xlayer-usdt0", "SETTLED", "0xref", "2026-12-23"),
+    ])
+    check("🛑 a newer payment on a rail we cannot read leaves the newest Base row as the control",
+          db.execute(c).fetchone() == ("newest-base", P, "base-usdc"))
+    db.execute("DELETE FROM processed_x402_payments WHERE rail = 'base-usdc'")
+    check("...and with no payment on a readable rail there is no control, so nothing is classified",
+          db.execute(c).fetchone() is None)
+    db.close()
 
     # --- token -> exit code mapping (the token alone is not the contract) ---------------------
     check("PASS maps to 0", EXIT_PASS == 0)
