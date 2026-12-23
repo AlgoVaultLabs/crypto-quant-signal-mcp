@@ -5,7 +5,8 @@
  *  2. a new or renamed label on the live census (`asset-class-census.json`), lists in any order;
  *  3. the census with rows hidden and with lists missing;
  *  4. several labels on one contract, through the real detectors;
- *  5. a settled label, and the class a list gives a coin, while lists are missing, from one build to the next.
+ *  5. a settled label, and the class a list gives a coin, while lists are missing, from one build to the next;
+ *  6. a coin in doubt at the listing gate, which refuses known stocks only.
  */
 import { describe, it, expect, vi, afterEach, beforeEach, type Mock } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -41,6 +42,9 @@ import {
 } from '../../src/lib/asset-class-detection.js';
 import { VENUE_TAG_CLASS, type FieldVenue } from '../../src/lib/market-sessions-constants.js';
 import { upstreamFetch } from '../../src/lib/adapters/_upstream-fetch.js';
+import { TradFiSymbolUnsupportedOnVenueError } from '../../src/lib/errors.js';
+import { _resetAdmissionStatusCacheForTest, refreshVenueList } from '../../src/lib/exchange-universe.js';
+import { _resetVenueListingForTest, assertListed, listingCensus, readListing } from '../../src/lib/venue-listing.js';
 
 type Records = Partial<Record<FieldVenue, VenueRecord[]>>;
 
@@ -752,5 +756,46 @@ describe('several labels on one contract: which one counts', () => {
     expect(await aster(1, [])).toBe('symbolType:1: UNKNOWN');
     expect(await aster(2, ['STOCK'])).toBe('symbolType:2: UNKNOWN');
     expect(await aster(0, ['pre-launch'])).toBe(': CRYPTO');
+  });
+});
+
+describe('a coin in doubt at the listing gate', () => {
+  const reset = () => {
+    _clearAssetClassCache();
+    _resetVenueListingForTest();
+    _resetAdmissionStatusCacheForTest();
+    (upstreamFetch as unknown as Mock).mockReset();
+  };
+  beforeEach(reset);
+  afterEach(reset);
+
+  /** The classes come from one read of the lists, `trading` from a later one: a coin can be gone by then. */
+  async function lists(classes: Lists, trading: { OKX: string; GATE: string }): Promise<void> {
+    _setDetectorsForTest(Object.fromEntries(Object.entries(listed(classes)).map(([v, records]) => [v, async () => records])));
+    await _warmForTest();
+    (upstreamFetch as unknown as Mock).mockImplementation(async (_cfg: unknown, { url }: { url: string }) => {
+      if (url.startsWith('https://www.okx.com/')) return { data: trading.OKX.split(' ').map((c) => ({ instId: `${c}-USDT-SWAP`, state: 'live' })) };
+      if (url.startsWith('https://api.gateio.ws/')) return trading.GATE.split(' ').map((c) => ({ name: `${c}_USDT`, in_delisting: false, status: 'trading' }));
+      throw new Error(`not modelled: ${url}`);
+    });
+    for (const v of ['OKX', 'GATE'] as const) await refreshVenueList(v);
+  }
+  const tie = { OKX: { 7: 'AAA' }, GATE: { stocks: 'AAA' }, BYBIT: { '': 'AAA' } }; // OKX's 7: a stock on Gate, a token on Bybit
+
+  it('a coin that OKX dropped: a stock is refused and sent to Gate, one in doubt goes through', async () => {
+    const dropped = { OKX: 'BTC', GATE: 'AAA' };
+    await lists(minus(tie, 'BYBIT'), dropped);
+    expect([getAssetClass('AAA', 'OKX'), readListing('AAA', 'OKX').state, readListing('AAA', 'GATE').state]).toEqual(['EQUITY', 'absent', 'trading']);
+    expect(() => assertListed('AAA', 'OKX')).toThrow(TradFiSymbolUnsupportedOnVenueError);
+    await lists(tie, dropped);
+    expect([getAssetClass('AAA', 'OKX'), readListing('AAA', 'OKX').state, readListing('AAA', 'GATE').state]).toEqual(['UNKNOWN', 'absent', 'trading']);
+    expect(() => assertListed('AAA', 'OKX')).not.toThrow();
+  });
+
+  it('no stock is sent to an exchange where the coin is in doubt, and the census does not count it as one', async () => {
+    await lists(tie, { OKX: 'AAA', GATE: 'BTC' });
+    expect([getAssetClass('AAA', 'GATE'), readListing('AAA', 'GATE').state, readListing('AAA', 'OKX').state]).toEqual(['EQUITY', 'absent', 'trading']);
+    expect(() => assertListed('AAA', 'GATE')).not.toThrow();
+    expect(listingCensus().read.find((r) => r.exchange === 'OKX')).toMatchObject({ trading: 1, tradfi: 0 });
   });
 });
