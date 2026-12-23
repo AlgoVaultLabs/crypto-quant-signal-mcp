@@ -25,9 +25,10 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  ADMISSION_SOURCES, admitRow, admitRows, circuitShare, formatAdmissionLine, resolveAdmissionMode,
+  ADMISSION_SOURCES, admitRow, admitRows, circuitShare, formatAdmissionLine, gateList, resolveAdmissionMode,
   type AdmissionRow, type StatusMap,
 } from '../../src/lib/universe-admission.js';
+import type { ExchangeId } from '../../src/types.js';
 
 const REPO = path.resolve(__dirname, '../..');
 const NOW = Date.parse('2026-09-29T06:00:00Z');
@@ -426,6 +427,28 @@ describe('PARITY — both derivations admit the identical set from ONE fixture',
     const { fetchHtxCoins } = await import('../../src/scripts/seed-signals.js');
     expect((await fetchVenueUniverse('HTX')).map((a) => a.coin)).toEqual(['BTC']);
     expect(await fetchHtxCoins(0)).toEqual(['BTC']);
+  });
+});
+
+describe('OPS-COIN-NAMES-W2: a list keeps the names its exchange shows', () => {
+  const { answers } = JSON.parse(readFileSync(path.join(REPO, 'tests/fixtures/coin-names/lists.json'), 'utf8')) as {
+    answers: Record<string, unknown>;
+  };
+  const listOf = (venue: ExchangeId): StatusMap => {
+    const list = gateList(venue)!;
+    return list.parse(Object.entries(answers).find(([address]) => list.urls[0].includes(address))![1]);
+  };
+
+  it('beside the fields that decide, on the seven exchanges that show one', () => {
+    expect(listOf('BYBIT').get('AMDSTOCKUSDT')).toEqual({
+      status: 'Trading', contractType: 'LinearPerpetual', underlyingTicker: 'AMD', displayName: 'AMDSTOCKUSDT',
+    });
+    expect(listOf('ASTER').get('哈基米USDT')).toEqual({ status: 'TRADING', contractType: 'PERPETUAL', name: 'HAJIMI' });
+    expect(listOf('BINGX').get('NCCONICKEL2USD-USDT')).toEqual({ status: 25, displayName: 'Nickel(XNI)-USDT' });
+    expect(listOf('MEXC').get('AMDSTOCK_USDT')).toEqual({ state: 0, baseCoinName: 'AMD' });
+    expect(listOf('KUCOIN').get('HAJIMIUSDTM')).toEqual({ status: 'Open', displayBaseCurrency: '哈基米' });
+    expect(listOf('PHEMEX').get('u1000SHIBUSDT')).toEqual({ status: 'Listed', displaySymbol: '1000SHIB / USDT' });
+    expect(listOf('WEEX').get('XAGUSDT')).toEqual({ displaySymbol: 'XAGUSDT' });
   });
 });
 

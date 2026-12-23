@@ -74,6 +74,9 @@ export interface ExchangeAsset {
   bidPx?: number;
   /** Best ask (top of book). */
   askPx?: number;
+  /** Last traded price, from an exchange whose rows carry no mark price. Read by the coin names (`coin-name-facts.ts`)
+   *  alone, and never put in place of another price. */
+  lastPx?: number;
 }
 
 /** Coerce a venue field → strictly-positive finite number, else undefined ("absent", never 0). */
@@ -405,6 +408,7 @@ async function fetchBinance(limit: number): Promise<ExchangeAsset[]> {
         // from the bulk premiumIndex; interval default 8h.
         changePct24h: pctChange24h(parseFloat(t.lastPrice || '0'), parseFloat(t.openPrice || '0')),
         fundingIntervalHours: DEFAULT_FUNDING_INTERVAL_H,
+        lastPx: pos(t.lastPrice),
       };
     });
   return finalizeUniverse('BINANCE', assets, usdt.map((t) => ({ symbol: t.symbol, tickerTsMs: pos((t as { closeTime?: unknown }).closeTime) })), limit);
@@ -490,6 +494,7 @@ async function fetchOKX(limit: number): Promise<ExchangeAsset[]> {
         // two gap calls (`public/mark-price`, `market/index-tickers`).
         bidPx: pos(ticker?.bidPx),
         askPx: pos(ticker?.askPx),
+        lastPx: pos(ticker?.last),
       };
     });
   return finalizeUniverse('OKX', assets, usdt.map((o) => ({ symbol: o.instId })), limit);
@@ -610,6 +615,11 @@ async function fetchMexc(limit: number): Promise<ExchangeAsset[]> {
   return finalizeUniverse('MEXC', assets, usdt.map((t) => ({ symbol: t.symbol as string })), limit, { inlineStatusPayload: detailData });
 }
 
+/** The name the scan gives a KuCoin contract, from its base currency. */
+export function kucoinScanName(base: string): string {
+  return base === 'XBT' ? 'BTC' : base.toUpperCase();
+}
+
 /** KuCoin: /contracts/active (1 call). REAL OI: openInterest(contracts) × multiplier(coin/contract)
  *  × markPrice. turnoverOf24h = USDT vol; priceChgPct is a FRACTION (×100); fundingFeeRate on call.
  *  USDT perps = type FFWCSX + quoteCurrency USDT; baseCurrency XBT→BTC. */
@@ -624,7 +634,7 @@ async function fetchKucoin(limit: number): Promise<ExchangeAsset[]> {
       const coinOI = num(c.openInterest) * num(c.multiplier);
       const chg = c.priceChgPct;
       return {
-        coin: c.baseCurrency === 'XBT' ? 'BTC' : (c.baseCurrency as string).toUpperCase(),
+        coin: kucoinScanName(c.baseCurrency as string),
         notionalOI_usd: coinOI * num(c.markPrice),
         baseOI: coinOI,
         volume24h_usd: num(c.turnoverOf24h),
@@ -673,6 +683,7 @@ async function fetchHtx(limit: number): Promise<ExchangeAsset[]> {
         // HTX exposes NO bulk mark-price endpoint → markPx stays undefined ⇒ NULL, counted.
         bidPx: Array.isArray(tk?.bid) ? pos(tk?.bid[0]) : undefined,
         askPx: Array.isArray(tk?.ask) ? pos(tk?.ask[0]) : undefined,
+        lastPx: pos(tk?.close),
       };
     });
   return finalizeUniverse('HTX', assets, usdt.map((o) => ({ symbol: o.contract_code as string })), limit);
@@ -727,6 +738,7 @@ async function fetchAster(limit: number): Promise<ExchangeAsset[]> {
         volume24h_usd: qv,
         changePct24h: Number.isFinite(pcp) ? pcp : pctChange24h(num(t.lastPrice), num(t.openPrice)),
         fundingIntervalHours: DEFAULT_FUNDING_INTERVAL_H,
+        lastPx: pos(t.lastPrice),
       };
     });
   return finalizeUniverse('ASTER', assets, usdt.map((t) => ({ symbol: t.symbol as string, tickerTsMs: pos(t.closeTime) })), limit);
@@ -736,7 +748,7 @@ async function fetchAster(limit: number): Promise<ExchangeAsset[]> {
  *  notionalOI_usd = quoteVolume). symbol "<COIN>-USDT"; priceChangePercent = 24h%. */
 async function fetchBingx(limit: number): Promise<ExchangeAsset[]> {
   const json = await upstreamFetch<{ data?: Array<{ symbol?: string; quoteVolume?: string;
-    priceChangePercent?: string; bidPrice?: string | number; askPrice?: string | number }> }>(
+    priceChangePercent?: string; bidPrice?: string | number; askPrice?: string | number; lastPrice?: string | number }> }>(
     VENUE_FETCH_CONFIGS.BINGX, { url: 'https://open-api.bingx.com/openApi/swap/v2/quote/ticker' });
   const usdt = (json.data ?? []).filter((t) => typeof t.symbol === 'string' && t.symbol.endsWith('-USDT'));
   const assets: ExchangeAsset[] = usdt
@@ -754,6 +766,7 @@ async function fetchBingx(limit: number): Promise<ExchangeAsset[]> {
         // (`swap/v2/quote/premiumIndex`). OI stays a volume proxy — structural ≠ OI (Q4).
         bidPx: pos(t.bidPrice),
         askPx: pos(t.askPrice),
+        lastPx: pos(t.lastPrice),
       };
     });
   return finalizeUniverse('BINGX', assets, usdt.map((t) => ({ symbol: t.symbol as string })), limit);
@@ -820,6 +833,7 @@ async function fetchWhitebit(limit: number): Promise<ExchangeAsset[]> {
         indexPx: pos(m.index_price),
         bidPx: pos(m.bid),
         askPx: pos(m.ask),
+        lastPx: pos(m.last_price),
       };
     });
   return finalizeUniverse('WHITEBIT', assets, usdt.map((m) => ({ symbol: m.ticker_id as string })), limit);

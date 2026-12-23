@@ -208,7 +208,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
   BYBIT: {
     kind: 'status_field',
     url: 'https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000',
-    parse: (p) => keyed(rowsAt(p, ['result', 'list']), 'symbol', ['status', 'contractType']),
+    parse: (p) => keyed(rowsAt(p, ['result', 'list']), 'symbol', ['status', 'contractType', 'underlyingTicker', 'displayName']),
     isTradeable: (f) => enumerated(f.status, ['Trading'], ['PreLaunch', 'Delivering', 'Closed']),
     isDelisted: (f) => f.status === 'Closed',
     nextPage: (p, url) => {
@@ -245,7 +245,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
   ASTER: {
     kind: 'status_field',
     url: 'https://fapi.asterdex.com/fapi/v1/exchangeInfo',
-    parse: (p) => keyed(rowsAt(p, ['symbols']), 'symbol', ['status', 'contractType']),
+    parse: (p) => keyed(rowsAt(p, ['symbols']), 'symbol', ['status', 'contractType', 'name']),
     isTradeable: (f) => enumerated(f.status, ['TRADING'], BINANCE_OFF),
     isDelisted: (f) => BINANCE_GONE.includes(f.status),
     describe: "exchangeInfo status === 'TRADING'",
@@ -255,7 +255,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
   BINGX: {
     kind: 'status_field',
     url: 'https://open-api.bingx.com/openApi/swap/v2/quote/contracts',
-    parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['status']),
+    parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['status', 'displayName']),
     // BingX documents 1 online · 25 no new positions · 5 pre-online · 0 offline.
     isTradeable: (f) => enumerated(f.status, [1], [0, 5, 25]),
     isDelisted: () => false, // 0 (offline) is not documented as final
@@ -298,7 +298,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     kind: 'status_field',
     url: null, // inline: contracts/active IS the universe payload
     gateUrl: 'https://api-futures.kucoin.com/api/v1/contracts/active',
-    parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['status']),
+    parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['status', 'displayBaseCurrency']),
     isTradeable: (f) => enumerated(f.status, ['Open'], ['BeingSettled', 'Settled', 'Paused', 'Closed', 'CancelOnly']),
     isDelisted: (f) => f.status === 'Settled',
     describe: "contracts/active status === 'Open' (inline, zero extra calls)",
@@ -309,7 +309,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     kind: 'status_field',
     url: null, // inline: contract/detail is already fetched beside the ticker
     gateUrl: 'https://contract.mexc.com/api/v1/contract/detail',
-    parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['state']),
+    parse: (p) => keyed(rowsAt(p, ['data']), 'symbol', ['state', 'baseCoinName']),
     isTradeable: (f) => enumerated(f.state, [0], [1, 2, 3, 4]),
     isDelisted: (f) => f.state === 2, // 2 completed; 1 (delivery), 3 (offline) and 4 (paused) are not documented as final
     describe: 'contract/detail state === 0 (inline, zero extra calls)',
@@ -319,7 +319,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
   PHEMEX: {
     kind: 'status_field',
     url: 'https://api.phemex.com/public/products',
-    parse: (p) => keyed(rowsAt(p, ['data', 'perpProductsV2']), 'symbol', ['status']),
+    parse: (p) => keyed(rowsAt(p, ['data', 'perpProductsV2']), 'symbol', ['status', 'displaySymbol']),
     isTradeable: (f) => enumerated(f.status, ['Listed'], ['Delisted']),
     isDelisted: (f) => f.status === 'Delisted',
     describe: "public/products perpProductsV2 status === 'Listed'",
@@ -362,7 +362,7 @@ export const ADMISSION_SOURCES: Readonly<Record<ExchangeId, AdmissionSource>> = 
     kind: 'none',
     reason: 'capi/v3/market/exchangeInfo carries no status / tradeStatus / openApiTrade field (measured 2026-09-29: 1,008 symbols, 0 status keys) — admitted as today',
     gateUrl: 'https://api-contract.weex.com/capi/v3/market/exchangeInfo',
-    parse: (p) => keyed(rowsAt(p, ['symbols']), 'symbol', []),
+    parse: (p) => keyed(rowsAt(p, ['symbols']), 'symbol', ['displaySymbol']),
     isDelisted: () => false, // publishes no status at all: on the list is the whole answer
     cacheTtlMs: TEN_MIN,
   },

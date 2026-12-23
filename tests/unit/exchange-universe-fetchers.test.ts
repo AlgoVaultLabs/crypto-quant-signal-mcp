@@ -6,7 +6,11 @@
  * volume-PROXY labeling (ASTER oiIsProxy + 1000× override), OI_PROXY_VENUES membership, and the
  * fail-soft-on-unknown-venue contract (a non-promoted / unknown ExchangeId → [], never throws).
  */
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { _resetBinanceAdapterCaches } from '../../src/lib/adapters/binance.js';
+import { PROMOTED_VENUE_IDS } from '../../src/lib/capabilities.js';
 import {
   getExchangeTopAssetsWithVolume, fetchVenueUniverse, OI_PROXY_VENUES,
 } from '../../src/lib/exchange-universe.js';
@@ -76,5 +80,49 @@ describe('exchange-universe — rich fetchers for the newly-promoted venues', ()
     // proxy is the honest option and an uninterpretable magnitude is a Factuality hazard.
     expect(OI_PROXY_VENUES.has('WEEX')).toBe(true);
     expect(OI_PROXY_VENUES.has('GATE')).toBe(false);
+  });
+});
+
+describe('lastPx (OPS-COIN-NAMES-W2): what an exchange last traded at, for the coin names alone', () => {
+  const { answers } = JSON.parse(
+    readFileSync(path.resolve(__dirname, '../fixtures/coin-names/lists.json'), 'utf8'),
+  ) as { answers: Record<string, unknown> };
+
+  /** The recorded day; an exchange with a separate open-interest page is given one that says 1 for each contract. */
+  function recordedDay(): void {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      const ticks = (page: string): Record<string, unknown>[] => Object.values(answers[page] as object).find(Array.isArray) as never;
+      if (url.includes('/public/open-interest')) {
+        return Response.json({ code: '0', data: ticks('okx.com/api/v5/market/tickers').map(({ instId }) => ({ instId, oiCcy: '1', oi: '1' })) });
+      }
+      if (url.includes('/swap_open_interest')) {
+        return Response.json({ data: ticks('hbdm.com/linear-swap-ex/market/detail/batch_merged').map(({ contract_code }) => ({ contract_code, amount: 1, value: 1 })) });
+      }
+      const page = Object.keys(answers).find((address) => url.includes(address));
+      if (!page) throw new Error(`not recorded: ${url}`);
+      return Response.json(answers[page]);
+    });
+  }
+
+  it('is kept where no mark price is read, and stands in for no other field', async () => {
+    recordedDay();
+    _resetBinanceAdapterCaches();
+    const btc: Record<string, unknown> = {};
+    for (const exchange of PROMOTED_VENUE_IDS) {
+      if (exchange === 'HL') continue; // its rows come with a mark price from its adapter's own page
+      const { markPx, lastPx } = (await fetchVenueUniverse(exchange)).find((a) => a.coin === 'BTC')!;
+      btc[exchange] = { mark: markPx !== undefined, lastPx };
+    }
+    expect(btc).toEqual({
+      BINANCE: { mark: false, lastPx: 47073.8 },
+      ASTER: { mark: false, lastPx: 47079.1 },
+      OKX: { mark: false, lastPx: 47067 },
+      HTX: { mark: false, lastPx: 47068.3 },
+      BINGX: { mark: false, lastPx: 47073.3 },
+      WHITEBIT: { mark: false, lastPx: 47074.6 },
+      ...Object.fromEntries(['BYBIT', 'BITGET', 'GATE', 'MEXC', 'KUCOIN', 'PHEMEX', 'XT', 'WEEX'].map((v) => [v, { mark: true, lastPx: undefined }])),
+    });
   });
 });
