@@ -196,7 +196,10 @@ export function checkSecurityTxtShape(body) {
   return { ok: reasons.length === 0, reasons };
 }
 
-/** api-catalog SHAPE: parseable linkset, one anchored context, non-empty item[], no service-desc. */
+/**
+ * api-catalog SHAPE: parseable linkset, one anchored context, non-empty item[], no service-desc (an
+ * OpenAPI document exists, but no gate probes that relation: see API_CATALOG_ENDPOINTS).
+ */
 export function checkApiCatalogShape(body) {
   const reasons = [];
   let doc;
@@ -213,7 +216,7 @@ export function checkApiCatalogShape(body) {
       reasons.push('api-catalog: linkset[0].item is absent or empty');
     }
     if (ctx['service-desc']) {
-      reasons.push('api-catalog: carries service-desc, but no OpenAPI document exists');
+      reasons.push('api-catalog: carries service-desc, a relation no gate probes');
     }
     for (const link of ctx.item ?? []) {
       if (!link?.href) reasons.push('api-catalog: an item entry has no href');

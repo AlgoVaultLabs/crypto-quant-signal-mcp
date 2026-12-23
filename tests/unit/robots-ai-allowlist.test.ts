@@ -536,11 +536,12 @@ describe('W2 — agent-discovery layer', () => {
       expect(first2[1]).toBe('# Its presence at any other path is a deploy artifact and carries no policy.');
     });
 
-    it('api-robots.txt disallows everything EXCEPT the agent-discovery directory', () => {
+    it('api-robots.txt disallows everything EXCEPT the agent-discovery directory and the API file', () => {
       const groups = parseRobots(readFileSync(join(REPO_ROOT_T, 'landing', 'api-robots.txt'), 'utf8'));
       expect(resolveForAgent(groups, 'GPTBot', '/').verdict).toBe('disallowed');
       expect(resolveForAgent(groups, 'GPTBot', '/mcp').verdict).toBe('disallowed');
       expect(resolveForAgent(groups, 'GPTBot', '/.well-known/api-catalog').verdict).toBe('allowed');
+      expect(resolveForAgent(groups, 'GPTBot', '/openapi.json').verdict).toBe('allowed');
     });
   });
 });

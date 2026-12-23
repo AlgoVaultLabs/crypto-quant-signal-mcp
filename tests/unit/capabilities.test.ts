@@ -95,6 +95,8 @@ describe('ONE perp default + ONE timeframe set across the public schemas (ARCH-M
     // still prove that nothing else moved.
     // OPS-X402-COINBASE-TEXT-LIMIT-W1 re-recorded get_trade_signal, scan_funding_arb, get_market_regime and
     // get_support_resistance_zones: only their `description` changed, to fit Coinbase's 500-character limit.
+    // OPS-X402-OPENAPI-W1: every route also carries a `title`, for `/openapi.json` alone. It is asserted
+    // here, then removed, so these hashes still prove that nothing else moved.
     const { createHash } = await import('node:crypto');
     const { BAZAAR_ROUTES } = await import('../../src/lib/x402-bazaar.js');
     const { COIN_PATTERN } = await import('../../src/lib/coin-identity.js');
@@ -108,10 +110,22 @@ describe('ONE perp default + ONE timeframe set across the public schemas (ARCH-M
       pre_trade_check: 'cf2ff340b498e4471d5209784bb4346b173a3870743bfadabc75bb66359e9aff',
       get_support_resistance_zones: '67688ac29000bb2e4f9fa772b6e264454b7a4b62278839e50d6ce7bf78482830',
     };
+    const TITLES: Record<string, string> = {
+      get_trade_signal: 'Composite Trade Call',
+      scan_funding_arb: 'Funding Arbitrage Scanner',
+      get_market_regime: 'Market Regime Classifier',
+      scan_trade_calls: 'Market Scanner',
+      get_equity_call: 'Equity Trade Call',
+      get_equity_regime: 'Equity Market Regime',
+      pre_trade_check: 'Pre-Trade Check',
+      get_support_resistance_zones: 'Support and Resistance Zones',
+    };
     const now: Record<string, string> = {};
     let stamped = 0;
     for (const [name, route] of Object.entries(BAZAAR_ROUTES as Record<string, unknown>)) {
-      const r = JSON.parse(JSON.stringify(route)) as { inputSchema: { properties: { timeframe: { enum: string[] } } } };
+      const r = JSON.parse(JSON.stringify(route)) as { title?: string; inputSchema: { properties: { timeframe: { enum: string[] } } } };
+      expect(r.title, name).toBe(TITLES[name]);
+      delete r.title;
       if (name === 'get_market_regime') {
         expect(r.inputSchema.properties.timeframe.enum).toEqual(['15m', '1h', '4h', '1d']);
         r.inputSchema.properties.timeframe.enum = ['1h', '4h', '1d'];

@@ -33,6 +33,9 @@
  *
  * Input validation: each body is validated against the SAME JSON Schema declared to the
  * Bazaar (`BAZAAR_ROUTES[tool].inputSchema`) via ajv (single source for input shape).
+ *
+ * `GET /openapi.json` (OPS-X402-OPENAPI-W1) mounts behind the same firewall: one free file that describes
+ * the public paid routes, built from the same declarations.
  */
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import Ajv, { type ValidateFunction } from 'ajv';
@@ -47,6 +50,7 @@ import { classifyTraffic } from './traffic-classifier.js';
 import { generate402Response, settleX402Async, markX402Unserved, x402SettlementAction } from './x402.js';
 import { extractPayerWallet } from './x402-idempotency-store.js';
 import { BAZAAR_ROUTES, bazaarResourceUrl, bazaarRouteDescription } from './x402-bazaar.js';
+import { buildX402OpenApi } from './x402-openapi.js';
 import { resolveFacilitatorFromEnv } from './x402-facilitator.js';
 import { callTool, type ValidatedToolInput } from './tool-call-pipeline.js';
 
@@ -244,12 +248,18 @@ function clientIpHash(req: Request): string {
 
 /**
  * Mount the HTTP x402 resource routes (one per HTTP_TOOLS entry) on the Express app — ONLY when the two-flag
- * firewall resolves to cdp + discoverable. Returns the list of mounted route paths
- * (empty array when flags are off → routes never registered → 404).
+ * firewall resolves to cdp + discoverable. Returns the list of mounted PAID route paths
+ * (empty array when flags are off → routes never registered → 404). `/openapi.json` is free and not in
+ * the list: index.ts reports the list's length as the rail's routes.
  */
 export function mountX402HttpRoutes(app: Express): string[] {
   const resolved = resolveFacilitatorFromEnv();
   if (!resolved.discoveryEnabled) return []; // defaults (legacy/false) → not mounted
+
+  const openApi = buildX402OpenApi();
+  app.get('/openapi.json', (_req: Request, res: Response) => {
+    res.set('Cache-Control', 'public, max-age=300').json(openApi);
+  });
 
   const mounted: string[] = [];
   // LANDING-X402-CALL-ROUTE-W1 (2026-06-23): mount the canonical HTTP_TOOLS routes PLUS a paid

@@ -88,10 +88,10 @@ export const AI_CRAWLER_ALLOWLIST: readonly string[] = [
  * TypeScript loader, so they read this literal as TEXT (same constraint as
  * AI_CRAWLER_ALLOWLIST above). Reformatting an entry across lines makes it invisible to both.
  *
- * `service-desc` is deliberately absent: no OpenAPI document exists
- * (`https://algovault.com/openapi.json` → 404, re-probed 2026-08-30). RFC 9727 makes it
- * RECOMMENDED, not required, and fabricating an href to a file that does not exist is the exact
- * defect this arc's gate was built to catch.
+ * `service-desc` is deliberately absent. An OpenAPI document exists since 2026-12
+ * (`https://api.algovault.com/openapi.json`, OPS-X402-OPENAPI-W1; paid x402 tools only), but the
+ * gates probe the relations typed below and no other, so a `service-desc` href could break unseen.
+ * RFC 9727 makes it RECOMMENDED, not required: add it together with its probe.
  */
 export interface ApiCatalogEndpoint {
   /** Absolute URL published in the linkset. */

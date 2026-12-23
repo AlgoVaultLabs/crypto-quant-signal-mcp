@@ -81,6 +81,8 @@ const VENUE_ENUM = PUBLIC_VENUE_IDS;
 
 export interface BazaarRouteSpec {
   toolName: string;
+  /** The tool's name for people, read by `/openapi.json` alone (OPS-X402-OPENAPI-W1). Public words: Mr.1 approves them. */
+  title: string;
   description: string;
   inputSchema: Record<string, unknown>;
   /** Input example — must validate against `inputSchema` (strict). */
@@ -198,6 +200,7 @@ export const BAZAAR_SR_ZONES_DESCRIPTION =
 export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns({
   get_trade_signal: {
     toolName: 'get_trade_signal',
+    title: 'Composite Trade Call',
     description:
       'Returns a composite BUY / SELL / HOLD verdict for a perpetual-futures market across major CEX and perp-DEX venues, with a 0–100 confidence score, market regime, live price, and multi-factor reasoning (funding-rate, open-interest change, 24h volume, trend persistence, breakout state). Read-only, informational only. Verdict accuracy is auditable via a Merkle-anchored, on-chain track record on Base. Use when an agent needs a single verdict for one market; for many markets use `scan_trade_calls`.',
     inputSchema: {
@@ -245,6 +248,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
 
   scan_funding_arb: {
     toolName: 'scan_funding_arb',
+    title: 'Funding Arbitrage Scanner',
     description:
       'Returns a ranked list of cross-venue funding-rate arbitrage opportunities: in one call it scans hundreds of perpetual-futures pairs and surfaces those whose funding spread between venues exceeds a caller-set basis-point threshold. Each returns the per-venue funding rates, the best long/short venue pair, the spread in bps, the annualized capture, a conviction grade, and the next funding times. Read-only, informational only. Use when an agent is hunting market-neutral funding spreads.',
     inputSchema: {
@@ -295,6 +299,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
 
   get_market_regime: {
     toolName: 'get_market_regime',
+    title: 'Market Regime Classifier',
     description:
       'Returns a market-regime classification for a perpetual-futures market — the regime (e.g. TRENDING_UP / TRENDING_DOWN / RANGING) with a 0–100 confidence, ADX-based trend metrics (strength, slope), volatility state, price structure, and cross-venue funding sentiment — plus a plain-language summary of the regime. Read-only classifier, informational only. Use when an agent needs regime context before acting; for an actual BUY / SELL / HOLD verdict use `get_trade_signal`.',
     inputSchema: {
@@ -339,6 +344,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
   // match HTTP_TOOLS + TOOL_PRICING (the canary asserts parity).
   scan_trade_calls: {
     toolName: 'scan_trade_calls',
+    title: 'Market Scanner',
     description:
       'Returns the actionable BUY / SELL trade calls across the top-N perpetual-futures markets by open interest on a venue — each with a 0–100 confidence and the current market regime — so an agent can scan the whole board in one call instead of polling symbols one-by-one. HOLD markets are excluded by default; flat per-scan price. Read-only market scan, informational only. Use when an agent wants the best setups across many markets at once; for one specific market use `get_trade_signal`.',
     inputSchema: {
@@ -382,6 +388,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
 
   get_equity_call: {
     toolName: 'get_equity_call',
+    title: 'Equity Trade Call',
     description:
       'Daily-bar BUY / SELL / HOLD verdict for a US equity or ETF, with a 0–100 confidence, the current market regime, the multi-factor drivers behind the call, and the session it was computed for. Verdicts are precomputed each session from end-of-day bars.',
     inputSchema: {
@@ -408,6 +415,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
 
   get_equity_regime: {
     toolName: 'get_equity_regime',
+    title: 'Equity Market Regime',
     description:
       'Daily market-regime classification for a US equity / ETF (defaults to SPY for the broad market): returns the regime with a 0–100 confidence and the session it was computed for, so an agent can pick a trend-following vs mean-reversion playbook before entering.',
     inputSchema: {
@@ -439,6 +447,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
   // sample's TRENDING_UP regime, GO and empty reasons are what rule 3 gives the same inputs.
   pre_trade_check: {
     toolName: 'pre_trade_check',
+    title: 'Pre-Trade Check',
     description:
       "Pre-trade check of a perpetual-futures order against the caller's own rules: each rule passes or fails with its numbers, then GO / CAUTION / WAIT with machine-readable reasons. Adds isolated liquidation distance per venue and whether it hits before the stop, fees, accuracy needed to break even over the hold, funding by venue and the market regime. Informational only: places no orders and holds no funds.",
     inputSchema: projectParamDecl(PRE_TRADE_CHECK_PARAM_DECL, PRE_TRADE_CHECK_PARAM_DESC, { rules: PRE_TRADE_RULE_PARAM_DESC }),
@@ -467,6 +476,7 @@ export const BAZAAR_ROUTES: Record<string, BazaarRouteSpec> = stampCoinPatterns(
   // The output example is a subset of the documented production response (BTC 1d, 2026-11-16, served edges).
   get_support_resistance_zones: {
     toolName: 'get_support_resistance_zones',
+    title: 'Support and Resistance Zones',
     description: betaMarked(BAZAAR_SR_ZONES_DESCRIPTION, isBetaTool('get_support_resistance_zones')),
     inputSchema: {
       type: 'object',
