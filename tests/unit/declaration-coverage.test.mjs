@@ -139,21 +139,54 @@ test('declaration-sync.sh is excluded from the consumer set — else the check i
 });
 
 /**
- * Code lines that hand REQUEST_PATH to something that opens or builds a path on the host. The name is a
- * path in the repository; its uses are git arguments. A host copy could be read through the constant
- * without ever spelling the filename again, so the filename's one mention alone proves nothing.
+ * Calls that open or build a path on the host from REQUEST_PATH, over as many lines as they take, and
+ * from a name REQUEST_PATH was stored in first. The name is a path in the repository; its uses are git
+ * arguments. A host copy could be read through the constant without ever spelling the filename again,
+ * so the filename's one mention alone proves nothing.
  */
-const hostUses = (source) => source.split('\n')
-  .filter((l) => !/^\s*#/.test(l) && /\b(open|Path|basename|join)\([^#]*\bREQUEST_PATH\b/.test(l));
+const hostUses = (source) => {
+  const code = source.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  const names = new Set(['REQUEST_PATH']); // the walk also visits what it adds: a copy of a copy counts
+  for (const name of names) {
+    const stored = new RegExp(`^\\s*(\\w+)\\s*=(?!=)(?!.*\\b(?:git|build_commit)\\().*\\b${name}\\b`, 'gm');
+    for (const [, copy] of code.matchAll(stored)) names.add(copy);
+  }
+  const all = [...names].join('|');
+  return code.match(new RegExp(`\\b(?:open|Path|basename|join)\\((?:[^()]|\\([^()]*\\))*?\\b(?:${all})\\b`, 'g')) ?? [];
+};
+
+/** Every code line of client-route-switch.py that names REQUEST_PATH: its own value, git, the self-test. */
+const REQUEST_PATH_LINES = [
+  'REQUEST_PATH = "ops/monitoring/client-route-request.json"',
+  'if changed != [REQUEST_PATH] or git("rev-parse", commit + "^") != git("rev-parse", MAIN):',
+  'raise Refused("a push may change %s and nothing else; this one changes %s" % (REQUEST_PATH, changed))',
+  'if git("ls-tree", "--name-only", MAIN, REQUEST_PATH) and git("show", "%s:%s" % (MAIN, REQUEST_PATH)) == body:',
+  'commit = build_commit(REQUEST_PATH, body, subject)',
+  'return json.loads(self.at_origin("show", "%s:%s" % (MAIN, REQUEST_PATH)))',
+  '== (w.head_before, REQUEST_PATH + "\\n", "algovault@hetzner.local algovault@hetzner.local"))',
+  'check("it refuses the request file when another path travels with it", lambda: refused([RECORD_PATH, REQUEST_PATH]))',
+];
+const requestPathLines = (source) => source.split('\n')
+  .filter((l) => /\bREQUEST_PATH\b/.test(l) && !/^\s*#/.test(l)).map((l) => l.trim());
 
 test('a host path built from REQUEST_PATH is caught, a git argument is not', () => {
   const caught = [
     '(Path(__file__).parent / Path(REQUEST_PATH).name).read_text()',
     'open("/opt/algovault-monitoring/" + os.path.basename(REQUEST_PATH)).read()',
+    // Over two lines: the name stored first, then opened; and the constant on the line after `open(`.
+    'NAME = REQUEST_PATH.split("/")[-1]\nopen("/opt/algovault-monitoring/" + NAME).read()',
+    'open(\n    "/opt/algovault-monitoring/" + REQUEST_PATH.split("/")[-1]).read()',
   ];
   const clean = readFileSync(join(REPO, 'ops/monitoring/client-route-switch.py'), 'utf8');
-  for (const line of caught) assert.deepEqual(hostUses(`${clean}\n${line}\n`), [line]);
-  assert.deepEqual(hostUses('# open(REQUEST_PATH)\ncommit = build_commit(REQUEST_PATH, body, subject)'), []);
+  for (const line of caught) assert.equal(hostUses(`${clean}\n${line}\n`).length, 1, line);
+  assert.deepEqual(hostUses('# open(REQUEST_PATH)\ncommit = build_commit(REQUEST_PATH, body, subject)\nopen(commit)'), []);
+});
+
+test('client-route-switch.py names REQUEST_PATH on these lines only, so a new use is read by a person', () => {
+  const clean = readFileSync(join(REPO, 'ops/monitoring/client-route-switch.py'), 'utf8');
+  assert.deepEqual(requestPathLines(clean), REQUEST_PATH_LINES);
+  const added = 'body = read_beside_me(REQUEST_PATH)';
+  assert.deepEqual(requestPathLines(`${clean}\n    ${added}\n`), [...REQUEST_PATH_LINES, added]);
 });
 
 test('a file excused as "named in main only" really is one, and only for its own script', () => {
