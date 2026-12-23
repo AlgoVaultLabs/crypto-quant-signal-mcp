@@ -246,13 +246,20 @@ describe('regime — best venue, else the next sampled venue; fresh only', () =>
 });
 
 describe('session — as get_market_regime classifies it', () => {
+  const sunday = Date.parse('2026-11-01T15:00:00Z');
+
   it('a closed underlying market adjusts', async () => {
-    const sunday = Date.parse('2026-11-01T15:00:00Z');
     const expected = classifyUnderlyingSession({ assetClass: 'EQUITY', at: new Date(sunday) }).state;
     expect(isClosedState(expected), 'fixture: a Sunday must be closed for US equity').toBe(true);
     const r = await ok(P(), harness({ assetClass: 'EQUITY', now: sunday }));
     expect(r.underlying_session).toBe(expected);
     expect(r.reasons.map((x) => x.code)).toContain('UNDERLYING_CLOSED');
+  });
+
+  it('a coin whose class is in doubt has no hours: the same Sunday closes nothing', async () => {
+    const r = await ok(P(), harness({ assetClass: 'UNKNOWN', now: sunday }));
+    expect(r.underlying_session).toBe('UNKNOWN');
+    expect(r.reasons.map((x) => x.code)).not.toContain('UNDERLYING_CLOSED');
   });
 });
 

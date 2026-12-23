@@ -17,6 +17,7 @@
  *      FALLBACK_TOP20 (NOT empty Set) so dashboard Tier 2 stays populated
  *   4. FALLBACK_TOP20 contains canonical major alts (regression guard
  *      against accidentally emptying the static list)
+ *   5. A coin whose class is in doubt stays in: only a known stock leaves
  *
  * Tests use `vi.mock('./oi-ranking')` to control the underlying HL fetch
  * outcome; the in-memory `cachedTop20` is cleared via the `_clearTop20Cache`
@@ -35,6 +36,7 @@ import {
   _clearTop20Cache,
   _getFallbackTop20,
 } from '../../src/lib/asset-tiers.js';
+import { _clearAssetClassCache, _loadVenueRecordsForTest, getAssetClass } from '../../src/lib/asset-class-detection.js';
 
 describe('DASH-W1-FIX-2: getTop20ByOI fallback behavior', () => {
   beforeEach(() => {
@@ -134,5 +136,17 @@ describe('DASH-W1-FIX-2: getTop20ByOI fallback behavior', () => {
     // Sanity bound
     expect(fallback.size).toBeGreaterThanOrEqual(15);
     expect(fallback.size).toBeLessThanOrEqual(50);
+  });
+
+  // ── Test 5: a coin in doubt is ranked like a token (OPS-ASSET-CLASS-TOTALITY-W3) ──
+  it('a coin whose class is in doubt stays in; a stock does not', async () => {
+    try {
+      _loadVenueRecordsForTest({ OKX: [['AAA-USDT-SWAP', '7'], ['BBB-USDT-SWAP', '3']] }); // nobody knows what OKX's 7 means
+      expect([getAssetClass('AAA', 'HL'), getAssetClass('BBB', 'HL')]).toEqual(['UNKNOWN', 'EQUITY']);
+      vi.mocked(getTopAssetsByOI).mockResolvedValueOnce(['AAA', 'BBB', 'SOL'].map((coin) => ({ coin, notionalOI: 1e9, markPx: 1, openInterest: 1 })));
+      expect([...await getTop20ByOI()]).toEqual(['AAA', 'SOL']);
+    } finally {
+      _clearAssetClassCache();
+    }
   });
 });

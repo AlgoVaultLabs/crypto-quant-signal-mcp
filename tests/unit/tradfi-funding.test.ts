@@ -11,7 +11,7 @@ vi.mock('../../src/lib/venue-listing.js', async (orig) => ({
   readListing: vi.fn(),
 }));
 
-import { _clearAssetClassCache, _loadVenueRecordsForTest } from '../../src/lib/asset-class-detection.js';
+import { _clearAssetClassCache, _loadVenueRecordsForTest, getAssetClass } from '../../src/lib/asset-class-detection.js';
 import { getAdapter } from '../../src/lib/exchange-adapter.js';
 import { _clearTradFiFundingCache, fetchTradFiFundingByVenue, tradfiFundingAnnotation } from '../../src/lib/tradfi-funding.js';
 import {
@@ -51,12 +51,12 @@ describe('fetchTradFiFundingByVenue — who is asked', () => {
   type State = Listing['state'];
   let asked: ExchangeId[];
   /** Every exchange answers with the same price, so the price check drops nobody. */
-  async function askedWhen(states: Partial<Record<ExchangeId, State>>): Promise<ExchangeId[]> {
+  async function askedWhen(states: Partial<Record<ExchangeId, State>>, coin = 'RIVN'): Promise<ExchangeId[]> {
     vi.mocked(readListing).mockImplementation((_coin, exchange) => {
       const state = states[exchange]!;
       return state === 'unknown' ? { state } : { state, readAt: 0 };
     });
-    const rows = await fetchTradFiFundingByVenue('RIVN');
+    const rows = await fetchTradFiFundingByVenue(coin);
     expect(rows.map((r) => r.venue)).toEqual(asked); // whoever is asked is in the answer
     return asked;
   }
@@ -82,6 +82,12 @@ describe('fetchTradFiFundingByVenue — who is asked', () => {
   it.each(['trading', 'unknown'] as const)('never an exchange where a token has that name (its list says %s)', async (state) => {
     _loadVenueRecordsForTest({ BINANCE: [['RIVNUSDT', 'EQUITY']], OKX: [['RIVN-USDT-SWAP', '1']], BYBIT: [['RIVNUSDT', 'stock']], BITGET: [['RIVNUSDT', 'isRwa']], HL: [['xyz:RIVN', 'xyz']] });
     expect(await askedWhen(all(state))).toEqual(['HL', 'BINANCE', 'BYBIT', 'BITGET']);
+  });
+
+  it.each(['trading', 'unknown'] as const)('an exchange where the coin may be either is asked: doubt is no token (its list says %s)', async (state) => {
+    _loadVenueRecordsForTest({ OKX: [['AAA-USDT-SWAP', '7']], BINANCE: [['AAAUSDT', 'EQUITY']], BYBIT: [['AAAUSDT', '']] }); // nobody knows what OKX's 7 means
+    expect(getAssetClass('AAA', 'OKX')).toBe('UNKNOWN');
+    expect(await askedWhen(all(state), 'AAA')).toEqual(['BINANCE', 'OKX']);
   });
 
   it.each(['trading', 'unknown'] as const)('nothing classes the coin yet, as in a process that has just started: all five (their lists say %s)', async (state) => {
