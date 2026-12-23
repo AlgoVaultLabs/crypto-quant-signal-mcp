@@ -778,11 +778,12 @@
       "schedule": "17 12 * * 3",
       "invoked_by": "crontab:root",
       "install_state": "retired",
+      "retired_at": "2026-12-23T23:05:54Z",
       "retired_by": "OPS-PAID-CHANNELS-REPORT-W1",
       "sha256": "07f57efe7e7dd221c61182db7f2eec6b18edc4da65c6cd46841c8ef0198ac902",
       "alert_ids": [],
       "owner_wave": "X402-CDP-BAZAAR-DISCOVERY-W1",
-      "notes": "RETIRED by OPS-PAID-CHANNELS-REPORT-W1: the daily paid-channels-report reads the same catalogue for each tool, with its text and its price, and pages a tool that is gone (PAID_CHANNELS_ACTION, lost:coinbase:<tool>). This one asked once a week whether the catalogue held anything of ours, so one missing tool still read as listed."
+      "notes": "RETIRED 2026-12-23 by OPS-PAID-CHANNELS-REPORT-W1. Its cron line was removed at 23:05:54Z (346->342 lines: two jobs and their three comment lines out, one in; backup /var/lib/algovault-monitoring/backups/root-crontab.bak.OPS-PAID-CHANNELS-REPORT-W1-20261223T230316Z), and its script and state were moved to /var/lib/algovault-monitoring/backups/retired.OPS-PAID-CHANNELS-REPORT-W1-20261223T230316Z. Why: the daily paid-channels-report reads the same catalogue for each tool, with its text and its price, and pages a tool that is gone (PAID_CHANNELS_ACTION, lost:coinbase:<tool>). This one asked once a week whether the catalogue held anything of ours, so one missing tool still read as listed."
     },
     {
       "id": "seed-orchestrator-gate-48h",
@@ -1366,7 +1367,7 @@
       "schedule": null,
       "invoked_by": "imported-by:kernel-auto-reboot.sh (gate 4 — is a no-safe-kill aoe-1 job in flight)",
       "install_state": "installed",
-      "sha256": "c4d5ac8510fd4370899ca86130b0f47399c5b6d042f98339b70a30ae5f68520d",
+      "sha256": "8151cbb7111c45b865da1e66bdefb6517d760cfde44ec26cd9a506acd5035a4c",
       "alert_ids": [],
       "owner_wave": "OPS-HOST-AUTO-REBOOT-W1",
       "notes": "A SYNCED COPY of the committed cron-interlock registry, on aoe-1 only. signal-1 needs no such row: ops/scripts/cron-interlock-registry.json is read there straight out of /opt/crypto-quant-signal-mcp, which deploy.yml refreshes with `git reset --hard origin/main` before every invocation — the staleness window is structurally unreachable. aoe-1 has NO checkout of that repo (measured 2026-08-29: /opt/crypto-quant-signal-mcp does not exist there), so kernel-auto-reboot.sh's fourth gate needs a local copy. SYNCED, NOT INSTALLED (OPS-DRIFT-ALERT-GENERATORS-W1, 2026-09-14): declaration-sync.sh fetches it on aoe-1 every hour (27 * * * *) through a DECLARATIONS row whose 5th field names ops/scripts/cron-interlock-registry.json, so a registry edit reaches the host within the hour with no re-install step. It used to be installed once behind a sync_exempt_reason (the sync could only reach ops/monitoring), with the refresh left to a sentence in these notes; IDENTITY-LIFECYCLE-W3 edited the registry three times on 2026-09-08, re-stamped this sha256, never re-installed, and aoe-1 paged HASH_DRIFT + REGISTRY_PARITY daily from 2026-09-09. Re-stamp this sha256 in the same commit as any registry edit; HASH_DRIFT on this row now means the hourly sync stopped landing, not that someone forgot a step. FOUND BY THE FIRST LIVE RUN of the harness: the default pointed at the signal-1 checkout path, and because both hosts were current every run short-circuited at gate 2 (NOT_DUE) and never reached the registry. It would have surfaced on the first run where a reboot was actually due, as an INDETERMINATE and a page instead of a reboot.",
@@ -3394,11 +3395,12 @@
       "schedule": "43 7 * * 2",
       "invoked_by": "crontab:root",
       "install_state": "retired",
+      "retired_at": "2026-12-23T23:05:54Z",
       "retired_by": "OPS-PAID-CHANNELS-REPORT-W1",
       "sha256": "beadcf0614167699c41d054087aacbd719e5a61eae6b447e02d1c76e98b7d74c",
       "alert_ids": [],
       "owner_wave": "OPS-A2MCP-SERVED-TRUTH-W1",
-      "notes": "RETIRED by OPS-PAID-CHANNELS-REPORT-W1: the daily paid-channels-report reads the same page for each tool and pages one that is gone (PAID_CHANNELS_ACTION, lost:okx:<tool>), and it counts payments from the channel's own records instead of the weekly change of a balance. This one also looked for \"agentId\":\"<id>\" in the page's text, which holds it only escaped, so a listed agent read as unknown. Its file is deleted and nothing raises OKX_AI_DELISTED any more, so the row names no alert; the alert keeps its own row in the alert registry. Original purpose follows. CH2-A (A4). Weekly: GET https://www.okx.ai/agents/3417 classified on status AND body — listed = 200 + the page embeds the agent's own record (\"agentId\":\"3417\"); review = 200 + the 'This ASP is under review' placeholder (NOT listed); absent = 404; anything else (incl. a 200 with neither marker) unknown, fail-open. The first cut's bare '200 = listed' read the review placeholder as listed on its first live run (2026-10-13 09:09Z), fixed the same day + USDT0 balanceOf(payTo) on X Layer (rpc.xlayer.tech) — the week-over-week delta is the paid-demand signal (a lower bound; request_log cannot separate a2mcp rows from Base x402 rows). Pages OKX_AI_DELISTED only after 2 consecutive NOT-LISTED runs (absent or under review); unknown neither advances nor resets the counter; listed --clears. State /var/lib/algovault-monitoring/okx-ai-listing-canary-state.json; one canary_result_log line per run (pulled to the vault by monitoring-results-sync.sh). Token OKX_AI_LISTING_VERDICT=PASS|FAIL|INDETERMINATE (0/0/3). Self-test 36 checks, hermetic. Route serving (/a2mcp/*) is watched by the drift canary's leg C, not here.",
+      "notes": "RETIRED 2026-12-23 by OPS-PAID-CHANNELS-REPORT-W1. Its cron line was removed at 23:05:54Z (346->342 lines: two jobs and their three comment lines out, one in; backup /var/lib/algovault-monitoring/backups/root-crontab.bak.OPS-PAID-CHANNELS-REPORT-W1-20261223T230316Z), and its script and state were moved to /var/lib/algovault-monitoring/backups/retired.OPS-PAID-CHANNELS-REPORT-W1-20261223T230316Z. Why: the daily paid-channels-report reads the same page for each tool and pages one that is gone (PAID_CHANNELS_ACTION, lost:okx:<tool>), and it counts payments from the channel's own records instead of the weekly change of a balance. This one also looked for \"agentId\":\"<id>\" in the page's text, which holds it only escaped, so a listed agent read as unknown. Its file is deleted and nothing raises OKX_AI_DELISTED any more, so the row names no alert; the alert keeps its own row in the alert registry. Original purpose follows. CH2-A (A4). Weekly: GET https://www.okx.ai/agents/3417 classified on status AND body — listed = 200 + the page embeds the agent's own record (\"agentId\":\"3417\"); review = 200 + the 'This ASP is under review' placeholder (NOT listed); absent = 404; anything else (incl. a 200 with neither marker) unknown, fail-open. The first cut's bare '200 = listed' read the review placeholder as listed on its first live run (2026-10-13 09:09Z), fixed the same day + USDT0 balanceOf(payTo) on X Layer (rpc.xlayer.tech) — the week-over-week delta is the paid-demand signal (a lower bound; request_log cannot separate a2mcp rows from Base x402 rows). Pages OKX_AI_DELISTED only after 2 consecutive NOT-LISTED runs (absent or under review); unknown neither advances nor resets the counter; listed --clears. State /var/lib/algovault-monitoring/okx-ai-listing-canary-state.json; one canary_result_log line per run (pulled to the vault by monitoring-results-sync.sh). Token OKX_AI_LISTING_VERDICT=PASS|FAIL|INDETERMINATE (0/0/3). Self-test 36 checks, hermetic. Route serving (/a2mcp/*) is watched by the drift canary's leg C, not here.",
       "first_install": {
         "at": "20261013T091146Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
@@ -4224,8 +4226,7 @@
       "criticality": "advisory",
       "schedule": "43 7 * * *",
       "invoked_by": "crontab:root",
-      "install_state": "pending",
-      "pending_since": "2026-12-23",
+      "install_state": "installed",
       "sha256": "1c266a13ced69e6e33965d0c550b4a2fef067dd62c5da231b178c6323ae32b41",
       "alert_ids": [
         "PAID_CHANNELS_ACTION"
