@@ -69,6 +69,7 @@ vi.mock('../../src/lib/exchange-adapter.js', async (orig) => ({
 vi.setConfig({ testTimeout: 60_000 }); // the whole day goes through the rule and the database, on a slow runner too
 vi.mock('node:timers/promises', () => ({ setTimeout: async (ms: number) => { net.pauses.push(ms); } }));
 
+import { upstreamFetch, VENUE_FETCH_CONFIGS } from '../../src/lib/adapters/_upstream-fetch.js';
 import { PROMOTED_VENUE_IDS } from '../../src/lib/capabilities.js';
 import type { PromotedVenueId } from '../../src/lib/capabilities.js';
 import { collectFacts } from '../../src/lib/coin-name-facts.js';
@@ -124,6 +125,14 @@ function factsOf(known: readonly KnownContract[]): CollectedFacts {
     failures: new Map((['classes', 'prices', 'lists'] as const).flatMap((what) => without[what].map((v) => [v, `${what}: it is down`] as const))),
   };
 }
+
+/** What WEEX's candles answered for TWDELTA on 2026-12-23, a contract it lists with a price; the text is our reader's. */
+const http400 = await (async () => {
+  vi.stubGlobal('fetch', async () => new Response('{"code":-1142,"msg":"Parameter \'symbol\' is invalid."}', { status: 400 }));
+  const err = await upstreamFetch({ ...VENUE_FETCH_CONFIGS.WEEX, transientRetries: 0 }, { url: 'https://weex.test/' }).catch((e: unknown) => e);
+  vi.unstubAllGlobals();
+  return err as Error;
+})();
 
 const at = (ms: number): void => { vi.setSystemTime(ms); };
 const tick = (): Promise<void> => _tickCoinNameJobForTest();
@@ -430,7 +439,9 @@ describe('the closes', () => {
     expect([...asks.values()]).toEqual(Array(15).fill(2));
     const { unread } = rule.results.at(-1)!;
     expect(unread).toBeGreaterThan(0);
-    expect(await lastRecord()).toMatchObject({ unread });
+    expect(await lastRecord()).toMatchObject({ unread, closes_read: 15 });
+    expect(said.at(-1)).toContain(`${unread} questions unread`);
+    for (const exchange of PROMOTED_VENUE_IDS) expect(said.at(-1)).toContain(`${exchange} (reads ended: ${refusal().message})`);
     const [read, refused] = askedOf('ASTER');
 
     await runAt(1);
@@ -446,6 +457,7 @@ describe('the closes', () => {
     ['closed', () => new VenueMarketClosedError({ venue: 'X', coin: 'X', symbol: 'X', source: 'in_band' } as never)],
     ['refused', () => new VenueSymbolRefusedError('X', 1, 'no such symbol')],
     ['old candles', () => Object.create(StaleUpstreamWindowError.prototype) as Error],
+    ['HTTP 400', () => http400],
     ['no candle at all', () => null],
   ])('an exchange\'s answer about one contract (%s) ends nothing, and isn\'t asked for again that day', async (_, answer) => {
     net.candles = async () => {

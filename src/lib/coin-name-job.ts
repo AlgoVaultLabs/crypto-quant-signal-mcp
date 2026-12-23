@@ -57,6 +57,7 @@ const newJob = (): Job => ({
 });
 let job = newJob();
 
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const idOf = ({ exchange, symbol }: { exchange: string; symbol: string }): string => `${exchange}|${symbol}`;
 const byId = <T extends { exchange: string; symbol: string }>(rows: readonly T[]): Map<string, T> => new Map(rows.map((row) => [idOf(row), row]));
 
@@ -71,16 +72,22 @@ const PAUSE_MS = 400;
 /** WEEX refuses candles that come faster than this (measured at 1.5 s on 2026-12-23). */
 const LONGER_PAUSE_MS: Partial<Record<PromotedVenueId, number>> = { WEEX: 5_000 };
 
-/** What an exchange says about one contract. Any other failure is about the exchange. */
+/**
+ * What an exchange says about one contract. Any other failure is about the exchange. WEEX lists contracts whose candles
+ * it answers with a plain HTTP 400 (TWDELTA on 2026-12-23); a limit has a status of its own (403, 418, 429).
+ */
 const isAnswer = (err: unknown): boolean =>
-  err instanceof VenueMarketClosedError || err instanceof VenueSymbolRefusedError || err instanceof StaleUpstreamWindowError;
+  err instanceof VenueMarketClosedError || err instanceof VenueSymbolRefusedError || err instanceof StaleUpstreamWindowError
+  || /\bAPI 400\b/.test(messageOf(err));
 
 /**
- * Asks one exchange for the closes of its contracts, one at a time, and returns how many it gave. Customers share the
- * exchange's limits, so the first refusal ends it for this run, and so does any other failure: we can't tell every
- * exchange's limit code from an outage. The next run goes on with the contracts that weren't asked.
+ * Asks one exchange for the closes of its contracts, one at a time. Customers share the exchange's limits, so the first
+ * refusal ends it for this run, and so does any other failure: we can't tell every exchange's limit code from an outage.
+ * The next run goes on with the contracts that weren't asked. Returns how many it gave, and what ended it.
  */
-async function readFrom(exchange: PromotedVenueId, contracts: readonly ContractFacts[], hour: number, closes: Job['closes']): Promise<number> {
+async function readFrom(
+  exchange: PromotedVenueId, contracts: readonly ContractFacts[], hour: number, closes: Job['closes'],
+): Promise<{ read: number; endedBy: string | null }> {
   const askedAt = (contract: ContractFacts): number => closes.get(idOf(contract))?.askedAt ?? 0;
   let read = 0;
   for (const [i, contract] of [...contracts].sort((a, b) => askedAt(a) - askedAt(b)).entries()) {
@@ -96,30 +103,38 @@ async function readFrom(exchange: PromotedVenueId, contracts: readonly ContractF
     } catch (err) {
       if (!isAnswer(err)) {
         closes.set(idOf(contract), { ...reading, answered: false, closes: closes.get(idOf(contract))?.closes ?? {} });
-        return read;
+        return { read, endedBy: messageOf(err) };
       }
     }
     closes.set(idOf(contract), reading);
   }
-  return read;
+  return { read, endedBy: null };
 }
 
 /**
- * Reads what the rule needs and we don't have, from all exchanges side by side. Returns how many contracts gave closes.
+ * Reads what the rule needs and we don't have, from all exchanges side by side.
  * The rule needs none of a contract without a price. That one is paused, and BingX bans who keeps asking about it.
  */
-async function readCloses(needed: NamingResult['needed'], contracts: ReadonlyMap<string, ContractFacts>, hour: number, closes: Job['closes']): Promise<number> {
+async function readCloses(
+  needed: NamingResult['needed'], contracts: ReadonlyMap<string, ContractFacts>, hour: number, closes: Job['closes'],
+): Promise<{ closesRead: number; ended: string[] }> {
   const now = Date.now();
   for (const [id, { askedAt }] of closes) if (now - askedAt >= FORGET_MS) closes.delete(id);
   const due = needed.map(([exchange, symbol]) => contracts.get(idOf({ exchange, symbol }))!).filter((contract) => {
     const last = closes.get(idOf(contract));
     return answersToItsKey(contract) && !(last?.answered && now - last.askedAt < READ_AGAIN_MS);
   });
-  const read = await Promise.all(PROMOTED_VENUE_IDS.map((exchange) => runAsBatch(
-    () => readFrom(exchange, due.filter((contract) => contract.exchange === exchange), hour, closes),
-    processScopedTag('coin_names'),
-  )));
-  return read.reduce((sum, n) => sum + n, 0);
+  const results = await Promise.all(PROMOTED_VENUE_IDS.map(async (exchange) => ({
+    exchange,
+    ...await runAsBatch(
+      () => readFrom(exchange, due.filter((contract) => contract.exchange === exchange), hour, closes),
+      processScopedTag('coin_names'),
+    ),
+  })));
+  return {
+    closesRead: results.reduce((sum, { read }) => sum + read, 0),
+    ended: results.flatMap(({ exchange, endedBy }) => (endedBy === null ? [] : [`${exchange} (reads ended: ${endedBy})`])),
+  };
 }
 
 // ── A run ──
@@ -194,7 +209,7 @@ async function runIfDue(j: Job): Promise<void> {
     return result;
   };
   let result = name();
-  const closesRead = await readCloses(result.needed, contracts, hour, j.closes);
+  const { closesRead, ended } = await readCloses(result.needed, contracts, hour, j.closes);
   if (closesRead > 0) result = name();
 
   const { rows, unread, log } = result;
@@ -209,9 +224,10 @@ async function runIfDue(j: Job): Promise<void> {
     unread, closesRead, fromTable: missingFrom(facts.lists), log, ruleMs,
   };
   await recordRun(run);
+  const troubles = [...(facts.failures.size > 0 ? [`not read: ${told(facts.failures)}`] : []), ...ended];
   console.log(`[coin-names] ${run.contracts} contracts, ${run.assets} assets, ${run.nameless} without a name; `
     + `${run.changed} renamed, ${run.added} new, ${run.gone} gone; ${run.closesRead} closes read, ${run.unread} questions unread; `
-    + `${written} rows written, rule ${run.ruleMs} ms${facts.failures.size > 0 ? `; not read: ${told(facts.failures)}` : ''}`);
+    + `${written} rows written, rule ${run.ruleMs} ms${troubles.map((trouble) => `; ${trouble}`).join('')}`);
 }
 
 /** Never throws: a failure is reported once, until a tick gets through, and the next tick tries again. */
@@ -222,7 +238,7 @@ async function tick(j: Job): Promise<void> {
     await runIfDue(j);
     j.failing = null;
   } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
+    const why = messageOf(err);
     if (why !== j.failing) console.warn(`[coin-names] no run (${why}); the names stay as they are, next try in a minute`);
     j.failing = why;
   } finally {
