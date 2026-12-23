@@ -224,7 +224,9 @@ export async function collectFacts(known: readonly KnownContract[], lastClassLis
   const read = await Promise.all(PROMOTED_VENUE_IDS.map(async (venue) => ({
     venue,
     // HL's load is the one a customer's own HL call joins, so it must not queue behind batch work for request budget.
-    ...await (venue === 'HL' ? runAsInteractive : runAsBatch)(() => readVenue(venue), processScopedTag('coin_names')),
+    ...await (venue === 'HL'
+      ? runAsInteractive(() => readVenue(venue), processScopedTag('coin_names'))
+      : runAsBatch(() => readVenue(venue), processScopedTag('coin_names'))),
   })));
 
   // After the lists: Hyperliquid's names its contracts only once their shared names are settled.

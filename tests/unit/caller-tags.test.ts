@@ -196,6 +196,10 @@ describe('class preservation — tags moved, classes did not', () => {
     // OPS-ASSET-CLASS-TOTALITY-W2 CH2: the server keeps every exchange's contract list in memory. The reads run in the
     // batch class; Hyperliquid's runs as interactive, because a customer's own call joins that same load.
     'src/lib/venue-listing.ts': { runAsBatch: 1, runAsInteractive: 1 },
+    // OPS-COIN-NAMES-W2: the hourly naming run, in the server only. Its facts and its closes are read in the batch class.
+    // Hyperliquid's list is read as interactive, for the reason above.
+    'src/lib/coin-name-facts.ts': { runAsBatch: 2, runAsInteractive: 1 },
+    'src/lib/coin-name-job.ts': { runAsBatch: 1 },
   };
 
   it('every pre-wave class-setting site survives unchanged; the only additions are class-neutral', () => {

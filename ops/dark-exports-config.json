@@ -213,10 +213,6 @@
       "reason": "DOCS-ACCOUNT-FAQ-W1 CH1. The /docs Account & Billing answers' build-facing entry point. Consumed by the BUILD path only: scripts/build_docs.mjs (fills SCHEMA:account-faq in docs-src/partials/account-billing.html) and, from CH2, the FAQPage JSON-LD head block and the llms-full.txt BUILD:LLMS_FULL_ACCOUNT_FAQ region — all through dist/lib/account-faq.js via createRequire. No server route renders the FAQ. Exercised by tests/unit/account-faq.test.ts and by build_docs --check, which prepublishOnly runs."
     },
     {
-      "symbol": "nameContracts",
-      "reason": "OPS-COIN-NAMES-W1 (ARC-COIN-NAMES T1; lead ruling 2026-12-23T15:35:49+0800). The naming rule, src/lib/coin-names.ts: every exchange's contracts in, one row with the usual name per contract out. Built ahead of its caller by the arc's plan (ARC-COIN-NAMES, decision 2026-12-23T15:08:00+0800: the rule alone first, without a caller; the collector and hourly job next, then the tools). Its src consumer will be the hourly job; the wave that adds that job removes this row. Until then its consumer is tests/unit/coin-names.test.ts. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run."
-    },
-    {
       "symbol": "NameBook",
       "reason": "OPS-COIN-NAMES-W1 (ARC-COIN-NAMES T1 and T2; lead ruling 2026-12-23T15:35:49+0800). The look-up over the named rows, src/lib/coin-names.ts: any known name to the exchange's contract, a stored key to its usual name. Built ahead of its caller by the arc's plan (ARC-COIN-NAMES, decision 2026-12-23T15:08:00+0800: the rule alone first, without a caller; the collector and hourly job next, then the tools). Its src consumers will be the tools; the first wave whose code looks a name up removes this row. Until then its consumer is tests/unit/coin-names.test.ts. This is an explanation, not a suppression: the row is still printed and counted as `exempt` on every run."
     },

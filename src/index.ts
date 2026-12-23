@@ -101,6 +101,7 @@ import { getSkillsAnalytics } from './resources/skills-analytics.js';
 import { generateFunnelSnapshot } from './lib/funnel-snapshot.js';
 import { recordFunnelEvent, startPerfStatsWarmer } from './lib/performance-db.js';
 import { startVenueListingWarmer } from './lib/venue-listing.js';
+import { startCoinNameJob } from './lib/coin-name-job.js';
 import { classifyCtaEventType } from './lib/cta-attribution.js';
 import { recordFirstNonHoldVerdict, shouldShowAhaReferral, ahaReferralAlreadyShown } from './lib/aha-event.js';
 import { referralCodeForKey } from './lib/referral-store.js'; // REFERRAL-INPRODUCT-NUDGE-W1: keyed→code, keyless→null
@@ -4428,6 +4429,10 @@ async function startHttp() {
     // OPS-ASSET-CLASS-TOTALITY-W2: keep every exchange's contract list in memory, so the tools can say "not listed
     // here" from the exchange's own list without a request ever waiting for one. Long-lived process only.
     startVenueListingWarmer();
+
+    // OPS-COIN-NAMES-W2: once an hour, give every contract on every exchange its usual name and keep the names in our
+    // tables. No tool reads them yet. Long-lived process only.
+    startCoinNameJob();
 
     // Auto-backfill: evaluate pending signals every 5 minutes
     console.log('[backfill] Auto-backfill enabled: every 5 minutes');
