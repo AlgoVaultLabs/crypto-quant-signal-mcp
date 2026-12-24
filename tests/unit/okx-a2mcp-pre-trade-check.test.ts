@@ -14,9 +14,12 @@
  *          is in the payments table only
  *   AC1.3  a payer that can't be read: served, and the row names nobody
  *   AC1.4  a refused call: no settle request, no check row, no payments row
- *   AC1.5  a settle-status read that never answers: the ordinary timeout answer, within 10 seconds
+ *   AC1.5  a settle-status read that never answers: the ordinary timeout answer, within 15 seconds (10 until
+ *          OPS-A2MCP-PAYMENT-PAGE-W1 AC3.2, which waits for a slow confirmation up to 10)
  *   AC1.6  okx.ai rows can't stand in for missing ones in the log-parity leg
  *   audit  the equity can't be worked out from a check row, on either rail
+ *
+ * OPS-A2MCP-PAYMENT-PAGE-W1 AC3.1: what the real tool refuses, and a payment OKX refuses, is one `refusal_counts` row.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import type { Server } from 'node:http';
@@ -107,6 +110,7 @@ import { callerRef } from '../../src/lib/lifecycle/identity.js';
 import { mountOkxA2mcpRoutes, okxA2mcpTools } from '../../src/lib/okx-a2mcp.js';
 import { countLoggedChecks, countServedChecks } from '../../src/lib/pre-trade-check-log.js';
 import { PRE_TRADE_RULES } from '../../src/lib/pre-trade-rules.js';
+import { _resetRefusalCounterForTest, flushRefusals } from '../../src/lib/refusal-counter.js';
 import { callTool, type ValidatedToolInput } from '../../src/lib/tool-call-pipeline.js';
 import { initX402 } from '../../src/lib/x402.js';
 import { mountX402HttpRoutes } from '../../src/lib/x402-http-routes.js';
@@ -201,6 +205,7 @@ beforeEach(async () => {
   ctl.world = () => preTradeWorld(NOW);
   pg.failCheckInserts = 0;
   pg.failedWrites = [];
+  _resetRefusalCounterForTest();
   lines = [];
   for (const level of ['log', 'warn', 'error'] as const) {
     vi.spyOn(console, level).mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ')); });
@@ -225,6 +230,12 @@ const rows = async (sql: string): Promise<Json[]> => { await settled(); return (
 const checkRows = (): Promise<Json[]> => rows('SELECT * FROM pre_trade_checks ORDER BY id');
 const payments = (): Promise<Json[]> =>
   rows("SELECT payer_wallet, tool, amount, settlement_state, settlement_ref FROM processed_x402_payments WHERE rail = 'xlayer-usdt0'");
+/** Every refusal counted, whole but for its day. */
+async function refusals(): Promise<Json[]> {
+  await flushRefusals();
+  if (!(await tables()).includes('refusal_counts')) return [];
+  return rows('SELECT reason, tool, parameter, value, keyed, caller_key, count::int AS count FROM refusal_counts');
+}
 const refOf = (wallet: string): string | null => callerRef({ licenseKey: null, payerWallet: wallet });
 
 /** The payment header for the first requirement the route's own 402 advertises. */
@@ -349,30 +360,34 @@ describe("AC1.3 — a payer that can't be read", () => {
   });
 });
 
-describe('AC1.4 — a refused call costs nothing and leaves nothing', () => {
+describe('AC1.4 — a refused call costs nothing and leaves a count at most', () => {
   const noVenueData = (): PreTradeCheckDeps => ({ ...preTradeWorld(NOW), venueUniverse: async () => ({ rows: [], failed: true }) });
-  it.each<[number, string, Json, (() => PreTradeCheckDeps)?]>([
-    [400, 'an input the schema does not know', { ...ASK, venue: 'OKX' }],
-    [404, 'a coin no venue lists', { ...ASK, coin: 'ZZZ' }],
-    [503, 'no venue data', ASK, noVenueData],
-  ])('%i, %s', async (status, _what, body, world) => {
+  it.each<[number, string, Json, string | null, (() => PreTradeCheckDeps)?]>([
+    [400, 'an input the schema does not know', { ...ASK, venue: 'OKX' }, '<other>'],
+    [400, 'a venue the schema knows and the tool does not price', { ...ASK, exchanges: ['HL'] }, 'exchanges'],
+    [404, 'a coin no venue lists', { ...ASK, coin: 'ZZZ' }, 'coin'],
+    [503, 'no venue data', ASK, null, noVenueData],
+  ])('%i, %s', async (status, _what, body, parameter, world) => {
     if (world) ctl.world = world;
     const res = await pay(CHECK, { body });
     expect(res.status).toBe(status);
     expect(okx.calls.filter((c) => c.startsWith('/settle'))).toEqual([]);
     expect([await count('pre_trade_checks'), await count('call_ledger'), await count('processed_x402_payments')]).toEqual([0, 0, 0]);
+    expect(await refusals()).toEqual(parameter
+      ? [{ reason: 'okx_input_refused', tool: 'pre_trade_check', parameter, value: '<none>', keyed: false, caller_key: '<none>', count: 1 }]
+      : []);
   });
 });
 
 describe('AC1.5 — a settle that times out, and a status read that never answers', () => {
-  it('the buyer gets the answer an ordinary timeout gives, within 10 seconds', async () => {
+  it('the buyer gets the answer an ordinary timeout gives, within 15 seconds', async () => {
     const HANGS = `0x${'d1'.repeat(32)}`;
     const PENDING = `0x${'d2'.repeat(32)}`;
     okx.settle = (from) => ({ success: false, status: 'timeout', transaction: from === OTHER ? PENDING : HANGS, network: 'eip155:196' });
     okx.status = (tx) => (tx === HANGS ? new Promise<Json>(() => {}) : Promise.resolve({ success: true, status: 'pending', transaction: tx }));
     const buy = async (from: string) => {
-      const res = await pay(CHECK, { from, signal: AbortSignal.timeout(10_000) }).catch(() => null);
-      if (res === null) return 'no answer within 10 seconds';
+      const res = await pay(CHECK, { from, signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      if (res === null) return 'no answer within 15 seconds';
       return { status: res.status, body: await res.json(), receipt: { ...decodePaymentResponseHeader(res.headers.get('payment-response')!), transaction: 'its own' } };
     };
     const [silent, ordinary] = await Promise.all([buy(BUYER), buy(OTHER)]);
@@ -404,6 +419,9 @@ describe('the payer is the one OKX verified', () => {
     expect((await pay(CHECK)).status).toBe(402);
     expect(okx.calls.filter((c) => c.startsWith('/settle'))).toEqual([]);
     expect([await count('pre_trade_checks'), await count('processed_x402_payments')]).toEqual([0, 0]);
+    expect(await refusals()).toEqual([
+      { reason: 'okx_verify_refused', tool: 'pre_trade_check', parameter: 'payment', value: 'invalid_signature', keyed: false, caller_key: '<none>', count: 1 },
+    ]);
   });
 
   it('another wallet in the body is refused; in another header it changes nothing', async () => {

@@ -34,7 +34,12 @@
  * CHECK LOG (OPS-A2MCP-PRE-TRADE-CHECK-W1): a served `pre_trade_check` is one `pre_trade_checks` row, as on
  * Base, under the wallet whose payment OKX verified. It is written before the settle, so a settle that then
  * fails and OKX's free sampling call each leave one.
+ *
+ * REFUSALS (OPS-A2MCP-PAYMENT-PAGE-W1): a payment OKX refuses, one that does not settle and an input refused after a good
+ * payment are each one count in `refusal_counts` (`countRefusal`), under the route's tool and without who paid. Anyone can
+ * send a payment that is refused, so the counts say why calls fail, not how many buyers there are.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Express, NextFunction, Request, Response } from 'express';
 import {
   XLAYER_NETWORK,
@@ -51,6 +56,8 @@ import type { OkxA2mcpEnv, OkxA2mcpMode, ResolvedOkxA2mcp } from './okx-a2mcp-co
 import { okxHttpTool, okxListing, type OkxListing } from './okx-listing.js';
 import { validateToolInput, tolerantJson, type HttpTool, type ToolInputRejection, type ToolInputResult } from './x402-http-routes.js';
 import { callTool } from './tool-call-pipeline.js';
+import { recordRefusal, type RefusalReason } from './refusal-counter.js';
+import type { PreTradeCheckRefusal } from '../tools/pre-trade-check.js';
 import type { LicenseInfo } from '../types.js';
 import { markServed, markDark } from './rail-served-state.js';
 import { createRailDispatcher, hasVerifiedPayment, normalizeRailPath, type RailMountTimers } from './rail-mount.js';
@@ -64,7 +71,7 @@ import { OKXFacilitatorClient } from '@okxweb3/x402-core';
 import { decodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymentRequiredHeader } from '@okxweb3/x402-core/http';
 import {
   x402ResourceServer, x402HTTPResourceServer, type HTTPAdapter, type HTTPProcessResult, type HTTPRequestContext,
-  type HTTPTransportContext, type PaywallConfig, type RouteConfig, type SettleResultContext,
+  type HTTPTransportContext, type PaywallConfig, type ProcessSettleResultResponse, type RouteConfig, type SettleResultContext,
 } from '@okxweb3/x402-core/server';
 import { registerExactEvmScheme } from '@okxweb3/x402-evm/exact/server';
 import { ExpressAdapter, paymentMiddlewareFromHTTPServer } from '@okxweb3/x402-express';
@@ -162,13 +169,16 @@ interface InputCheck {
 }
 
 /** Stands in for a name we don't repeat. */
-const OTHER_INPUT = '<other>';
+const OTHER_NAME = '<other>';
 
 const isMissing = ({ instancePath, keyword }: InputError): boolean => instancePath === '' && keyword === 'required';
 const inputName = ({ instancePath, params }: InputError): string =>
   instancePath.split('/')[1] ?? params.missingProperty ?? params.additionalProperty ?? '';
 const namesOf = (errors: InputError[]): string[] =>
-  [...new Set(errors.map(inputName).map((name) => (/^[\w.-]{1,32}$/.test(name) ? name : OTHER_INPUT)))];
+  [...new Set(errors.map(inputName).map((name) => (/^[\w.-]{1,32}$/.test(name) ? name : OTHER_NAME)))];
+/** A name as our own records keep it: an undeclared one is the caller's own text. */
+const declaredName = ({ listing }: SoldTool, name: string | undefined): string =>
+  (name !== undefined && Object.hasOwn(listing.inputSchema.properties as object, name) ? name : OTHER_NAME);
 
 /**
  * The inputs in a query, as OKX's buyer writes them: a string as it is, anything else as JSON text, each name once. A
@@ -219,11 +229,9 @@ function checkInputs({ ht, listing }: SoldTool, adapter: HTTPAdapter): InputChec
   };
 }
 
-/**
- * The 400 for a paid call whose inputs can't be used. The SDK settles no answer from 400 up, so it is never charged. The
- * log line names declared inputs only: an undeclared name is the caller's own text.
- */
-function refuseInputs({ tool, ht, listing }: SoldTool, req: Request, res: Response, rejection: ToolInputRejection, { missing, invalid }: InputCheck): void {
+/** The 400 for a paid call whose inputs can't be used. The SDK settles no answer from 400 up, so it is never charged. */
+function refuseInputs(sold: SoldTool, req: Request, res: Response, rejection: ToolInputRejection, { missing, invalid }: InputCheck): void {
+  const { tool, ht } = sold;
   const line = `[a2mcp] ${rejection.kind === 'dropped_body' ? 'dropped-body' : 'input-validation'} REJECT for ${A2MCP_PREFIX}/${tool} ${req.method}`;
   if (rejection.kind === 'dropped_body') {
     console.warn(`${line} content-type=${JSON.stringify(req.headers['content-type'] ?? null)} detail=${JSON.stringify(rejection.reason)}`);
@@ -235,9 +243,8 @@ function refuseInputs({ tool, ht, listing }: SoldTool, req: Request, res: Respon
     });
     return;
   }
-  const declared = (names: string[]): string => JSON.stringify(names.map((name) =>
-    (Object.hasOwn(listing.inputSchema.properties as object, name) ? name : OTHER_INPUT)));
-  console.warn(`${line} missing=${declared(missing)} invalid=${declared(invalid)}`);
+  const names = (inputs: string[]): string => JSON.stringify(inputs.map((name) => declaredName(sold, name)));
+  console.warn(`${line} missing=${names(missing)} invalid=${names(invalid)}`);
   res.status(400).json({
     error: 'invalid_input',
     code: 'OKX_A2MCP_INVALID_INPUT',
@@ -247,6 +254,42 @@ function refuseInputs({ tool, ht, listing }: SoldTool, req: Request, res: Respon
       : `The query must satisfy the published JSON Schema for ${ht}: each input once, a string as it is, anything else as JSON text.`,
   });
 }
+
+// ─────────────────────── refused payments ───────────────────────
+
+/** One refusal → one count. The tool is the route's, never what the payment says it is for. */
+function countRefusal(
+  reason: Extract<RefusalReason, `okx_${string}`>,
+  sold: SoldTool | undefined,
+  parameter: string,
+  code: string | null = null,
+): void {
+  recordRefusal({ reason, tool: sold?.tool ?? OTHER_NAME, parameter, value: code, keyed: false, callerKey: null });
+}
+
+/** The input a tool's own refusal is about, where its code says so and it gives no `param`. */
+const REFUSED_BY_CODE: Partial<Record<PreTradeCheckRefusal['code'], string>> = { coin_not_listed: 'coin', venue_not_supported: 'exchanges' };
+
+/** The input a tool refused after our own check had passed it: `rules.maxLeverage` is `rules`. */
+function refusedByTool(sold: SoldTool, { param, code }: { param?: unknown; code?: unknown }): string {
+  return declaredName(sold, typeof param === 'string' ? param.split('.')[0] : REFUSED_BY_CODE[code as PreTradeCheckRefusal['code']]);
+}
+
+/** The payment a request carries, read as the SDK reads it. `undefined` when there is none, or none anyone can read. */
+function sentPayment(adapter: HTTPAdapter): unknown {
+  try {
+    const header = adapter.getHeader('payment-signature');
+    return header ? decodePaymentSignatureHeader(header) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What OKX said of a settle that had timed out, when it said the settle failed: its reason, or null for none. The SDK drops
+ * the reason, so the facilitator leaves it here for the resource server that asked. Each settle has its own.
+ */
+const lateSettle = new AsyncLocalStorage<{ failed?: string | null }>();
 
 // ─────────────────────── the payment page ───────────────────────
 
@@ -498,8 +541,8 @@ async function recordOkxSettle(settle: SettleResultContext, sold: SoldTool[]): P
 }
 
 /**
- * OKX's own resource server, answering an unpaid or refused request with our page. What it asks for, verifies and settles
- * is the SDK's; the page's terms are the SDK's own answer, read back.
+ * OKX's own resource server, answering an unpaid or refused request with our page and counting what is refused. What it
+ * asks for, verifies and settles is the SDK's; the page's terms are the SDK's own answer, read back.
  */
 class OkxPageServer extends x402HTTPResourceServer {
   constructor(
@@ -518,11 +561,23 @@ class OkxPageServer extends x402HTTPResourceServer {
     const sold = toolAt(context.path, this.tools);
     if (result.type !== 'payment-error' || !sold || !result.response.headers['PAYMENT-REQUIRED']) return result;
     const terms = decodePaymentRequiredHeader(result.response.headers['PAYMENT-REQUIRED']);
+    if (sentPayment(context.adapter)) countRefusal('okx_verify_refused', sold, 'payment', terms.error);
     const page = paymentPage({ ...terms }, sold.listing, checkInputs(sold, context.adapter), this.headerLimit);
     return {
       type: 'payment-error',
       response: { ...result.response, headers: { ...result.response.headers, 'PAYMENT-REQUIRED': page.header }, body: page.body },
     };
+  }
+
+  override async processSettlement(...args: Parameters<x402HTTPResourceServer['processSettlement']>): Promise<ProcessSettleResultResponse> {
+    const late: { failed?: string | null } = {};
+    const result = await lateSettle.run(late, () => super.processSettlement(...args));
+    if (!result.success) {
+      // 'Settlement failed' is the SDK's own text, for a failure OKX gave no reason for.
+      const code = result.status !== 'timeout' ? result.errorReason : late.failed === undefined ? 'timeout' : late.failed;
+      countRefusal('okx_settle_failed', toolAt(args[3]?.request?.path, this.tools), 'payment', code === 'Settlement failed' ? null : code);
+    }
+    return result;
   }
 }
 
@@ -571,13 +626,22 @@ export function buildOkxHttpResourceServer(
 
 /** The four facilitator calls the x402 resource server makes. */
 type OkxFacilitatorLike = Pick<OKXFacilitatorClient, 'verify' | 'settle' | 'getSupported' | 'getSettleStatus'>;
+type SettleStatus = Awaited<ReturnType<OkxFacilitatorLike['getSettleStatus']>>;
 
 /**
- * How long one settle-status read may take. After a settle that timed out the SDK keeps asking for 5 seconds, but it
- * looks at the clock only between reads, so a read that never answers would hold the buyer's response for good. A
- * rejected read is "no answer yet" to it: two fit, and the last one ends 8 seconds in at the latest.
+ * How long a settle-status read is given before the next one is sent beside it, and how long we wait in all. After a settle
+ * that timed out the SDK polls for 5 seconds, but it looks at the clock only between its calls, so a call that never
+ * answers would hold the buyer's response for good. One call of ours therefore does the waiting: reads at 0, 3, 6 and 9
+ * seconds, the first final answer wins, and after 10 the SDK, whose own time is long up, takes the settle as timed out.
  */
 export const SETTLE_STATUS_READ_LIMIT_MS = 3_000;
+const SETTLE_STATUS_WAIT_MS = 10_000;
+
+/** How a settle ended, by one status answer. `undefined`: the answer doesn't say yet. */
+function endOf(answer: SettleStatus | null | undefined): 'success' | 'failed' | undefined {
+  if (answer?.status === 'failed' || (answer?.success === false && answer.status == null)) return 'failed';
+  return answer?.success === true && answer.status === 'success' ? 'success' : undefined;
+}
 
 /**
  * CH2-A (A3) — SAMPLING-AWARE SETTLE (okx.ai User Agreement §7.7). OKX sends "Sampling Calls"
@@ -587,8 +651,9 @@ export const SETTLE_STATUS_READ_LIMIT_MS = 3_000;
  * output and answers 402 — and `onSettleFailure` hooks run only on a thrown error and never see the
  * settle body. So the recognition has to sit in the facilitator itself (F8).
  *
- * `verify` and `getSupported` pass through. So does `getSettleStatus`, for `SETTLE_STATUS_READ_LIMIT_MS` at most: the
- * SDK asks it whether a settle that timed out went through after all; without it that buyer pays and gets a 402.
+ * `verify` and `getSupported` pass through. `getSettleStatus` is what the SDK asks whether a settle that timed out went
+ * through after all; without it that buyer pays and gets a 402. It asks OKX again until the answer is final or
+ * `statusWaitMs` is over; left out, that is one read's time, and one read is all it makes.
  * `settle` calls the inner client; when the response carries `sampling === true` at the top level or under
  * `extensions.sampling`, it is returned with `success: true` so the buffered output is served, and
  * counted. Every other failure stays a failure. The first sampling settle is logged once, with the
@@ -601,6 +666,7 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
   constructor(
     private readonly inner: OkxFacilitatorLike,
     private readonly statusReadLimitMs: number = SETTLE_STATUS_READ_LIMIT_MS,
+    private readonly statusWaitMs: number = statusReadLimitMs,
   ) {}
 
   getSupported(): ReturnType<OkxFacilitatorLike['getSupported']> {
@@ -611,17 +677,31 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
     return this.inner.verify(...args);
   }
 
-  async getSettleStatus(
-    ...args: Parameters<OkxFacilitatorLike['getSettleStatus']>
-  ): Promise<Awaited<ReturnType<OkxFacilitatorLike['getSettleStatus']>>> {
-    let timer: NodeJS.Timeout | undefined;
-    const limit = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error(`no settle status within ${this.statusReadLimitMs} ms`)), this.statusReadLimitMs);
-    });
+  async getSettleStatus(...args: Parameters<OkxFacilitatorLike['getSettleStatus']>): Promise<SettleStatus> {
+    const late = lateSettle.getStore();
+    const { statusReadLimitMs: every, statusWaitMs: wait } = this;
+    const timers: NodeJS.Timeout[] = [];
     try {
-      return await Promise.race([this.inner.getSettleStatus(...args), limit]);
+      const answer = await new Promise<SettleStatus>((resolve, reject) => {
+        let open = Math.ceil(wait / every);
+        const ask = async (): Promise<SettleStatus> => this.inner.getSettleStatus(...args);
+        // Once every read is answered and none was final, the SDK gets what the last one gave.
+        const read = (): void => {
+          void ask().then(
+            (said) => { open -= 1; if (endOf(said) || open === 0) resolve(said); },
+            (err: unknown) => { open -= 1; if (open === 0) reject(err); },
+          );
+        };
+        read();
+        for (let at = every; at < wait; at += every) timers.push(setTimeout(read, at));
+        timers.push(setTimeout(() => reject(new Error(`no settle status within ${wait} ms`)), wait));
+      });
+      if (endOf(answer) !== 'failed') return answer;
+      if (late) late.failed = answer.errorReason ?? null;
+      // `success` is the field the SDK reads first.
+      return { ...answer, success: false };
     } finally {
-      clearTimeout(timer);
+      for (const timer of timers) clearTimeout(timer);
     }
   }
 
@@ -644,20 +724,6 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
 }
 
 /**
- * The wallet that paid for a request `hasVerifiedPayment` accepted: the `from` of the header the OKX middleware
- * verified, read through the same adapter (the SDK never attaches the payment to the request). `undefined` when it
- * names no address: the call is served all the same.
- */
-function verifiedPayer(req: Request): string | undefined {
-  try {
-    const header = new ExpressAdapter(req).getHeader('payment-signature');
-    return header ? extractPayerWallet(decodePaymentSignatureHeader(header)) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * The LIVE a2mcp routes: GET and POST → the paid tool, FAIL-CLOSED.
  *
  * RT-01 (OPS-AUDIT-REMEDIATION-HIGH-W2-R2). The handler used to trust its POSITION behind the
@@ -676,7 +742,8 @@ export function mountLiveRoutes(app: Express, tools: string[], payTo: string): s
     const route = `${A2MCP_PREFIX}/${tool}`;
     const serve = async (req: Request, res: Response): Promise<void> => {
       try {
-        const inputs = checkInputs(sold, new ExpressAdapter(req));
+        const adapter = new ExpressAdapter(req);
+        const inputs = checkInputs(sold, adapter);
         if (!hasVerifiedPayment(req, 'a2mcp')) {
           if (req.method !== 'HEAD') {
             console.warn(`[a2mcp] unpaid ${req.method} reached the paid handler for ${route} path=${JSON.stringify(req.path)} — refused 402 (RT-01 fail-closed)`);
@@ -687,16 +754,25 @@ export function mountLiveRoutes(app: Express, tools: string[], payTo: string): s
           return;
         }
         const gate = inputs.result;
-        if (!gate.ok) { refuseInputs(sold, req, res, gate.rejection, inputs); return; }
+        if (!gate.ok) {
+          countRefusal('okx_input_refused', sold, declaredName(sold, inputs.missing[0] ?? inputs.invalid[0]));
+          refuseInputs(sold, req, res, gate.rejection, inputs);
+          return;
+        }
         // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path (see the stub mount above). Its request context
-        // holds the payer and nothing else.
-        const payerWallet = verifiedPayer(req);
+        // holds the payer and nothing else: the `from` of the payment the OKX middleware verified, which the SDK does not
+        // attach to the request. One that names no address is served all the same.
+        const payerWallet = extractPayerWallet(sentPayment(adapter));
         const outcome = await callTool({
           tool: ht, input: gate.input, channel: 'a2mcp', license: X402_LICENSE, ...(payerWallet ? { ctx: { payerWallet } } : {}),
         });
         if (!outcome.ok) {
-          if (outcome.kind === 'refused') { res.status(outcome.http.status).json(outcome.payload); return; }
-          throw outcome.error;
+          if (outcome.kind !== 'refused') throw outcome.error;
+          const { payload, http: { status } } = outcome;
+          // Any other status is about our side of the call, not an input.
+          if (status === 400 || status === 404) countRefusal('okx_input_refused', sold, refusedByTool(sold, payload));
+          res.status(status).json(payload);
+          return;
         }
         // A GET that names the answer's ETag would get an empty 304, and the SDK would charge for it.
         delete req.headers['if-none-match'];
@@ -745,7 +821,7 @@ async function mountLive(
         ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}),
         // syncSettle=true → the facilitator waits for on-chain confirmation and returns status="success".
         syncSettle: true,
-      }));
+      }), SETTLE_STATUS_READ_LIMIT_MS, SETTLE_STATUS_WAIT_MS);
       // A FRESH resource server per attempt: a failed initialize() leaves no half-synced state behind.
       const httpServer = buildOkxHttpResourceServer(facilitator, tools, resolved.payTo!);
       await httpServer.initialize();

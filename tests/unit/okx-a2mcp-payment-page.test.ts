@@ -1,11 +1,12 @@
 /**
- * OPS-A2MCP-PAYMENT-PAGE-W1 CH2 — an okx.ai route has one payment page, payable on GET and POST.
+ * OPS-A2MCP-PAYMENT-PAGE-W1 CH2, CH3 — an okx.ai route has one payment page, payable on GET and POST, and a refused
+ * payment leaves a count.
  *
  * The real mount, over an OKX facilitator faked at `fetch`. `callTool` is a spy: what a paid request hands the tool is
  * compared field for field, and a tool that ran unpaid is a recorded call. The ledger row and the check log of a paid GET
  * are in okx-a2mcp-pre-trade-check.test.ts, which has a database.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type Express } from 'express';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -28,6 +29,7 @@ vi.mock('../../src/lib/tool-call-pipeline.js', async (original) => ({
 
 import { buildOkxHttpResourceServer, mountLiveRoutes, mountOkxA2mcpRoutes, okxA2mcpTools } from '../../src/lib/okx-a2mcp.js';
 import { okxListing } from '../../src/lib/okx-listing.js';
+import { _pendingRefusalsForTest, _resetRefusalCounterForTest } from '../../src/lib/refusal-counter.js';
 
 type Page = Record<string, any>;
 type Method = 'GET' | 'POST';
@@ -49,14 +51,22 @@ const OKX_API = 'https://web3.okx.com/api/v6/pay/x402/';
 const realFetch = globalThis.fetch;
 /** What it was asked, in order. */
 const asked: string[] = [];
-const okx = { ready: true };
+const TX = `0x${'ab'.repeat(32)}`;
+/** What it answers: a `Response`, or the `data` of one. A test changes what it needs. */
+const HEALTHY = {
+  supported: (): unknown => SUPPORTED,
+  verify: (): unknown => ({ isValid: true, payer: PAYER }),
+  settle: (): unknown => ({ success: true, status: 'success', transaction: TX, network: 'eip155:196', payer: PAYER }),
+  'settle/status': (_tx: string): unknown => ({ success: true, status: 'success', transaction: TX }),
+};
+const okx = { ...HEALTHY };
+const outage = () => new Response('{}', { status: 500 });
 async function fakeFetch(url: string | URL | Request, init?: RequestInit): Promise<Response> {
   if (!String(url).startsWith(OKX_API)) return realFetch(url, init);
-  const endpoint = String(url).slice(OKX_API.length);
+  const [endpoint, query] = String(url).slice(OKX_API.length).split('?');
   asked.push(endpoint);
-  if (endpoint === 'supported') return okx.ready ? Response.json({ data: SUPPORTED }) : new Response('{}', { status: 401 });
-  if (endpoint === 'verify') return Response.json({ data: { isValid: true, payer: PAYER } });
-  return Response.json({ data: { success: true, status: 'success', transaction: `0x${'ab'.repeat(32)}`, network: 'eip155:196', payer: PAYER } });
+  const answer = await okx[endpoint as keyof typeof okx](new URLSearchParams(query).get('txHash') ?? '');
+  return answer instanceof Response ? answer : Response.json({ data: answer });
 }
 
 // ─── the app under test ───
@@ -82,6 +92,8 @@ interface Sent {
   /** The path, in place of the tool's own. */
   path?: string;
   base?: string;
+  /** Changes a payment before it is sent. */
+  payment?: (payment: Page) => Page;
 }
 interface Answer { status: number; headers: Headers; header: string; page: Page; body: Page; text: string }
 
@@ -98,15 +110,15 @@ async function send(method: string, tool: string, { input, query, headers = {}, 
 }
 
 /** Pay the terms on the route's own page. */
-async function pay(method: Method, tool: string, sent: Sent = {}): Promise<Answer> {
+async function pay(method: Method, tool: string, { payment = (same) => same, ...sent }: Sent = {}): Promise<Answer> {
   const { page } = await send(method, tool);
-  const signature = encodePaymentSignatureHeader({
+  const signature = encodePaymentSignatureHeader(payment({
     x402Version: 2, resource: page.resource, accepted: page.accepts[0],
     payload: {
       signature: `0x${'11'.repeat(65)}`,
       authorization: { from: PAYER, to: PAYTO, value: page.accepts[0].amount, validAfter: '0', validBefore: '99999999999', nonce: `0x${randomBytes(32).toString('hex')}` },
     },
-  } as never);
+  }) as never);
   asked.length = 0;
   return send(method, tool, { ...sent, headers: { ...sent.headers, 'payment-signature': signature } });
 }
@@ -125,8 +137,9 @@ beforeAll(async () => {
 beforeEach(() => {
   asked.length = 0;
   lines.length = 0;
-  okx.ready = true;
+  Object.assign(okx, HEALTHY);
   spy.callTool.mockClear();
+  _resetRefusalCounterForTest();
 });
 afterAll(async () => {
   await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
@@ -396,7 +409,7 @@ describe('AC2.6 — never stored, never free, and no query value written', () =>
   });
 
   it('every answer is marked not to be stored', async () => {
-    okx.ready = false;
+    okx.supported = outage;
     const dark = await mounted(LIVE);
     const stub = await mounted({ OKX_AI_ENABLED: 'true' });
     const answers = {
@@ -450,5 +463,178 @@ describe('AC2.7 — the page without the SDK in front', () => {
       expect(stub.page).toEqual(marked(real.page));
       expect(stub.body).toEqual(marked(real.body));
     }
+  });
+});
+
+/** The counts a test left, without their day. */
+const counted = () => _pendingRefusalsForTest().map(({ day: _day, ...row }) => row);
+/** One of them. No field holds who paid, from where, or what was sent. */
+const refusal = (reason: string, parameter: string, value: string, count = 1, tool = 'get_trade_call') =>
+  ({ reason, tool, parameter, value, keyed: false, callerKey: '<none>', count });
+const BTC = { input: { coin: 'BTC' } };
+
+describe('AC3.1 — a refused payment is one count', () => {
+  it.each<[string, () => unknown, string | undefined, string]>([
+    ['by its reason code', () => ({ isValid: false, invalidReason: 'insufficient_funds', payer: PAYER }), 'insufficient_funds', 'insufficient_funds'],
+    ['by a sentence', () => ({ isValid: false, invalidReason: `${PAYER} has no funds` }), `${PAYER} has no funds`, '<other>'],
+    ['without a reason', () => ({ isValid: false }), undefined, '<none>'],
+    ['by an outage', outage, 'OKX verify failed: 500', '<other>'],
+  ])('refused %s: the page is whole and gives the reason', async (_how, verify, reason, value) => {
+    okx.verify = verify;
+    for (const method of BOTH) {
+      const { status, page, body } = await pay(method, 'get_trade_call', BTC);
+      const unpaid = await send(method, 'get_trade_call', BTC);
+      expect(status).toBe(402);
+      expect([page.error, body.error]).toEqual([reason, reason]);
+      expect([without(page, 'error'), without(body, 'error')]).toEqual([without(unpaid.page, 'error'), without(unpaid.body, 'error')]);
+    }
+    expect(counted()).toEqual([refusal('okx_verify_refused', 'payment', value, 2)]);
+    expect(spy.callTool).not.toHaveBeenCalled();
+  });
+
+  it('a payment of other terms than ours counts too: OKX is not asked about it', async () => {
+    const { status, page } = await pay('POST', 'get_trade_call', { ...BTC, payment: (ours) => ({ ...ours, accepted: { ...ours.accepted, amount: '1' } }) });
+    expect([status, page.error, asked]).toEqual([402, 'No matching payment requirements', []]);
+    expect(counted()).toEqual([refusal('okx_verify_refused', 'payment', '<other>')]);
+  });
+
+  it.each<[string, () => unknown, string]>([
+    ['refused by its reason code', () => ({ success: false, status: 'failed', errorReason: 'insufficient_funds' }), 'insufficient_funds'],
+    ['refused without a reason', () => ({ success: false }), '<none>'],
+    ['timed out before it had a transaction', () => ({ success: false, status: 'timeout' }), 'timeout'],
+    ['lost to an outage', outage, '<other>'],
+  ])('a settle %s', async (_how, settle, value) => {
+    okx.settle = settle;
+    for (const method of BOTH) {
+      const { status, body } = await pay(method, 'get_trade_call', BTC);
+      expect([status, body, asked]).toEqual([402, {}, ['verify', 'settle']]);
+    }
+    expect(counted()).toEqual([refusal('okx_settle_failed', 'payment', value, 2)]);
+  });
+
+  // The name is ours or `<other>`. Every value a caller chose holds `zz91`.
+  it.each([
+    ['get_trade_call', 'timeframe=4h', 'coin'],
+    ['get_trade_call', 'coin=BTC&timeframe=zz91', 'timeframe'],
+    ['get_trade_call', 'timeframe=zz91', 'coin'],
+    ['get_trade_call', 'coin=BTC&symbol=zz91', '<other>'],
+    ['pre_trade_check', 'coin=BTC&side=long&sizeUsd=100&rules={"zz91":1}', 'rules'],
+    ['pre_trade_check', 'coin=BTC&side=long&sizeUsd=zz91', 'sizeUsd'],
+  ])('an input refused after a good payment: %s?%s', async (tool, query, parameter) => {
+    expect((await pay('GET', tool, { query })).status).toBe(400);
+    expect(counted()).toEqual([refusal('okx_input_refused', parameter, '<none>', 1, tool)]);
+  });
+
+  it('a body we could not read is an input refused, of no name', async () => {
+    expect((await pay('POST', 'get_trade_call', { ...BTC, headers: { 'content-type': 'text/plain' } })).status).toBe(400);
+    expect(counted()).toEqual([refusal('okx_input_refused', '<other>', '<none>')]);
+  });
+
+  it.each<[string, number, Page, string | null]>([
+    ['a coin nobody lists', 404, { code: 'coin_not_listed', coin: 'ZZ91' }, 'coin'],
+    ['a venue it does not price', 400, { code: 'venue_not_supported', requested: ['ZZ91'] }, 'exchanges'],
+    ['a rule it names', 400, { code: 'invalid_parameter', param: 'rules.maxLeverage' }, 'rules'],
+    ['an input we do not declare', 400, { code: 'invalid_parameter', param: 'zz91' }, '<other>'],
+    ['something it does not name', 400, { code: 'zz91' }, '<other>'],
+    ['no data, which is no fault of an input', 503, { code: 'data_unavailable' }, null],
+  ])('a tool that refuses %s', async (_what, status, payload, parameter) => {
+    spy.callTool.mockResolvedValueOnce({ ok: false, kind: 'refused', http: { status }, payload } as never);
+    const answer = await pay('POST', 'pre_trade_check', { input: example('pre_trade_check') });
+    expect([answer.status, answer.body, asked]).toEqual([status, payload, ['verify']]);
+    expect(counted()).toEqual(parameter ? [refusal('okx_input_refused', parameter, '<none>', 1, 'pre_trade_check')] : []);
+  });
+
+  it("the tool is the route's, in any spelling, whatever the payment names", async () => {
+    const other = { url: okxListing('scan_funding_arb')!.endpoint, description: 'scan_funding_arb', mimeType: 'application/json' };
+    const sent: Sent = { path: '/A2MCP/Get_Trade_Call/', payment: (ours) => ({ ...ours, resource: other }) };
+    await pay('GET', 'get_trade_call', sent);
+    okx.settle = () => ({ success: false, errorReason: 'reverted' });
+    await pay('GET', 'get_trade_call', { ...BTC, ...sent });
+    okx.verify = () => ({ isValid: false, invalidReason: 'expired' });
+    await pay('GET', 'get_trade_call', { ...BTC, ...sent });
+    expect(counted()).toEqual([
+      refusal('okx_input_refused', 'coin', '<none>'), refusal('okx_settle_failed', 'payment', 'reverted'), refusal('okx_verify_refused', 'payment', 'expired'),
+    ]);
+  });
+
+  it('nothing else counts: no payment, one nobody can read, an answer paid for or sampled, a tool that failed, the stub', async () => {
+    const statuses = [];
+    for (const method of BOTH) {
+      statuses.push((await send(method, 'get_trade_call', BTC)).status);
+      statuses.push((await send(method, 'get_trade_call', { ...BTC, headers: { 'payment-signature': 'forged' } })).status);
+      statuses.push((await pay(method, 'get_trade_call', BTC)).status);
+    }
+    okx.settle = () => ({ success: false, sampling: true });
+    statuses.push((await pay('POST', 'get_trade_call', BTC)).status);
+    spy.callTool.mockResolvedValueOnce({ ok: false, kind: 'threw', error: new Error('down') } as never);
+    statuses.push((await pay('POST', 'get_trade_call', BTC)).status);
+    const base = await mounted({ OKX_AI_ENABLED: 'true' });
+    statuses.push((await send('POST', 'get_trade_call', { base, input: { timeframe: '4h' }, headers: { 'x-payment': 'any' } })).status);
+    expect(statuses).toEqual([402, 402, 200, 402, 402, 200, 200, 500, 400]);
+    expect(counted()).toEqual([]);
+  });
+});
+
+describe('AC3.2 — a settle OKX is slow to confirm', () => {
+  const silent = () => new Promise(() => {});
+  const statusReads = () => asked.filter((endpoint) => endpoint === 'settle/status').length;
+  const timedOut = (transaction: string) => () => ({ success: false, status: 'timeout', transaction, network: 'eip155:196' });
+  beforeEach(() => {
+    // Sockets, and whatever else a request needs, stay on the real clock.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    okx.settle = timedOut(TX);
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Pay, and stop where OKX has first been asked how that settle ended. */
+  async function paying(method: Method, isAsked = () => statusReads() > 0): Promise<{ paid: Promise<Answer> }> {
+    const paid = pay(method, 'get_trade_call', BTC);
+    while (!isAsked()) await new Promise((resolve) => { setImmediate(resolve); });
+    return { paid };
+  }
+
+  it.each(BOTH)('%s: confirmed after 8 seconds, the buyer gets the answer', async (method) => {
+    let confirmed: Promise<unknown> | undefined;
+    okx['settle/status'] = () => (confirmed ??= new Promise((resolve) => { setTimeout(() => resolve({ success: true, status: 'success' }), 8_000); }));
+    const { paid } = await paying(method);
+    await vi.advanceTimersByTimeAsync(8_000);
+    const { status, body } = await paid;
+    expect({ status, body }).toEqual({ status: 200, body: { tool: 'get_trade_signal', ran: true } });
+    expect([statusReads(), counted()]).toEqual([3, []]);
+  });
+
+  it.each(BOTH)('%s: never confirmed, it is refused and counted after 10 seconds', async (method) => {
+    okx['settle/status'] = silent;
+    const { paid } = await paying(method);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(counted()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(counted()).toEqual([refusal('okx_settle_failed', 'payment', 'timeout')]);
+    const { status, body } = await paid;
+    expect({ status, body }).toEqual({ status: 402, body: {} });
+    expect(statusReads()).toBe(4);
+  });
+
+  it.each([['transaction_reverted', 'transaction_reverted'], [undefined, '<none>']])('failed after all (%s), it is refused at once and counted by that reason', async (errorReason, value) => {
+    okx['settle/status'] = () => ({ success: false, status: 'failed', errorReason });
+    const { paid } = await paying('POST');
+    expect((await paid).status).toBe(402);
+    expect([statusReads(), counted()]).toEqual([1, [refusal('okx_settle_failed', 'payment', value)]]);
+  });
+
+  it('two buyers at once: each is counted by its own reason', async () => {
+    const other = `0x${'cd'.repeat(32)}`;
+    const reads: string[] = [];
+    okx['settle/status'] = (tx) => {
+      reads.push(tx);
+      return tx === TX ? silent() : { success: false, status: 'failed', errorReason: 'transaction_reverted' };
+    };
+    const waiting = await paying('POST');
+    okx.settle = timedOut(other);
+    const failed = await paying('GET', () => reads.includes(other));
+    expect((await failed.paid).status).toBe(402);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await waiting.paid).status).toBe(402);
+    expect(counted()).toEqual([refusal('okx_settle_failed', 'payment', 'transaction_reverted'), refusal('okx_settle_failed', 'payment', 'timeout')]);
   });
 });

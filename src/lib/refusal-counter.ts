@@ -5,11 +5,13 @@
  * deploy loses, and an enum refusal (a 15m timeframe, a venue we do not accept) left no record at all: zod refuses it
  * inside the SDK, so no handler runs and request_log never sees it. Demand we refuse is demand data, so it is kept.
  *
- * ONE ENTRY, FOUR CALLERS. `recordRefusal` is called from:
+ * ONE ENTRY, FIVE CALLERS. `recordRefusal` is called from:
  *   - `strictToolInput` (src/index.ts): `invalid_enum_value` from an observer on each enum leaf of the shape, and
  *     `unrecognized_keys` from the object's errorMap (its stdout line stays);
  *   - the pipeline's timeframe admission (src/lib/tool-call-pipeline.ts): `timeframe_admission`;
- *   - `recordNonPublicVenue` (src/lib/non-public-venue-counter.ts): `non_public_venue` (its stdout line stays).
+ *   - `recordNonPublicVenue` (src/lib/non-public-venue-counter.ts): `non_public_venue` (its stdout line stays);
+ *   - the okx.ai rail (src/lib/okx-a2mcp.ts): `okx_verify_refused` for a payment OKX refused, `okx_settle_failed` for one
+ *     that did not settle, `okx_input_refused` for an input refused after OKX had verified the payment.
  * A non-public venue on MCP therefore lands twice, under two reasons: once as `non_public_venue` from the POST layer
  * and once as `invalid_enum_value` from the SDK's zod refusal of the same argument. Each reason counts each call once.
  *
@@ -27,7 +29,10 @@
  *   - `value` is stored only as ≤ 16 chars of [A-Za-z0-9_.:-], else `<other>` — by STRUCTURE, not by vendor prefix:
  *     a refused timeframe, venue or regime fits; a 32-char customer key (`av_live_`/`av_free_` + 24 hex) or any longer
  *     secret cannot. An `unrecognized_keys` refusal never keeps the value at all: the unknown key's NAME is the demand
- *     datum, and its value is whatever the caller put there (often its own API key).
+ *     datum, and its value is whatever the caller put there (often its own API key). A refused okx.ai payment keeps the
+ *     facilitator's reason code: lower-case words joined by `_` (letters only, each ≤ 16, ≤ 64 in all) or ≤ 6 digits, else
+ *     `<other>`, and `<none>` when it gave none. No wallet, signature or IP address has that form. A refused okx.ai input
+ *     keeps no value.
  *   - `tool`, `parameter` and `caller_key` are stored only as ≤ 32 chars of [A-Za-z0-9_.:-], else `<other>`; an absent
  *     caller key is `<none>`.
  *   - at most 10,000 distinct keys per UTC day; every later new key folds into ONE `<overflow>` row for that day.
@@ -44,15 +49,17 @@
 import { z } from 'zod';
 import { dbQuery, isPgBackend } from './performance-db.js';
 
-export type RefusalReason = 'invalid_enum_value' | 'unrecognized_keys' | 'timeframe_admission' | 'non_public_venue';
+export type RefusalReason =
+  | 'invalid_enum_value' | 'unrecognized_keys' | 'timeframe_admission' | 'non_public_venue'
+  | 'okx_verify_refused' | 'okx_settle_failed' | 'okx_input_refused';
 
 export interface RefusalRecord {
   reason: RefusalReason;
   /** The served tool name. */
   tool: string;
-  /** The refused parameter — for `unrecognized_keys`, the unknown key itself. */
+  /** The refused parameter — for `unrecognized_keys`, the unknown key itself; for a refused payment, `payment`. */
   parameter: string;
-  /** The refused value as the caller sent it; bounded before it is kept. */
+  /** The refused value as the caller sent it, or a refused payment's reason code; bounded before it is kept. */
   value: unknown;
   /** The request carried an API key. */
   keyed: boolean;
@@ -65,6 +72,7 @@ const FLUSH_INTERVAL_MS = 60_000;
 const UPSERT_CHUNK_ROWS = 500;
 const BOUNDED = /^[A-Za-z0-9_.:-]{1,32}$/;
 const VALUE_BOUNDED = /^[A-Za-z0-9_.:-]{1,16}$/;
+const REASON_CODE = /^(?=.{1,64}$)[a-z]{1,16}(?:_[a-z]{1,16})*$|^\d{1,6}$/;
 const OTHER = '<other>';
 const NONE = '<none>';
 const OVERFLOW = '<overflow>';
@@ -96,6 +104,16 @@ function bounded(v: unknown, re: RegExp = BOUNDED): string {
   return s !== null && re.test(s) ? s : OTHER;
 }
 
+/** What a row keeps of `value`. */
+function keptValue({ reason, value }: RefusalRecord): string {
+  if (reason === 'unrecognized_keys') return OTHER;
+  if (reason === 'okx_input_refused') return NONE;
+  if (reason === 'okx_verify_refused' || reason === 'okx_settle_failed') {
+    return value == null || value === '' ? NONE : bounded(value, REASON_CODE);
+  }
+  return bounded(value, VALUE_BOUNDED);
+}
+
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const keyOf = (r: Omit<Row, 'count'>): string =>
   JSON.stringify([r.day, r.reason, r.tool, r.parameter, r.value, r.keyed, r.callerKey]);
@@ -103,7 +121,7 @@ const overflowOf = (day: string): Omit<Row, 'count'> =>
   ({ day, reason: OVERFLOW, tool: OVERFLOW, parameter: OVERFLOW, value: OVERFLOW, keyed: false, callerKey: OVERFLOW });
 
 /**
- * Count one refused input. Synchronous, never throws, never awaits — safe inside zod's parse and on any serving path.
+ * Count one refusal. Synchronous, never throws, never awaits — safe inside zod's parse and on any serving path.
  */
 export function recordRefusal(r: RefusalRecord, nowMs: number = Date.now()): void {
   try {
@@ -114,7 +132,7 @@ export function recordRefusal(r: RefusalRecord, nowMs: number = Date.now()): voi
       reason: bounded(r.reason),
       tool: bounded(r.tool),
       parameter: bounded(r.parameter),
-      value: r.reason === 'unrecognized_keys' ? OTHER : bounded(r.value, VALUE_BOUNDED),
+      value: keptValue(r),
       keyed: r.keyed === true,
       callerKey: r.callerKey == null || r.callerKey === '' ? NONE : bounded(r.callerKey),
     };

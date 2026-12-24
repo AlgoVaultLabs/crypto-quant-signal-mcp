@@ -13,6 +13,9 @@
  *   OPS-A2MCP-PRE-TRADE-CHECK-W1: its settle-status read has a time limit. What the buyer then gets is
  *   AC1.5 in tests/unit/okx-a2mcp-pre-trade-check.test.ts.
  *
+ *   OPS-A2MCP-PAYMENT-PAGE-W1 AC3.2: on the live rail's times one status call asks until OKX says how the settle
+ *   ended. What the buyer then gets is AC3.2 in tests/unit/okx-a2mcp-payment-page.test.ts.
+ *
  * A settle here reaches the ledger hook, so the file has its own in-memory ledger: never the
  * developer's, never CI's Postgres. What the hook writes is tests/unit/x402-paid-call-ledger.test.ts.
  */
@@ -220,6 +223,49 @@ describe('SamplingAwareFacilitator — a settle-status read that never answers i
     const want = await read().catch((e: Error) => e.message);
     const { wrapper } = over(read);
     expect(await wrapper.getSettleStatus(TX).catch((e: Error) => e.message)).toEqual(want);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('SamplingAwareFacilitator — one status call asks until OKX says success or failed', () => {
+  const TX = `0x${'ab'.repeat(32)}`;
+  const SUCCESS = { success: true, status: 'success', transaction: TX };
+  const PENDING = { success: true, status: 'pending', transaction: TX };
+  const TIME_UP = 'no settle status within 10000 ms';
+  type Read = () => unknown;
+  const silent: Read = () => new Promise(() => {});
+  const failing: Read = async () => { throw new Error('OKX getSettleStatus failed: 500'); };
+  const says = (answer: unknown, after?: number): Read => async () => {
+    if (after) await new Promise((resolve) => { setTimeout(resolve, after); });
+    return answer;
+  };
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  // what OKX does, its reads in turn, when each was asked, when the call ended, and with what
+  it.each<[string, Read[], number[], number, unknown]>([
+    ['nothing answers', [silent, silent, silent, silent], [0, 3_000, 6_000, 9_000], 10_000, TIME_UP],
+    ['the first read answers after 8 seconds', [says(SUCCESS, 8_000), silent, silent], [0, 3_000, 6_000], 8_000, SUCCESS],
+    ['a later read answers before the first', [says(PENDING, 9_500), says(SUCCESS, 500)], [0, 3_000], 3_500, SUCCESS],
+    ['pending twice, then success', [says(PENDING), says(PENDING), says(SUCCESS)], [0, 3_000, 6_000], 6_000, SUCCESS],
+    ['pending under success: false is not a failure', [says({ success: false, status: 'pending' }), says(SUCCESS)], [0, 3_000], 3_000, SUCCESS],
+    ['two fields that disagree are no answer', [says({ success: false, status: 'success' }), says(SUCCESS)], [0, 3_000], 3_000, SUCCESS],
+    ['a read that throws, one that fails, an error envelope, then success', [() => { throw new Error('no client'); }, failing, says({ code: '50011', msg: 'Too Many Requests', data: null }), says(SUCCESS)], [0, 3_000, 6_000, 9_000], 9_000, SUCCESS],
+    ['an empty answer, then success', [says(null), says(undefined), says('ok'), says(SUCCESS)], [0, 3_000, 6_000, 9_000], 9_000, SUCCESS],
+    ['failed, however `success` reads', [says({ success: true, status: 'failed', errorReason: 'insufficient_funds' })], [0], 0, { success: false, status: 'failed', errorReason: 'insufficient_funds' }],
+    ['failed without a status', [says({ success: false })], [0], 0, { success: false }],
+    ['only pending: its last answer', [says(PENDING), says(PENDING), says(PENDING), says(PENDING)], [0, 3_000, 6_000, 9_000], 9_000, PENDING],
+    ['only failures: the last one', [failing, failing, failing, failing], [0, 3_000, 6_000, 9_000], 9_000, 'OKX getSettleStatus failed: 500'],
+  ])('%s', async (_what, reads, askedAt, endedAt, end) => {
+    const from = Date.now();
+    const asked: number[] = [];
+    const ends: unknown[] = [];
+    const inner = { getSettleStatus: (tx: string) => { expect(tx).toBe(TX); asked.push(Date.now() - from); return reads[asked.length - 1]!(); } };
+    const ended = (how: unknown) => { ends.push([Date.now() - from, how]); };
+    new SamplingAwareFacilitator(inner as never, 3_000, 10_000).getSettleStatus(TX).then(ended, (error: Error) => ended(error.message));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect({ asked, ends }).toEqual({ asked: askedAt, ends: [[endedAt, end]] });
     expect(vi.getTimerCount()).toBe(0);
   });
 });

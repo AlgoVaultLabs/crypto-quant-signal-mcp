@@ -13,12 +13,15 @@
  *     kept (its NAME is the datum — a customer key passed as an argument must not land in the table); tool, parameter
  *     and caller_key are ≤ 32 chars; ≤ 10,000 distinct keys per UTC day, then <overflow> — the flush reads the day's
  *     rows first and admits only what is left of the 10,000, so a restart never grants a fresh 10,000;
+ *   - the okx.ai rail's three reasons (OPS-A2MCP-PAYMENT-PAGE-W1 CH3) keep a reason code and nothing else, and the
+ *     15-minute owed read, which counts refused timeframes in this table, counts none of them;
  *   - 058 IS the ensure, applies up → down → up, its aoe_readonly GRANT is guarded, and aoe_readonly can read the table;
  *   - the refusal text and the enum leaves' behaviour are unchanged by the observer.
  *
  * PGlite runs PostgreSQL 18; production runs 16. The SQL is written to 16 (the static guard at the end).
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -90,6 +93,18 @@ const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 const count = async (sql: string): Promise<number> => Number(((await pg.db!.query(sql)).rows[0] as { n: number }).n);
 const tableExists = () => count("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name = 'refusal_counts'");
 const rowsOf = async () => (await pg.db!.query('SELECT day::text AS day, reason, tool, parameter, value, keyed, caller_key, count::int AS count FROM refusal_counts ORDER BY reason, tool, parameter, value')).rows;
+
+/** The query the 15-minute owed read sends to this table for one UTC day, from the script itself. */
+function owedReadSql(day: string): string {
+  const from = Date.parse(day) / 1000;
+  const run = spawnSync('python3', ['-I', '-c', [
+    'import importlib.util as u, sys', "s = u.spec_from_file_location('r', sys.argv[1])", 'm = u.module_from_spec(s)', 's.loader.exec_module(m)',
+    'sys.stdout.write(m.build_bundle(int(sys.argv[2]), int(sys.argv[3])))',
+  ].join('; '), join(ROOT, 'ops/monitoring/owed-read-regime-15m-sampler-trigger.py'), String(from), String(from + 86_399)], { encoding: 'utf8', timeout: 30_000 });
+  expect(run.status, run.stderr).toBe(0);
+  const bundle = run.stdout.split('\n');
+  return bundle[bundle.indexOf("SELECT 'MARK|sec|refusal_counts';") + 1];
+}
 
 let db: PGlite;
 let mcp: { client: { close(): Promise<void>; callTool(a: unknown): Promise<unknown> }; server: { close(): Promise<void> } };
@@ -460,6 +475,60 @@ describe('the bounds hold', () => {
     expect(await count(`SELECT count(*)::int AS n FROM refusal_counts WHERE day = '${yesterday}'`)).toBe(10_001);
     expect(await count(`SELECT count::int AS n FROM refusal_counts WHERE day = '${yesterday}' AND reason = '<overflow>'`)).toBe(2);
     expect(await count(`SELECT count(*)::int AS n FROM refusal_counts WHERE day = '${DAY}'`)).toBe(1);
+  });
+});
+
+// ─────────────────────────────── okx.ai's refused payments ───────────────────────────────
+
+describe("the okx.ai rail's refusals keep a reason code and nothing else", () => {
+  const PAYMENT_REASONS = ['okx_verify_refused', 'okx_settle_failed'] as const;
+  const base = { tool: 'get_trade_call', parameter: 'payment', keyed: false, callerKey: null };
+  const kept = (reason: (typeof PAYMENT_REASONS)[number], value: unknown): string => {
+    _resetRefusalCounterForTest();
+    recordRefusal({ ...base, reason, value });
+    return _pendingRefusalsForTest()[0].value;
+  };
+  const word = (letters: number) => 'w'.repeat(letters);
+
+  it.each(PAYMENT_REASONS)('%s keeps lower-case words joined by _, each ≤ 16, ≤ 64 in all, or ≤ 6 digits', (reason) => {
+    const codes = ['timeout', 'insufficient_funds', 'invalid_exact_evm_payload_signature', word(16), `${word(16)}_${word(16)}_${word(16)}_${word(13)}`, '7', '500011'];
+    for (const code of codes) expect(kept(reason, code), code).toBe(code);
+  });
+
+  it.each(PAYMENT_REASONS)('%s keeps nothing else: <other>, and no code at all is <none>', (reason) => {
+    const wallet = '0x9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c';
+    const others = [
+      word(17), `${word(16)}_${word(16)}_${word(16)}_${word(14)}`, '5000111', '15m', 'No matching payment requirements', 'OKX verify failed: 500',
+      'Insufficient_Funds', 'a__b', '_a', 'a_', 'a-b', 'a.b', 'a b', 'a\n', '-5', '203.0.113.7', '2001:db8::1',
+      wallet, wallet.slice(2), wallet.slice(2, 18), `0x${'ab'.repeat(65)}`, { reason: 'timeout' }, ['timeout'],
+    ];
+    for (const other of others) expect(kept(reason, other), JSON.stringify(other)).toBe('<other>');
+    for (const none of [null, undefined, '']) expect(kept(reason, none), String(none)).toBe('<none>');
+  });
+
+  it('okx_input_refused keeps the input\'s name, never what was sent for it', () => {
+    for (const value of ['btc', 7, { coin: 'btc' }, null]) recordRefusal({ ...base, reason: 'okx_input_refused', parameter: 'coin', value });
+    expect(_pendingRefusalsForTest()).toEqual([
+      { day: DAY, reason: 'okx_input_refused', tool: 'get_trade_call', parameter: 'coin', value: '<none>', keyed: false, callerKey: '<none>', count: 4 },
+    ]);
+  });
+
+  it('the 15-minute owed read counts none of them, whatever they are handed', { timeout: 60_000 }, async () => {
+    const sql = owedReadSql(DAY);
+    const counted = async () => (await db.query<unknown[]>(sql, [], { rowMode: 'array' })).rows[0].map(Number);
+
+    recordRefusal({ reason: 'invalid_enum_value', tool: 'pre_trade_check', parameter: 'timeframe', value: '15m', keyed: false, callerKey: IP });
+    await flushRefusals();
+    const before = await counted();
+    expect(before, 'a refused 15m is what it counts').toEqual([1, 0, 1, 1]);
+    for (const tool of ['scan_market_regimes', 'pre_trade_check']) {
+      for (const reason of [...PAYMENT_REASONS, 'okx_input_refused'] as const) {
+        recordRefusal({ reason, tool, parameter: 'timeframe', value: '15m', keyed: false, callerKey: 'v2:fedcba9876543210' });
+      }
+    }
+    await flushRefusals();
+    expect(await rowsOf()).toHaveLength(7);
+    expect(await counted()).toEqual(before);
   });
 });
 
