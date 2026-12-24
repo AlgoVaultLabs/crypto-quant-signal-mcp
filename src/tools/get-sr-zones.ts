@@ -61,6 +61,8 @@ import { historyPageBars as bitgetHistoryPageBars } from '../lib/adapters/bitget
 import { isTimeframeServedExactly } from '../lib/tf-support.js';
 import { SR_ZONES_TIMEFRAMES, SR_ZONES_VENUES } from '../lib/tool-param-schema.js';
 import { TIMEFRAMES } from '../lib/capabilities.js';
+import { coinNames } from '../lib/coin-name-edge.js';
+import { asCoinName, type CoinName } from '../lib/coin-names.js';
 import { intervalMsFor } from '../lib/candle-guard.js';
 import { TRADE_CALL_CANDLE_COUNT } from '../lib/serving-windows.js';
 import { StaleUpstreamWindowError, TimeframeUnservedError, UpstreamRateLimitError, VenueMarketClosedError, VenueSymbolRefusedError } from '../lib/errors.js';
@@ -149,7 +151,7 @@ interface SrZonesIdentity {
 }
 
 export interface GetSrZonesResponse {
-  coin: string;
+  coin: CoinName;
   venue: SrZonesVenue;
   price: number;
   results: SrZonesTimeframeResult[];
@@ -163,7 +165,7 @@ export type GetSrZonesRefusal =
   | {
       error: 'no_timeframe_served';
       code: 'no_timeframe_served';
-      coin: string;
+      coin: CoinName;
       /** The requested venue (one of SR_ZONES_VENUES on every channel: the schema enum validates it first). */
       venue: string;
       message: string;
@@ -562,11 +564,17 @@ export async function runGetSrZones(
   license: LicenseInfo,
   deps: SrZonesDeps = DEFAULT_SR_ZONES_DEPS,
 ): Promise<GetSrZonesOutcome> {
-  const coin = params.coin.trim().toUpperCase();
+  const typed = params.coin.trim().toUpperCase();
   const timeframes = [...new Set(params.timeframes)];
   // Both channels validate `venue` against SR_ZONES_VENUES first; a venue outside it is served nothing, never another.
   const venue = srZonesVenueOf(params.venue);
   const venueLabel = venue ?? String(params.venue);
+  // OPS-COIN-NAMES-W3: reads and the window cache take the contract's key; everything the caller reads says its name.
+  // The clock below is read in the caller's own turn, so names at hand aren't awaited.
+  const names = coinNames();
+  const contract = venue === null ? null : (names instanceof Promise ? await names : names).find(venue, typed);
+  const key = contract?.key ?? typed;
+  const coin = contract?.name ?? asCoinName(typed);
 
   // 1. Quota wall.
   const entry = checkQuota(license);
@@ -582,7 +590,7 @@ export async function runGetSrZones(
   }
 
   // The venue tick behind the step, read alongside the windows (it is cached for 24 h; see tickWithin).
-  const tickRead = venue === null ? Promise.resolve(null) : readPriceTick(deps, coin, venue);
+  const tickRead = venue === null ? Promise.resolve(null) : readPriceTick(deps, key, venue);
   const servable = venue === null ? [] : srZonesTimeframes(venue);
 
   // 2. Windows, one per timeframe; each failure stays with its timeframe. A timeframe the venue can neither read nor
@@ -599,7 +607,7 @@ export async function runGetSrZones(
       continue;
     }
     try {
-      windows.push({ timeframe, stepMs, window: await windowFor(deps, venue, coin, timeframe, stepMs, plan, pageBars) });
+      windows.push({ timeframe, stepMs, window: await windowFor(deps, venue, key, timeframe, stepMs, plan, pageBars) });
     } catch (err) {
       const reason = unservedReason(err, venue, coin);
       // The status reads the reason through the predicate the docs-samples gate uses: a 503 exactly when it says transient.

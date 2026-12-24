@@ -43,6 +43,8 @@ import {
 import { getRankedUniverse, type RankedAsset } from './rank-metrics.js';
 import { resolveRankBy, type RankBy } from './rank-constants.js';
 import { applyLiquidityFloor, applyRankEcho, type RankEchoFields } from './scan-shared.js';
+import { coinNames, type Contract } from './coin-name-edge.js';
+import { asCoinName, type CoinName } from './coin-names.js';
 import type { OiWindow, OiBasis } from './oi-snapshots.js';
 import type { PromotedVenueId } from './capabilities.js';
 import type { RegimeType } from '../types.js';
@@ -108,7 +110,7 @@ export interface ScanMarketRegimesParams {
 
 /** One public row — the allow-list. */
 export interface RegimeScanRow extends RankEchoFields {
-  coin: string;
+  coin: CoinName;
   regime: string;
   confidence: number;
   trend_strength: string;
@@ -226,18 +228,20 @@ export function regimeAgeBars(row: Pick<RegimeSnapshotRow, 'regime_since_ms'>, a
 
 /**
  * EXPORTED allow-list formatter. Every public field is copied by name — never a spread — and the lens
- * echo is added only through `applyRankEcho`, the one copy of `scan_trade_calls`' echo.
+ * echo is added only through `applyRankEcho`, the one copy of `scan_trade_calls`' echo. The stored row's
+ * `coin` is the contract's key; `name` is what the public row says (OPS-COIN-NAMES-W3).
  */
 export function toRegimeScanRow(
   row: RegimeSnapshotRow,
   asOfMs: number,
   intervalMs: number,
   nowMs: number,
-  ranked?: RankedAsset,
+  ranked: RankedAsset | undefined,
+  name: CoinName,
 ): RegimeScanRow {
   const since = row.regime_since_ms;
   const out: RegimeScanRow = {
-    coin: row.coin,
+    coin: name ?? asCoinName(row.coin), // older tests, which tsc doesn't read, give no name
     regime: row.regime,
     confidence: row.confidence,
     trend_strength: row.trend_strength,
@@ -254,16 +258,20 @@ export function toRegimeScanRow(
 
 const normCoin = (c: string): string => c.trim().toUpperCase();
 
-function byConfidence(a: RegimeScanRow, b: RegimeScanRow): number {
-  return b.confidence - a.confidence || (a.coin < b.coin ? -1 : a.coin > b.coin ? 1 : 0);
+/** A public row beside its contract's key, which the order goes by: a renamed coin keeps its place. */
+interface Keyed { key: string; out: RegimeScanRow }
+
+function byConfidence(a: Keyed, b: Keyed): number {
+  return b.out.confidence - a.out.confidence || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 /** Most recent entry first (smallest age), NULL ages last; ties by confidence, then coin. */
-function byRegimeAge(a: RegimeScanRow, b: RegimeScanRow): number {
-  const an = a.regime_age_bars == null;
-  const bn = b.regime_age_bars == null;
+function byRegimeAge(a: Keyed, b: Keyed): number {
+  const [aAge, bAge] = [a.out.regime_age_bars, b.out.regime_age_bars];
+  const an = aAge == null;
+  const bn = bAge == null;
   if (an !== bn) return an ? 1 : -1;
-  if (!an && !bn && a.regime_age_bars !== b.regime_age_bars) return (a.regime_age_bars as number) - (b.regime_age_bars as number);
+  if (!an && !bn && aAge !== bAge) return (aAge as number) - (bAge as number);
   return byConfidence(a, b);
 }
 
@@ -279,6 +287,7 @@ export async function scanMarketRegimes(
   const { exchange, timeframe } = params;
   const intervalMs = regimeIntervalMs(timeframe);
   const nowMs = deps.now();
+  const names = await coinNames();
 
   const gen = await deps.latestServableGeneration(exchange, timeframe);
   const freshness = regimeGenerationFreshness(gen, timeframe, nowMs, env);
@@ -288,13 +297,20 @@ export async function scanMarketRegimes(
   const byCoin = new Map(rows.map((r) => [r.coin, r]));
 
   // ── Universe: generation ∩ coins ∩ lens top-N, then the liquidity floor ──
-  let candidates: string[] = rows.map((r) => r.coin);
+  // A contract without a usual name is left out, unless it is asked for by the text it has (OPS-COIN-NAMES-W3).
+  const contracts = new Map<string, Contract>();
+  for (const { coin } of rows) {
+    const contract = names.contract(exchange, coin);
+    if (contract.named) contracts.set(coin, contract);
+  }
+  let candidates: string[] = [...contracts.keys()];
   let notFound: string[] | undefined;
   if (params.coins && params.coins.length > 0) {
-    const asked = [...new Set(params.coins.map(normCoin).filter(Boolean))];
-    notFound = asked.filter((c) => !byCoin.has(c));
-    const keep = new Set(asked);
-    candidates = candidates.filter((c) => keep.has(c));
+    const asked = [...new Set(params.coins.map(normCoin).filter(Boolean))].map((typed) => ({ typed, contract: names.find(exchange, typed) }));
+    notFound = asked.filter((a) => !byCoin.has(a.contract.key)).map((a) => a.typed);
+    for (const { contract } of asked) contracts.set(contract.key, contract);
+    const keep = new Set(asked.map((a) => a.contract.key));
+    candidates = rows.map((r) => r.coin).filter((c) => keep.has(c));
   }
 
   const lensNamed = params.rankBy != null && String(params.rankBy).trim() !== '';
@@ -320,24 +336,25 @@ export async function scanMarketRegimes(
   // ── Row filters ──
   const regimeSet = params.regime && params.regime.length > 0 ? new Set<string>(params.regime) : null;
   const classSet = ASSET_CLASS_FILTER[params.assetClass ?? 'all'];
-  const formatted: RegimeScanRow[] = [];
+  const formatted: Keyed[] = [];
   for (const coin of candidates) {
     const row = byCoin.get(coin);
-    if (!row) continue;
+    const contract = contracts.get(coin);
+    if (!row || !contract) continue;
     if (regimeSet && !regimeSet.has(row.regime)) continue;
     if (params.minConfidence != null && !(row.confidence >= params.minConfidence)) continue;
     if (classSet && !classSet.has(row.asset_class)) continue;
     const ranked = lensNamed ? rankMap?.get(coin)?.ranked : undefined;
-    const out = toRegimeScanRow(row, gen.bar_close_ms, intervalMs, nowMs, ranked);
+    const out = toRegimeScanRow(row, gen.bar_close_ms, intervalMs, nowMs, ranked, contract.name);
     if (params.maxRegimeAgeBars != null && !(out.regime_age_bars != null && out.regime_age_bars <= params.maxRegimeAgeBars)) continue;
-    formatted.push(out);
+    formatted.push({ key: coin, out });
   }
 
   // ── Order + page ──
   const sortBy = params.sortBy ?? 'confidence';
   if (sortBy === 'rank' && rankMap) {
     const rm = rankMap;
-    formatted.sort((a, b) => (rm.get(a.coin)?.index ?? Infinity) - (rm.get(b.coin)?.index ?? Infinity));
+    formatted.sort((a, b) => (rm.get(a.key)?.index ?? Infinity) - (rm.get(b.key)?.index ?? Infinity));
   } else if (sortBy === 'regime_age') {
     formatted.sort(byRegimeAge);
   } else {
@@ -345,7 +362,7 @@ export async function scanMarketRegimes(
   }
   const offset = Math.max(0, Math.floor(params.offset ?? 0));
   const limit = Math.min(100, Math.max(1, Math.floor(params.limit ?? REGIME_SCAN_LIMIT_DEFAULT)));
-  const page = formatted.slice(offset, offset + limit);
+  const page = formatted.slice(offset, offset + limit).map((f) => f.out);
 
   return {
     status: 'ok',

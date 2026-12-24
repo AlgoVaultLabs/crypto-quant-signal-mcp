@@ -27,6 +27,7 @@ import { runScript } from '../lib/script-lifecycle.js';
 import { stripExternalUrlsForModeration } from '../lib/forum-post-content.js';
 import { checkForumPost } from '../lib/forum-post-gate.js';
 import { type RenderableScanCall } from '../lib/scan-digest.js';
+import { asCoinName } from '../lib/coin-names.js';
 import { composeMarketInsightPost } from '../lib/market-insight-post.js';
 import { FUNDING_VENUE_LIST_TEXT } from '../lib/funding-venues.js';
 import {
@@ -447,7 +448,7 @@ async function fetchShowcaseSetups(): Promise<{
     for (const c of result.calls ?? []) {
       const verdict = String(c.call ?? '').toUpperCase();
       if (!SETUP_VERDICTS.has(verdict)) continue;
-      const coin = String(c.coin ?? '').toUpperCase();
+      const coin = asCoinName(String(c.coin ?? '').toUpperCase()); // our own answer says the usual name
       const confidence = Number(c.confidence);
       const regime = String(c.regime ?? '');
       // A setup we cannot label or score is not publishable — drop it rather than render

@@ -1,6 +1,7 @@
 import { getAdapter } from '../lib/exchange-adapter.js';
 import { assertVenueNotRetired } from '../lib/venue-store.js';
 import { assertListed } from '../lib/venue-listing.js';
+import { answering, coinNames, type Contract } from '../lib/coin-name-edge.js';
 import { TierLimitReachedError, UpstreamRateLimitError } from '../lib/errors.js';
 import { referralCodeForKey } from '../lib/referral-store.js'; // REFERRAL-INPRODUCT-NUDGE-W1: keyed→code, keyless→null
 import { resolveAssetClass } from '../lib/underlying-type.js';
@@ -39,7 +40,16 @@ export {
 export type { RegimeIndicators, RegimeClassification, RegimeClassifierInputs } from '../lib/market-regime-core.js';
 
 export async function getMarketRegime(input: MarketRegimeInput): Promise<MarketRegimeResult> {
-  const coin = input.coin.toUpperCase();
+  const names = await coinNames();
+  const contract = names.find(input.exchange || 'HL', input.coin.toUpperCase());
+  return answering([contract], () => regimeOf(contract, input));
+}
+
+/** OPS-COIN-NAMES-W3: everything is asked with the contract's key; only the answer says its usual name. */
+async function regimeOf(
+  { exchange, key: coin, name }: Contract,
+  input: Omit<MarketRegimeInput, 'coin' | 'exchange'>,
+): Promise<MarketRegimeResult> {
   const timeframe = input.timeframe || '4h';
   const license = input.license || { tier: 'free' as const, key: null, outcome: 'ABSENT' as const };
 
@@ -86,8 +96,6 @@ export async function getMarketRegime(input: MarketRegimeInput): Promise<MarketR
   // refused inside getCandles below (StaleUpstreamWindowError, the getAdapter seam) and reaches the
   // caller as its structured payload through the pipeline's toolErrorContent.
   const { intervalMs, startTime } = regimeServedFetchWindow(timeframe, Date.now());
-
-  const exchange = input.exchange || 'HL';
 
   // Retired-venue gate (OPS-BITMART-RETIRE-W1 Q3): decline a wound-down venue by name before its
   // dead adapter is touched. get_market_regime has no internal grid path, so this always enforces.
@@ -162,7 +170,7 @@ export async function getMarketRegime(input: MarketRegimeInput): Promise<MarketR
     // no funding_by_venue for pre-IPO (R4)
   } else if (isTradFiAggregate) {
     const venueFunding = await fetchTradFiFundingByVenue(coin);
-    const r = computeTradFiFundingSentiment(coin, venueFunding, isClosedState(session.state));
+    const r = computeTradFiFundingSentiment(name, venueFunding, isClosedState(session.state));
     sentiment = r.sentiment;
     divergenceNote = r.divergenceNote;
     fundingByVenue = buildFundingByVenue(venueFunding);
@@ -251,7 +259,7 @@ export async function getMarketRegime(input: MarketRegimeInput): Promise<MarketR
     },
     suggestion,
     timestamp: Math.floor(Date.now() / 1000),
-    coin,
+    coin: name,
     timeframe,
     // AUTH-THREE-STATE-W1 CH2 — see the note at get-trade-call.ts's return site.
     _algovault: withAuthState(meta, license),

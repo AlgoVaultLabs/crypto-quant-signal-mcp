@@ -44,6 +44,8 @@ import { getRankedUniverse, type RankedAsset } from './rank-metrics.js';
 import { resolveRankBy, type RankBy } from './rank-constants.js';
 import type { OiWindow, OiBasis } from './oi-snapshots.js';
 import { ResultCache } from './result-cache.js';
+import { coinNames, type CoinNames } from './coin-name-edge.js';
+import { asCoinName, type CoinName } from './coin-names.js';
 import type { SignalVerdict, RegimeType, TradeCallResult } from '../types.js';
 import { enrichScanCall } from './scan-digest.js';
 import type { ReceiptFactor } from './receipts.js';
@@ -57,7 +59,7 @@ export const SCAN_EXCHANGES: readonly ScanExchangeId[] = PROMOTED_VENUE_IDS;
 
 /** Public per-coin scan row — allow-listed projection of a trade call. */
 export interface ScanCallItem {
-  coin: string;
+  coin: CoinName;
   timeframe: string;
   exchange: ScanExchangeId;
   call: SignalVerdict;
@@ -142,6 +144,7 @@ export interface ScanTradeCallsParams {
  *  but RETAINS (Option A) the canonical per-coin detail the live scorer always
  *  computes — so the enriched projection needs no recompute. */
 export interface ScanScore {
+  /** The key the scorer was asked with, which ranks and cells go by. Its name joins it in the output. */
   coin: string;
   timeframe: string;
   call: SignalVerdict;
@@ -157,16 +160,16 @@ export interface ScanScore {
   reasoning?: string;
 }
 
-type ScanScorer = (coin: string, timeframe: string, exchange: ScanExchangeId) => Promise<ScanScore>;
+type ScanScorer = (coin: string, timeframe: string, exchange: ScanExchangeId, names: CoinNames) => Promise<ScanScore>;
 
 /**
  * EXPORTED pure formatter (allow-list LAW). Projects a score onto the public
  * `ScanCallItem` shape — explicit field copy, never a spread, so a wider score
  * object can never leak `price` / `indicators` / `reasoning` / `outcome_*`.
  */
-export function toScanCallItem(score: ScanScore, exchange: ScanExchangeId): ScanCallItem {
+export function toScanCallItem(score: ScanScore, exchange: ScanExchangeId, name: CoinName): ScanCallItem {
   return {
-    coin: score.coin,
+    coin: name ?? asCoinName(score.coin), // an older test, which tsc doesn't read, gives no name
     timeframe: score.timeframe,
     exchange,
     call: score.call,
@@ -193,14 +196,14 @@ export function attachRank(item: ScanCallItem, ranked: RankedAsset | undefined):
 }
 
 /** Real scorer — the internal trade-call compute path (skips quota + track record). */
-async function defaultScorer(coin: string, timeframe: string, exchange: ScanExchangeId): Promise<ScanScore> {
+async function defaultScorer(coin: string, timeframe: string, exchange: ScanExchangeId, names: CoinNames): Promise<ScanScore> {
   // Option A (architect-ratified 2026-06-28): ALWAYS compute the canonical detail
   // (includeReasoning:true) — reasoning is cheap deterministic bucket-prose (no LLM)
   // and the cell caches it, so the enriched projection NEVER recomputes. Bare callers
   // simply project it away via toScanCallItem.
-  const r = await getTradeSignal({ coin, timeframe, exchange, includeReasoning: true, internal: true });
+  const r = await getTradeSignal({ coin, timeframe, exchange, includeReasoning: true, internal: true, names });
   return {
-    coin: r.coin,
+    coin,
     timeframe: r.timeframe,
     call: r.call,
     confidence: r.confidence,
@@ -290,6 +293,7 @@ async function getOrComputeCell(
   timeframe: string,
   coin: string,
   scorer: ScanScorer,
+  names: CoinNames,
   snapshotTtlMs: number,
 ): Promise<ScanScore> {
   const skey = `${exchange}:${timeframe}`;
@@ -306,7 +310,7 @@ async function getOrComputeCell(
   if (inflight) return inflight;
 
   const p = (async () => {
-    const score = await scorer(coin, timeframe, exchange);
+    const score = await scorer(coin, timeframe, exchange, names);
     snap!.set(coin, { score, at: Date.now() });
     return score;
   })();
@@ -354,6 +358,7 @@ export async function scanTradeCalls(params: ScanTradeCallsParams): Promise<Scan
   const snapshotTtlMs = envPositiveInt('SCAN_SNAPSHOT_TTL_SEC', 60) * 1000;
   const deadlineMs = envPositiveInt('SCAN_DEADLINE_MS', 30000);
   const scorer = _scorerOverride ?? defaultScorer;
+  const names = await coinNames();
 
   // SCAN-RANKBY-W1: universe selection by lens. `oi` (default) stays on the existing
   // path — byte-identical output + webhook/test parity. Other lenses use the
@@ -403,6 +408,9 @@ export async function scanTradeCalls(params: ScanTradeCallsParams): Promise<Scan
     );
   }
 
+  // OPS-COIN-NAMES-W3: a contract without a usual name is left out until it has one.
+  coins = coins.filter((coin) => names.nameOf(exchange, coin) !== null);
+
   const scanned = coins.length;
 
   const limiter = pLimit(concurrency);
@@ -411,7 +419,7 @@ export async function scanTradeCalls(params: ScanTradeCallsParams): Promise<Scan
   const tasks = coins.map((coin, i) =>
     limiter(async () => {
       try {
-        cells[i] = await getOrComputeCell(exchange, timeframe, coin, scorer, snapshotTtlMs);
+        cells[i] = await getOrComputeCell(exchange, timeframe, coin, scorer, names, snapshotTtlMs);
       } catch (err) {
         // Cell isolation: skip + tally, debug log only — NO Telegram (no-TG-on-completion LAW).
         errors++;
@@ -444,10 +452,11 @@ export async function scanTradeCalls(params: ScanTradeCallsParams): Promise<Scan
   const sliced = ordered.slice(0, limit);
   const rm = rankMap; // const alias so TS narrows inside the .map closure
   const calls: ScanCallItem[] = sliced.map((score) => {
+    const { name } = names.contract(exchange, score.coin);
     const base: ScanCallItem =
       includeReasoning && score.call !== 'HOLD'
-        ? enrichScanCall(score, exchange)
-        : toScanCallItem(score, exchange);
+        ? enrichScanCall(score, exchange, name)
+        : toScanCallItem(score, exchange, name);
     return rm ? attachRank(base, rm.get(score.coin)) : base;
   });
   const eligible_non_hold = calls.filter((c) => c.call !== 'HOLD').length;

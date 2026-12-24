@@ -20,6 +20,7 @@
  */
 
 import type { SignalVerdict, RegimeType } from '../types.js';
+import { asCoinName, type CoinName } from './coin-names.js';
 import { formatReceipts, type ReceiptFactor, type VerdictContext } from './receipts.js';
 // Type-only import — erased at compile, so NO runtime cycle even though
 // trade-call-scanner.ts imports enrichScanCall/renderScanDigestLine from here as values.
@@ -117,6 +118,7 @@ export function scanDigestEventId(subscriptionId: number, cadence: Cadence, nowS
  * enrichment field is optional so a bare / test score is handled gracefully.
  */
 export interface ScanCallSource {
+  /** The contract's key; its usual name comes beside it, from the scan's view of the names. */
   coin: string;
   timeframe: string;
   call: SignalVerdict;
@@ -137,7 +139,7 @@ export interface ScanCallSource {
  * (enrichScanCall is an explicit-copy allow-list, never a spread).
  */
 export interface EnrichedScanCall {
-  coin: string;
+  coin: CoinName;
   timeframe: string;
   exchange: ScanExchangeId;
   call: SignalVerdict;
@@ -162,7 +164,7 @@ export interface EnrichedScanCall {
  * emits (so a new engine factor propagates to every channel's digest for free).
  * Pure: no I/O, no clock, no re-derivation of the verdict.
  */
-export function enrichScanCall(source: ScanCallSource, exchange: ScanExchangeId): EnrichedScanCall {
+export function enrichScanCall(source: ScanCallSource, exchange: ScanExchangeId, name: CoinName): EnrichedScanCall {
   const factors = source.indicators
     ? formatReceipts({
         call: source.call,
@@ -172,7 +174,7 @@ export function enrichScanCall(source: ScanCallSource, exchange: ScanExchangeId)
       }).factors
     : [];
   const out: EnrichedScanCall = {
-    coin: source.coin,
+    coin: name ?? asCoinName(source.coin), // the parity script and older tests, which tsc doesn't read, give no name
     timeframe: source.timeframe,
     exchange,
     call: source.call,

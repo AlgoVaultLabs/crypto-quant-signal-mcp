@@ -17,6 +17,7 @@ import { FUNDING_ADJUST, HURST_ADJUST, SQUEEZE_ADJUST, toScorerParts, deriveRawD
 import { recordScorerInputCapture } from '../lib/scorer-input-capture.js';
 import { classifyAsset, isMemeCoinLiquid, getTop20ByOI } from '../lib/asset-tiers.js';
 import { assertListed } from '../lib/venue-listing.js';
+import { coinNames, type CoinNames } from '../lib/coin-name-edge.js';
 import { TierLimitReachedError, InsufficientCandlesError, TimeframeUnservedError } from '../lib/errors.js';
 import { isTimeframeServed, servedTimeframes, servedCandleStepMs } from '../lib/tf-support.js';
 import { livePriceOf } from '../lib/live-price.js';
@@ -61,6 +62,7 @@ import { applyRoute } from '../lib/aoe-router.js';
 import { compatibleWith } from '../lib/primitive-projection.js';
 
 interface TradeSignalInput {
+  /** The contract's key on `exchange`, never what somebody typed: `routeTradeCall` turns that into a key. */
   coin: string;
   timeframe?: string;
   includeReasoning?: boolean;
@@ -76,6 +78,8 @@ interface TradeSignalInput {
    * External callers never set this.
    */
   internal?: boolean;
+  /** The caller's view of the names; without one the engine takes its own. */
+  names?: CoinNames;
 }
 
 // ── Indicator weights (v1.5) ──
@@ -971,6 +975,9 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   }
 
   const exchange = input.exchange || 'BINANCE';
+  // OPS-COIN-NAMES-W3: `coin` is the key everything below asks and stores with; `name` is what the answer says.
+  const names = input.names ?? await coinNames();
+  const { name } = names.contract(exchange, coin);
 
   // Retired-venue gate (OPS-BITMART-RETIRE-W1 Q3): a request naming a venue that has been wound down
   // is declined BY NAME here, before we touch its adapter — otherwise the call hangs on the dead
@@ -1517,7 +1524,7 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   //    passed rather than re-summed — reconstructing the net from the rows would be a
   //    second derivation of the exact quantity this wave exists to unify.
   const factorLedger = buildFactorLedger({
-    coin,
+    coin: name,
     scores: emittedScores,
     weights: WEIGHTS,
     outcome: { rawScore: liveVerdict.rawScore },
@@ -1551,7 +1558,7 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
     regime,
     reasoning,
     timestamp: Math.floor(Date.now() / 1000),
-    coin,
+    coin: name,
     timeframe,
     // AUTH-THREE-STATE-W1 CH2: stamped at the RETURN, not inside the conditional quota block
     // above — auth is orthogonal to metering and must survive every branch that skips quota.
@@ -1591,14 +1598,14 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   // leaner.
   if (!input.internal) {
     try {
-      const tryNext = await getTryNext({ coin, timeframe }, 3);
+      const tryNext = await getTryNext({ coin, timeframe }, 3, names);
       // v1.10.0: `also_see` is the only cross-asset-leaderboard surface;
       // legacy `try_next` field stripped per spec OUTPUT-SANITIZE-W1 C5.
       if (tryNext.length > 0) {
         result.also_see = tryNext.map(trimToLeaderboardCell);
       }
       if (signal === 'HOLD') {
-        const closest = await getClosestTradeable({ coin, timeframe });
+        const closest = await getClosestTradeable({ coin, timeframe }, names);
         if (closest) result.closest_tradeable = trimToLeaderboardCell(closest);
       }
     } catch (e) {

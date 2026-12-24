@@ -33,6 +33,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import pLimit from 'p-limit';
 import type { GridCell, ExchangeId } from '../types.js';
 import { getTradeSignal } from '../tools/get-trade-call.js';
+import { coinNames, type CoinNames } from './coin-name-edge.js';
 import { UpstreamRateLimitError } from './errors.js';
 import { isShortLivedScript } from './performance-db.js';
 import { runAsBatch } from './upstream-weight-budget.js';
@@ -105,8 +106,12 @@ let circuitOpenUntil: number = 0;
 // could never work across short-lived cron processes (each starts fresh module state
 // → 5 concurrent crons = 5 alerts/min); it is gone with the alert.
 
+/** A cell as the grid keeps it: `coin` is the contract's key on the cell's exchange. Only what `getClosestTradeable` and
+ *  `getTryNext` hand out is a `GridCell`, which says the usual name (OPS-COIN-NAMES-W3). */
+type KeyedCell = Omit<GridCell, 'coin'> & { coin: string };
+
 // ── Module-private state ──
-let cachedSnapshot: GridCell[] | null = null;
+let cachedSnapshot: KeyedCell[] | null = null;
 let cachedAt: number = 0;
 let inflight: Promise<void> | null = null;
 
@@ -216,7 +221,7 @@ const refreshContext = new AsyncLocalStorage<true>();
 
 // Test seam: when set, refresh consults this synthetic scorer instead of the
 // real `getTradeSignal`. Lets tests run deterministically offline.
-type ScorerFn = (coin: string, timeframe: string) => Promise<GridCell | null>;
+type ScorerFn = (coin: string, timeframe: string) => Promise<KeyedCell | null>;
 let _scorerOverride: ScorerFn | null = null;
 
 async function refreshGrid(): Promise<void> {
@@ -235,7 +240,7 @@ async function refreshGrid(): Promise<void> {
     let rateLimitFailures = 0;  // v1.10.2: per-refresh 429 tally
     const tasks = GRID_ASSETS.flatMap((coin) =>
       activeTimeframes.map((timeframe) =>
-        limit(async (): Promise<GridCell | null> => {
+        limit(async (): Promise<KeyedCell | null> => {
           try {
             const override = _scorerOverride;
             if (override) {
@@ -277,7 +282,7 @@ async function refreshGrid(): Promise<void> {
       )
     );
     const results = await Promise.all(tasks);
-    cachedSnapshot = results.filter((c): c is GridCell => c !== null);
+    cachedSnapshot = results.filter((c): c is KeyedCell => c !== null);
     cachedAt = Date.now();
 
     // SHADOW-SEED-W1: record this refresh's duration; trip the slow-grid
@@ -365,7 +370,7 @@ export async function refreshGridIfStale(): Promise<void> {
 }
 
 /**
- * Returns the full pre-computed grid snapshot.
+ * Returns the full pre-computed grid snapshot, each cell under its contract's key.
  *
  * OPS-GRID-PROCESS-BOUNDARY-W1: server-only + stale-while-revalidate.
  *   • Short-lived cron/seed/backfill procs (R1) serve cache-or-empty, never refresh.
@@ -380,7 +385,7 @@ export async function refreshGridIfStale(): Promise<void> {
  * Detection is via `AsyncLocalStorage` so parallel non-re-entrant callers
  * during an in-flight refresh fall through to the inflight-wait path.
  */
-export async function getGridSnapshot(): Promise<GridCell[]> {
+export async function getGridSnapshot(): Promise<KeyedCell[]> {
   if (refreshContext.getStore() === true) {
     return cachedSnapshot ?? [];
   }
@@ -405,13 +410,18 @@ export async function getGridSnapshot(): Promise<GridCell[]> {
   return cachedSnapshot ?? [];
 }
 
+/** The cell under its coin's usual name, for an answer. */
+const named = (cell: KeyedCell, names: CoinNames): GridCell =>
+  ({ ...cell, coin: names.contract(cell.exchange, cell.coin).name });
+
 /**
  * Returns the single highest-confidence non-HOLD cell from the grid,
  * excluding the given (coin, timeframe) key. Returns `null` when no
  * non-HOLD cell is available.
  */
 export async function getClosestTradeable(
-  exclude: { coin: string; timeframe: string }
+  exclude: { coin: string; timeframe: string },
+  names?: CoinNames,
 ): Promise<GridCell | null> {
   const snapshot = await getGridSnapshot();
   const candidates = snapshot.filter(
@@ -420,9 +430,8 @@ export async function getClosestTradeable(
       !(cell.coin === exclude.coin && cell.timeframe === exclude.timeframe)
   );
   if (candidates.length === 0) return null;
-  return candidates.reduce((best, cell) =>
-    cell.confidence > best.confidence ? cell : best
-  );
+  const best = candidates.reduce((a, cell) => (cell.confidence > a.confidence ? cell : a));
+  return named(best, names ?? await coinNames());
 }
 
 /**
@@ -431,9 +440,11 @@ export async function getClosestTradeable(
  */
 export async function getTryNext(
   exclude: { coin: string; timeframe: string },
-  n: number = 3
+  n: number = 3,
+  names?: CoinNames,
 ): Promise<GridCell[]> {
   const snapshot = await getGridSnapshot();
+  const view = names ?? await coinNames();
   return snapshot
     .filter(
       (cell) =>
@@ -441,7 +452,8 @@ export async function getTryNext(
         !(cell.coin === exclude.coin && cell.timeframe === exclude.timeframe)
     )
     .sort((a, b) => b.confidence - a.confidence)
-    .slice(0, n);
+    .slice(0, n)
+    .map((cell) => named(cell, view));
 }
 
 // ── Test seams ──
@@ -449,7 +461,7 @@ export async function getTryNext(
 // They exist so tests can inject deterministic state without going through
 // the real scorer (which hits live exchange APIs).
 
-export function _setSnapshotForTest(cells: GridCell[] | null, nowMs?: number): void {
+export function _setSnapshotForTest(cells: KeyedCell[] | null, nowMs?: number): void {
   cachedSnapshot = cells;
   cachedAt = nowMs ?? Date.now();
 }

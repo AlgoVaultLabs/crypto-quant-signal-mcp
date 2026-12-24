@@ -16,6 +16,7 @@
  */
 import { resolveMarketRoute, type MarketRoute } from '../lib/market-route.js';
 import { isEquityUniverseSymbol } from '../lib/equities/equity-universe-membership.js';
+import { answering, coinNames } from '../lib/coin-name-edge.js';
 import { getTradeSignal } from './get-trade-call.js';
 import { getEquityCall } from '../lib/equities/equity-tool-formatters.js';
 import type { ExchangeId, LicenseInfo } from '../types.js';
@@ -52,13 +53,19 @@ export async function routeTradeCall(
     return { route, result };
   }
 
-  // Perp engine — the resolved route always carries a concrete venue + timeframe.
-  const result = await getTradeSignal({
-    coin,
+  // Perp engine — the resolved route always carries a concrete venue + timeframe. It is asked with the key of the
+  // contract the text means there; the equity engine above takes the ticker as typed (OPS-COIN-NAMES-W3).
+  const venue = route.exchange!;
+  const names = await coinNames();
+  const contract = names.find(venue, coin);
+  const result = await answering([contract], () => getTradeSignal({
+    coin: contract.key,
     timeframe: route.timeframe,
     includeReasoning: includeReasoning ?? true,
-    exchange: route.exchange,
+    exchange: venue,
     license,
-  });
+    // Text we know no contract of brings no names along: the engine answers under it.
+    names: contract.symbol === null ? undefined : names,
+  }));
   return { route, result };
 }
