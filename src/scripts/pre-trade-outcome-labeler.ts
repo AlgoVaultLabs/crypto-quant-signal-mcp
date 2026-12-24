@@ -30,6 +30,11 @@
  *             reach ref_px·(1 ∓ d)? Last-price touch, as the study; NULL without a distance.
  *   end_px    the last bar's close; high_px / low_px the extremes over the window.
  *
+ * WHICH CONTRACT (OPS-COIN-NAMES-W3). A check stores the coin as it was served, because its receipt's hash covers it.
+ * Since `COIN_NAMES_SINCE` that is the usual name, so `contractKey` turns it into what the decision venue's adapter is
+ * asked with; an older check holds that text itself. While no names can be read, a named check is deferred: read as a
+ * key, `QNT` on OKX would be another asset's candles.
+ *
  * DISPOSITIONS. A check is labelled, or `unlabelable` with its reason, or deferred to the next night:
  * a missing bar or a failed fetch defers until the hold ended 7 days ago, then the check is unlabelable;
  * a check with no decision venue, or a venue the served-step table does not know, is unlabelable at once.
@@ -50,6 +55,7 @@
 import { dbQuery } from '../lib/performance-db.js';
 import { runScript } from '../lib/script-lifecycle.js';
 import { getAdapter } from '../lib/exchange-adapter.js';
+import { COIN_NAMES_SINCE, coinNames } from '../lib/coin-name-edge.js';
 import { runAsBatch, WeightBudgetSkipError } from '../lib/upstream-weight-budget.js';
 import { servedCandleStepMs, SERVED_VENUES } from '../lib/tf-support.js';
 import { isStopRequested, installGracefulStop } from '../lib/graceful-stop.js';
@@ -212,6 +218,9 @@ export interface LabelerDeps {
   candles: (venue: ExchangeId, coin: string, tf: string, fromOpenMs: number, toOpenMs: number, stepMs: number) => Promise<Candle[]>;
   stepMs: (venue: string, tf: string) => number | null;
   stop: () => boolean;
+  /** What the venue is asked with for the coin a check stored at that time. Without it: the stored text. A rejection is
+   *  a failed fetch. */
+  keyOf?: (venue: ExchangeId, coin: string, checkedAtMs: number) => Promise<string>;
 }
 
 export interface LabelerOptions {
@@ -323,7 +332,8 @@ export async function runLabeler(deps: LabelerDeps, opt: LabelerOptions): Promis
     const aged = opt.nowMs - holdEndMs >= UNREADABLE_AFTER_MS;
     let bars: Candle[];
     try {
-      const raw = await deps.candles(c.venue as ExchangeId, c.coin, tf, grid.firstOpenMs, grid.firstOpenMs + (grid.bars - 1) * step, step);
+      const key = deps.keyOf ? await deps.keyOf(c.venue as ExchangeId, c.coin, c.checkedAtMs) : c.coin;
+      const raw = await deps.candles(c.venue as ExchangeId, key, tf, grid.firstOpenMs, grid.firstOpenMs + (grid.bars - 1) * step, step);
       const inWindow = new Map<number, Candle>();
       for (const b of raw) if (b.time >= grid.firstOpenMs && b.time < grid.firstOpenMs + grid.bars * step) inWindow.set(b.time, b);
       bars = [...inWindow.values()].sort((x, y) => x.time - y.time);
@@ -358,6 +368,15 @@ export async function runLabeler(deps: LabelerDeps, opt: LabelerOptions): Promis
   }
   if (cut > 0) return { verdict: 'INDETERMINATE', counts, reason: 'the run was cut short (fetch, budget, time or stop)', firstLabeledAt };
   return { verdict: 'PASS', counts, reason: null, firstLabeledAt };
+}
+
+/** The key of the contract a check stored as `coin` was priced on. Before `since` (seconds) that text is the key. */
+export async function contractKey(venue: ExchangeId, coin: string, checkedAtMs: number, since: number | null = COIN_NAMES_SINCE): Promise<string> {
+  if (since === null || checkedAtMs < since * 1000) return coin;
+  const contract = (await coinNames()).asset(coin, [venue]).on(venue);
+  // `named` without a symbol is the view without names: every text is its own key there.
+  if (!contract || (contract.symbol === null && contract.named)) throw new Error(`no telling which contract of ${venue} is ${coin}`);
+  return contract.key;
 }
 
 /** The live candle source: the venue's own `getCandles`, paged forward from the first open time. */
@@ -395,6 +414,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       candles: fetchWindow,
       stepMs: servedCandleStepMs,
       stop: isStopRequested,
+      keyOf: contractKey,
     },
     {
       nowMs,

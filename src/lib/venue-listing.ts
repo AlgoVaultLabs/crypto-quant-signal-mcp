@@ -11,6 +11,10 @@
  * exchange trades it now. In every other case, a missing or old list and an error of ours included, the call goes
  * through and the exchange answers for itself.
  *
+ * BY ASSET, WHERE THE NAMES TABLE KNOWS IT (`refusalByAsset`, OPS-COIN-NAMES-W3). One stock goes by several texts, and
+ * one text means a stock here and a coin there. So a caller's names say what the coin is and what each exchange calls
+ * it; the lists still give the proof, and the exchanges are named only from there.
+ *
  * NOTHING WAITS. The gate reads memory only. The HTTP server refreshes the lists on a timer
  * (`startVenueListingWarmer`). A local stdio process has none: there, a call that meets an unread list starts the read
  * behind itself and goes through.
@@ -23,6 +27,7 @@ import { HL_MARKET_TTL_MS, listHlMarkets, readHlMarketListing } from './adapters
 import { getTradFiClass, venueNativeName, venueRecord } from './asset-class-detection.js';
 import { processScopedTag } from './caller-tags.js';
 import { PROMOTED_VENUE_IDS } from './capabilities.js';
+import type { CoinNames } from './coin-name-edge.js';
 import { TradFiSymbolUnsupportedOnVenueError } from './errors.js';
 import { lastVenueList, refreshVenueList } from './exchange-universe.js';
 import { isShortLivedScript } from './runtime.js';
@@ -66,38 +71,59 @@ export function readListing(coin: string, exchange: ExchangeId): Listing {
   return { state: list.isTradeable(fields, now) === true ? 'trading' : 'listed', readAt };
 }
 
-interface Refusal { venues: ExchangeId[]; readAt: number }
+interface Refusal { coin: string; venues: ExchangeId[]; readAt: number }
+
+/** `readListing`, noting an exchange whose list it had to do without. */
+function listingOn(coin: string, exchange: ExchangeId, unread: Set<ExchangeId>): Listing {
+  const listing = readListing(coin, exchange);
+  if (listing.state === 'unknown') unread.add(exchange);
+  return listing;
+}
 
 /** THE decision, for the gate and the census alike. Collects the exchanges whose list it had to do without. */
 function refusalOf(coin: string, exchange: ExchangeId, unread: Set<ExchangeId>): Refusal | null {
   if (getTradFiClass(coin, exchange) === null) return null;
-  const listingOn = (venue: ExchangeId): Listing => {
-    const listing = readListing(coin, venue);
-    if (listing.state === 'unknown') unread.add(venue);
-    return listing;
-  };
-  const here = listingOn(exchange);
+  const here = listingOn(coin, exchange, unread);
   if (here.state !== 'absent') return null;
   const venues = PROMOTED_VENUE_IDS.filter((venue) =>
-    getTradFiClass(coin, venue) !== null && listingOn(venue).state === 'trading');
-  return venues.length > 0 ? { venues, readAt: here.readAt } : null;
+    getTradFiClass(coin, venue) !== null && listingOn(coin, venue, unread).state === 'trading');
+  return venues.length > 0 ? { coin, venues, readAt: here.readAt } : null;
+}
+
+/** The same decision for an asset the names table knows; any other is decided by its text. `coin` is the contract's key
+ *  here, or what the caller typed when no contract of this exchange goes by it. An exchange whose list isn't read counts
+ *  as trading what the table, an hour old at most, says it lists. */
+function refusalByAsset(coin: string, exchange: ExchangeId, unread: Set<ExchangeId>, names: CoinNames): Refusal | null {
+  const its = names.assetOf(exchange, coin);
+  const asset = its ?? names.asset(coin, PROMOTED_VENUE_IDS);
+  if (asset.kind === null || asset.kind === '?') return refusalOf(coin, exchange, unread);
+  if (asset.kind === 'coin') return null;
+  const here = listingOn(its ? coin : asset.on(exchange)?.key ?? coin, exchange, unread);
+  if (here.state !== 'absent') return null;
+  const venues = PROMOTED_VENUE_IDS.filter((venue) => {
+    const contract = asset.on(venue);
+    if (venue === exchange || !contract?.symbol) return false;
+    const { state } = listingOn(contract.key, venue, unread);
+    return state === 'trading' || state === 'unknown';
+  });
+  return venues.length > 0 ? { coin: asset.name, venues, readAt: here.readAt } : null;
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Refuses a coin this exchange doesn't trade, naming the exchanges that do; otherwise returns, at once. */
-export function assertListed(coin: string, exchange: ExchangeId): void {
+export function assertListed(coin: string, exchange: ExchangeId, names?: CoinNames): void {
   let refusal: Refusal | null = null;
   try {
     const unread = new Set<ExchangeId>();
-    refusal = refusalOf(coin, exchange, unread);
+    refusal = names ? refusalByAsset(coin, exchange, unread, names) : refusalOf(coin, exchange, unread);
     readBehindTheCall(unread);
   } catch (err) {
     console.warn(`[venue-listing] ${exchange} ${JSON.stringify(coin)}: check failed (${messageOf(err)}), the call goes through`);
   }
   if (refusal) {
     const readDay = new Date(refusal.readAt).toISOString().slice(0, 10);
-    throw new TradFiSymbolUnsupportedOnVenueError(coin, exchange, refusal.venues, readDay);
+    throw new TradFiSymbolUnsupportedOnVenueError(refusal.coin, exchange, refusal.venues, readDay);
   }
 }
 

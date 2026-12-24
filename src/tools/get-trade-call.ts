@@ -995,7 +995,7 @@ export async function getTradeSignal(input: TradeSignalInput): Promise<TradeCall
   // another exchange trades now, is refused here as `TRADFI_SYMBOL_UNSUPPORTED_ON_VENUE` with those exchanges in
   // `suggested_venues`, before any upstream request and before anything is charged. Every other call goes on, and none
   // waits: the lists are read from memory (venue-listing.ts).
-  assertListed(coin, exchange);
+  assertListed(coin, exchange, names);
 
   // Meme coin liquidity gate — reject illiquid micro-caps before wasting API calls.
   // OPS-3M-EXPAND-W1 (2026-05-22): outer `if (exchange === 'HL')` guard REMOVED;

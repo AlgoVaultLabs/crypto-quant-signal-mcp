@@ -49,6 +49,8 @@
 import { z } from 'zod';
 // OPS-AUDIT-REMEDIATION-HIGH-W3 CH2 (SEC-02): the ONE coin identity.
 import { COIN_RE } from '../lib/coin-identity.js';
+import { coinNames, type CoinNames } from '../lib/coin-name-edge.js';
+import type { CoinName } from '../lib/coin-names.js';
 import {
   rankVenues,
   decide,
@@ -90,6 +92,7 @@ import {
   type MarginTierRead,
 } from '../lib/venue-margin-tiers.js';
 import {
+  fundingGroup,
   getVenueUniverseState,
   getMergedFundingSnapshot,
   normalizeVenueFunding,
@@ -285,7 +288,7 @@ export interface PreTradeInputsEcho {
 }
 
 export interface PreTradeCheckResponse {
-  coin: string;
+  coin: CoinName;
   side: string;
   size_usd: number;
   hold_hours: number;
@@ -360,8 +363,8 @@ export interface PreTradeCheckDeps {
   now: () => number;
   retiredVenues: () => Promise<ReadonlySet<string>>;
   venueUniverse: (exchange: ExchangeId) => Promise<VenueUniverseState>;
-  /** The merged funding snapshot, NOT fetching any adapter in `skip`. */
-  fundingSnapshot: (skip: ReadonlySet<string>) => Promise<MergedFundingSnapshot>;
+  /** The merged funding snapshot, NOT fetching any adapter in `skip`, grouped by the assets of `names`. */
+  fundingSnapshot: (skip: ReadonlySet<string>, names?: CoinNames) => Promise<MergedFundingSnapshot>;
   sampledRegimeVenues: () => Promise<readonly string[]>;
   latestServableGeneration: (exchange: string, timeframe: string) => Promise<ServableGeneration | null>;
   readGenerationRow: (exchange: string, timeframe: string, barCloseMs: number, coin: string) => Promise<RegimeSnapshotRow | null>;
@@ -520,7 +523,7 @@ export interface PreTradeVenueCosts {
 }
 
 export interface PreTradeResponseInput {
-  coin: string;
+  coin: CoinName;
   side: string;
   sizeUsd: number;
   holdHours: number;
@@ -684,9 +687,9 @@ function fundingSkipSet(venues: readonly string[], retired: ReadonlySet<string>)
   return new Set<string>([...retired, ...FUNDING_ARB_FETCH_ADAPTERS.filter((a) => !needed.has(a))]);
 }
 
-/** The coin's row in a venue's universe; undefined when not listed or the universe is unreadable. */
-function coinRow(universe: VenueUniverseState, coin: string): ExchangeAsset | undefined {
-  return universe.failed ? undefined : universe.rows.find((r) => r.coin === coin);
+/** A contract's row in its venue's universe; undefined when not listed or the universe is unreadable. */
+function coinRow(universe: VenueUniverseState, key: string | null): ExchangeAsset | undefined {
+  return universe.failed || key === null ? undefined : universe.rows.find((r) => r.coin === key);
 }
 
 /** The venue's reference price for the coin: the top-of-book mid when both quotes are usable, else the mark. */
@@ -697,10 +700,13 @@ function refPrice(row: ExchangeAsset | undefined): number | null {
   return isNum(markPx) && markPx > 0 ? markPx : null;
 }
 
-/** One venue's market input for the coin, from the shared universe + funding snapshot. */
-function venueInput(exchange: ExchangeId, coin: string, universe: VenueUniverseState, funding: MergedFundingSnapshot): VenueMarketInput {
-  const row = coinRow(universe, coin);
-  const fRow = (funding.byCoin.get(coin) ?? []).find((r) => FUNDING_VENUE_META[r.venue]?.exchangeId === exchange);
+/** One venue's market input for the coin's contract there (`key`; null without one), from the shared universe + funding snapshot. */
+function venueInput(
+  exchange: ExchangeId, key: string | null, names: CoinNames, universe: VenueUniverseState, funding: MergedFundingSnapshot,
+): VenueMarketInput {
+  const row = coinRow(universe, key);
+  const fRows = key === null ? undefined : funding.byCoin.get(fundingGroup(names, exchange, key));
+  const fRow = fRows?.find((r) => FUNDING_VENUE_META[r.venue]?.exchangeId === exchange);
   const n = fRow ? normalizeVenueFunding(fRow) : null;
   return {
     exchange,
@@ -728,15 +734,18 @@ interface FreshSnapshot {
 /**
  * The newest servable FRESH snapshot row for the coin at `timeframe`: the `first` venue's (the cheapest), else
  * the next sampled venue's. The regime and sigma reads both walk this way; one rule, `regimeGenerationFreshness`.
+ * Each venue's row is read by the coin's key there, and a venue without one is passed over.
  */
 async function freshSnapshotRow(
-  deps: PreTradeCheckDeps, sampled: readonly string[], coin: string, timeframe: RegimeScanTimeframe, nowMs: number, first: string | null,
+  deps: PreTradeCheckDeps, sampled: readonly string[], keyOn: (exchange: ExchangeId) => string | null, timeframe: RegimeScanTimeframe, nowMs: number, first: string | null,
 ): Promise<FreshSnapshot | null> {
   const order = first && sampled.includes(first) ? [first, ...sampled.filter((v) => v !== first)] : [...sampled];
   for (const venue of order) {
+    const key = keyOn(venue as ExchangeId);
+    if (key === null) continue;
     const gen = await deps.latestServableGeneration(venue, timeframe);
     if (!gen || !regimeGenerationFreshness(gen, timeframe, nowMs).fresh) continue;
-    const row = await deps.readGenerationRow(venue, timeframe, gen.bar_close_ms, coin);
+    const row = await deps.readGenerationRow(venue, timeframe, gen.bar_close_ms, key);
     if (row) return { row, barCloseMs: gen.bar_close_ms, venue };
   }
   return null;
@@ -870,7 +879,8 @@ export async function runPreTradeCheck(
       payload: { error: 'invalid_parameter', code: 'invalid_parameter', param: v.param, message: v.message, suggested_action: v.suggested_action, _algovault: withAuthState(ident(), license) },
     };
   }
-  const { coin, side, sizeUsd, holdHours, timeframe } = v.params;
+  const { side, sizeUsd, holdHours, timeframe } = v.params;
+  const names = await coinNames();
 
   // 2. venue_not_supported — the decision set is fee rows ∩ funding venues − retired.
   const retired = await deps.retiredVenues();
@@ -917,13 +927,24 @@ export async function runPreTradeCheck(
     });
   }
 
+  // The coin once, for every venue (OPS-COIN-NAMES-W3): each look-up below goes by its key on the venue it asks, and
+  // everything the caller reads says its usual name. A contract without one is no contract of the coin, except for text
+  // that no contract goes by: that is asked everywhere as it was typed.
+  const asset = names.asset(v.params.coin, venues);
+  const coin = asset.name;
+  const keyOn = (exchange: ExchangeId): string | null => {
+    const contract = asset.on(exchange);
+    return contract && (contract.named || asset.exchanges.length === 0) ? contract.key : null;
+  };
+  const keys = venues.map(keyOn);
+
   // Gather: one universe read per venue and one merged funding snapshot, all from the shared caches.
   const nowMs = deps.now();
   const [universes, funding] = await Promise.all([
     Promise.all(venues.map((e) => deps.venueUniverse(e))),
-    deps.fundingSnapshot(fundingSkipSet(venues, retired)),
+    deps.fundingSnapshot(fundingSkipSet(venues, retired), names),
   ]);
-  const inputs = venues.map((e, i) => venueInput(e, coin, universes[i], funding));
+  const inputs = venues.map((e, i) => venueInput(e, keys[i], names, universes[i], funding));
 
   // 4. data_unavailable · 5. coin_not_listed
   const feedDown = inputs.every((x) => !x.universeOk || !x.fundingFeedOk);
@@ -967,19 +988,19 @@ export async function runPreTradeCheck(
   const sizeGuardPct = activeLimit(active, 'maxSizePctOf24hVolume');
   const rankInput = { venues: inputs, side, sizeUsd, holdHours, nowMs, sizeMaxFraction: sizeGuardPct / 100 };
   const cheapest = rankVenues(rankInput);
-  const refPxs = venues.map((_, i) => refPrice(coinRow(universes[i], coin)));
+  const refPxs = venues.map((_, i) => refPrice(coinRow(universes[i], keys[i])));
   const sampled = await deps.sampledRegimeVenues();
   const first = cheapest.best?.exchange ?? null;
-  const regimeRead = freshSnapshotRow(deps, sampled, coin, timeframe, nowMs, first);
+  const regimeRead = freshSnapshotRow(deps, sampled, keyOn, timeframe, nowMs, first);
   // v2's own second read. A rejection costs the volatility figures (sigma null; VOLATILITY_UNAVAILABLE when a v2 input
   // was sent), never the served call — like the tier reads below. The regime read is v1's and keeps v1's failure
   // (DECISION-CALL-V2-AUDIT-W1 R3).
   const sigmaRead: Promise<FreshSnapshot | null> = timeframe === SIGMA_TIMEFRAME
     ? regimeRead
-    : freshSnapshotRow(deps, sampled, coin, SIGMA_TIMEFRAME, nowMs, first).catch((): null => null);
+    : freshSnapshotRow(deps, sampled, keyOn, SIGMA_TIMEFRAME, nowMs, first).catch((): null => null);
   const tierReads = Promise.all(cheapest.venues.map((ev, i): Promise<MarginTierRead | null> => (
     leverage !== null && ev.listed === true
-      ? deps.marginTierAt(ev.exchange, coin, sizeUsd, refPxs[i]).catch((): MarginTierRead => ({ rate: null, basis: 'tier_unavailable' }))
+      ? deps.marginTierAt(ev.exchange, keys[i] as string, sizeUsd, refPxs[i]).catch((): MarginTierRead => ({ rate: null, basis: 'tier_unavailable' }))
       : Promise.resolve(null)
   )));
   const [regimeSnap, sigmaSnap, tiers] = await Promise.all([regimeRead, sigmaRead, tierReads]);
@@ -995,10 +1016,10 @@ export async function runPreTradeCheck(
 
   // The decision venue: v1's order behind the rules' key. `rankVenues` is pure, so the re-rank evaluates every
   // venue exactly as `cheapest` did (same index order) and only `best`, its size limit and the split can move.
-  const keys = new Map(cheapest.venues.map((ev, i) => [
+  const preferences = new Map(cheapest.venues.map((ev, i) => [
     ev.exchange, venueRules[i] ? decisionKey(venueRules[i], figures[i].costs.liqDistancePct, leverage !== null) : [],
   ]));
-  const ranking = rankVenues({ ...rankInput, preference: (ev) => keys.get(ev.exchange) ?? [] });
+  const ranking = rankVenues({ ...rankInput, preference: (ev) => preferences.get(ev.exchange) ?? [] });
   const best = ranking.best;
   const decisionIdx = best ? ranking.venues.indexOf(best) : -1;
   const calc = decisionIdx >= 0
@@ -1013,7 +1034,7 @@ export async function runPreTradeCheck(
   const decisionCosts = decisionIdx >= 0 ? figures[decisionIdx].costs : null;
 
   const refVenue = (best?.exchange ?? inputs.find((x) => x.asset !== null)?.exchange ?? venues[0]) as ExchangeId;
-  const assetClass = await deps.resolveAssetClass(coin, refVenue);
+  const assetClass = await deps.resolveAssetClass(keyOn(refVenue) ?? coin, refVenue);
   const session = assetClass === 'UNKNOWN' ? 'UNKNOWN' : classifyUnderlyingSession({ assetClass, at: new Date(nowMs) }).state;
   const priced = new Set<string>(venues);
   const feeRows = VENUE_FEE_ROWS.filter((r) => priced.has(r.exchange));

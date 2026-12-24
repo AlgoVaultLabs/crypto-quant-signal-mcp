@@ -20,12 +20,17 @@
  *
  * NO CYCLE. Imports nothing from `src/tools/**` or `scan-shared.ts` — they read this, never the
  * reverse.
+ *
+ * GROUPED BY ASSET (OPS-COIN-NAMES-W3). The same text means different assets on different exchanges, and one asset goes
+ * by several texts, so the funding snapshot joins by the asset the names table gives; each row says its contract's key.
  */
 import { getAdapter } from './exchange-adapter.js';
 import { fetchVenueUniverse, type ExchangeAsset } from './exchange-universe.js';
 import { coalescedCache } from './coalesced-cache.js';
 import { annualizeFunding } from './rank-constants.js';
 import { FUNDING_VENUE_META, FUNDING_ARB_FETCH_ADAPTERS } from './funding-venues.js';
+import { coinNames } from './coin-name-edge.js';
+import type { CoinNames } from './coin-name-edge.js';
 import type { ExchangeId, FundingData } from '../types.js';
 
 // ── Venue universe ──────────────────────────────────────────────────────────────────────────────
@@ -66,8 +71,9 @@ export async function getVenueUniverseState(exchange: ExchangeId): Promise<Venue
 
 // ── Predicted funding ───────────────────────────────────────────────────────────────────────────
 
-/** One funding row as an adapter emits it, read-only to every consumer of the shared snapshot. */
-export type VenueFundingRow = Readonly<FundingData['venues'][number]>;
+/** One funding row as an adapter emits it, read-only to every consumer of the shared snapshot. `key` is its contract's
+ *  key on its exchange; without one the group's own text is the key. */
+export type VenueFundingRow = Readonly<FundingData['venues'][number] & { key?: string }>;
 
 // HL updates predicted funding on the minute, the rest slower; 30 s is the arb's historical TTL.
 // A failed fetch is NOT cached (no stale, no fallback ⇒ the next call retries) — today's semantics,
@@ -82,20 +88,27 @@ const predictedFundingsCache = coalescedCache<FundingData[]>({
 
 /** The merged cross-venue funding snapshot. */
 export interface MergedFundingSnapshot {
-  /** coin → its funding rows across every fetched venue, in fetch-adapter order. */
+  /** `fundingGroup` → its funding rows across every fetched venue, in fetch-adapter order. */
   readonly byCoin: ReadonlyMap<string, readonly VenueFundingRow[]>;
   /** Every FUNDING_VENUE_META venue whose fetch adapter threw or returned zero rows this cycle. */
   readonly failedVenues: ReadonlySet<ExchangeId>;
 }
 
+/** Where the snapshot keeps a contract's rows: with those of its asset, or alone when it has no name. */
+export function fundingGroup(names: CoinNames, exchange: ExchangeId, key: string): string {
+  return names.assetOf(exchange, key)?.id ?? `${exchange} ${key}`;
+}
+
 /**
  * Fetch every non-retired `FUNDING_ARB_FETCH_ADAPTERS` feed (fail-soft PER adapter — a down feed is
- * a failed venue, never a crash) and merge by coin. Each venue-string is taken ONLY from the adapter
+ * a failed venue, never a crash) and merge by asset. Each venue-string is taken ONLY from the adapter
  * META names as its `fetchedVia` (DECISION-CALL-V1-W1 R3): HL's feed also carries BinPerp/BybitPerp
  * rows, and those aggregate copies drop — every venue is quoted from its own feed. A venue-string
- * outside META drops here too (no reader could resolve it). A coin keeps its first row per venue.
+ * outside META drops here too (no reader could resolve it). An asset keeps its first row per venue.
+ * A row drops when its feed calls two contracts by that text, or when its asset's contract there is another one.
  */
-export async function getMergedFundingSnapshot(retired: ReadonlySet<string>): Promise<MergedFundingSnapshot> {
+export async function getMergedFundingSnapshot(retired: ReadonlySet<string>, view?: CoinNames): Promise<MergedFundingSnapshot> {
+  const names = view ?? await coinNames();
   const fetchAdapters = FUNDING_ARB_FETCH_ADAPTERS.filter((v) => !retired.has(v));
   const feeds = await Promise.all(
     fetchAdapters.map((v) => predictedFundingsCache.get(v).catch(() => [] as FundingData[])),
@@ -104,16 +117,22 @@ export async function getMergedFundingSnapshot(retired: ReadonlySet<string>): Pr
   const byCoin = new Map<string, VenueFundingRow[]>();
   const failedAdapters = new Set<ExchangeId>();
   feeds.forEach((feed, i) => {
+    const exchange = fetchAdapters[i];
     // An adapter that turns its errors into `[]` (Gate, KuCoin) is indistinguishable from one that
     // threw — an empty feed is a failed feed.
-    if (feed.length === 0) failedAdapters.add(fetchAdapters[i]);
+    if (feed.length === 0) failedAdapters.add(exchange);
     for (const entry of feed) {
-      const merged = byCoin.get(entry.coin) ?? [];
+      const key = names.fed(exchange, entry.coin)?.key;
+      if (key === undefined) continue;
+      const itsOwn = names.assetOf(exchange, key)?.on(exchange);
+      if (itsOwn && itsOwn.key !== key) continue;
+      const group = fundingGroup(names, exchange, key);
+      const merged = byCoin.get(group) ?? [];
       for (const ve of entry.venues) {
-        if (FUNDING_VENUE_META[ve.venue]?.fetchedVia !== fetchAdapters[i]) continue;
-        if (!merged.some((m) => m.venue === ve.venue)) merged.push(ve);
+        if (FUNDING_VENUE_META[ve.venue]?.fetchedVia !== exchange) continue;
+        if (!merged.some((m) => m.venue === ve.venue)) merged.push(group === key ? ve : { ...ve, key });
       }
-      byCoin.set(entry.coin, merged);
+      byCoin.set(group, merged);
     }
   });
 

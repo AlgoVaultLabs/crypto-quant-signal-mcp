@@ -26,6 +26,8 @@ import {
 import { getFreshCarryScores, carryKey, type CarryScores } from '../lib/carry-rank-reader.js';
 import { writeDivergenceLog } from '../lib/carry-divergence-log.js';
 import { compatibleWith } from '../lib/primitive-projection.js';
+import { coinNames } from '../lib/coin-name-edge.js';
+import type { Asset } from '../lib/coin-name-edge.js';
 
 // ── LATENCY-W1 C5: TTL caches for adapter calls (LRU-capped) ──
 //
@@ -216,9 +218,10 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
   // curated set that contains no retired venue today, so this is a NO-OP on current output and pure
   // future-proofing for the next retirement of a funding venue. Fail-safe: a DB error yields an empty
   // retired set → the full list (never silently drops a live venue).
+  const names = await coinNames();
   const retired = await getRetiredVenueSet();
   const [snapshot, liquidityByExchange] = await Promise.all([
-    getMergedFundingSnapshot(retired),
+    getMergedFundingSnapshot(retired, names),
     _liquidityOverride
       ? Promise.resolve(new Map<ExchangeId, Map<string, number>>())
       : (async () => {
@@ -228,7 +231,12 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
         })(),
   ]);
 
-  const fundings = [...snapshot.byCoin.entries()].map(([coin, venues]) => ({ coin, venues }));
+  // One group per asset. A contract without a usual name is in no comparison.
+  const fundings = [...snapshot.byCoin.entries()].flatMap(([group, venues]) => {
+    const [first] = venues;
+    const asset = names.assetOf(first ? FUNDING_VENUE_META[first.venue].exchangeId : 'HL', first?.key ?? group);
+    return asset ? [{ asset, group, venues }] : [];
+  });
   if (fundings.length === 0) {
     // Every qualifying feed errored/empty this cycle — fail-soft, not a crash.
     return {
@@ -250,7 +258,9 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
 
   // Phase 1: Find all qualifying spreads
   interface RawOpportunity {
-    coin: string;
+    asset: Asset;
+    /** Its key on each exchange, by venue-string. */
+    keys: Record<string, string>;
     rates: Record<string, number>;
     hourlyRates: Record<string, number>;
     bestLong: string;
@@ -264,12 +274,12 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
   const rawOpps: RawOpportunity[] = [];
 
   for (const entry of fundings) {
-    const coin = entry.coin;
-    const venueEntries = entry.venues;
+    const { asset, group, venues: venueEntries } = entry;
 
     if (!venueEntries || venueEntries.length < 2) continue;
 
     // Parse rates and normalize to hourly
+    const keys: Record<string, string> = {};
     const rates: Record<string, number> = {};
     const hourlyRates: Record<string, number> = {};
     const nextFundingTimes: Record<string, number> = {};
@@ -287,10 +297,12 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
       // coin only if the coin clears MIN_LIQUIDITY_USD there (notional OI, or 24h volume for proxy
       // venues). An illiquid leg = a non-executable / false spread → excluded (quality > breadth). A
       // coin left with <2 liquid venues yields no spread (the `venues.length < 2` guard below).
+      const key = v.key ?? group;
       const legLiquidity = _liquidityOverride
-        ? _liquidityOverride(n.exchangeId, coin)
-        : (liquidityByExchange.get(n.exchangeId)?.get(coin) ?? 0);
+        ? _liquidityOverride(n.exchangeId, key)
+        : (liquidityByExchange.get(n.exchangeId)?.get(key) ?? 0);
       if (legLiquidity < MIN_LIQUIDITY_USD) continue;
+      keys[v.venue] = key;
       rates[v.venue] = n.rate;
       hourlyRates[v.venue] = n.hourlyRate;
       nextFundingTimes[v.venue] = n.nextFundingTime;
@@ -322,7 +334,7 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
     if (spreadBps < minSpreadBps) continue;
 
     rawOpps.push({
-      coin, rates, hourlyRates,
+      asset, keys, rates, hourlyRates,
       bestLong, bestShort, bestSpread,
       spreadBps: parseFloat(spreadBps.toFixed(2)),
       annualizedPct: parseFloat((bestSpread * HOURS_PER_YEAR * 100).toFixed(2)),
@@ -355,9 +367,10 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
   // Same .catch(() => []) error swallow as before.
   // Conviction uses HL's 24h funding history for the coin (the aggregate feed's stability proxy) —
   // getAdapter('HL') since the single `adapter` var is gone (multi-adapter merge above).
-  const historyPromises = candidates.map(opp =>
-    getCachedFundingHistory(getAdapter('HL'), opp.coin, historyStartTime).catch(() => [])
-  );
+  const historyPromises = candidates.map(async (opp) => {
+    const onHl = opp.asset.on('HL');
+    return onHl ? getCachedFundingHistory(getAdapter('HL'), onHl.key, historyStartTime).catch(() => []) : [];
+  });
   const histories = await Promise.all(historyPromises);
 
   // Phase 3: Score each opportunity with conviction + urgency, compute composite rank
@@ -387,7 +400,7 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
     const venueName = (v: string) => v.replace('Perp', '').replace('Hl', 'HL').replace('Bin', 'Binance').replace('Bybit', 'Bybit');
 
     return {
-      coin: opp.coin,
+      coin: opp.asset.name,
       rates: opp.rates,
       bestArb: {
         longVenue: opp.bestLong,
@@ -403,6 +416,7 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
     };
   });
 
+  const legKeys = new Map(opportunities.map((o, i) => [o, candidates[i].keys]));
   // Sort by composite rank score descending (not just annualized spread)
   opportunities.sort((a, b) => b.bestArb.rankScore - a.bestArb.rankScore);
 
@@ -410,7 +424,7 @@ export async function scanFundingArb(input: ScanFundingArbInput): Promise<Fundin
   // OFF → the returned array is the SAME reference, byte-identical response). The divergence
   // logger inside runs on EVERY scan regardless of flags (the flip evidence); it is fail-open —
   // any error or stale/missing scores → legacy order, never a throw into the tool path.
-  const orderedOpportunities = await applyCarryOrdering(opportunities);
+  const orderedOpportunities = await applyCarryOrdering(opportunities, legKeys);
 
   // C4 (LATENCY-W1): use the pre-slice qualifying count, NOT opportunities.length.
   // `opportunities` was built from `candidates` (sliced to limit*2 before history
@@ -610,19 +624,22 @@ const carryAllowlist = (): Set<string> => {
   return new Set(raw.split(',').map(v => v.trim().toUpperCase()).filter(Boolean));
 };
 
+type LegKeys = ReadonlyMap<FundingArbOpportunity, Record<string, string>>;
+
 /** Item score = MAX fresh score over the coin's QUOTED venue legs (venue-string → ExchangeId via
  *  FUNDING_VENUE_META). The ranker scored per-venue funding persistence; an arb's collectable leg
  *  is among its quoted venues. null = unscored (no fresh row for any leg). When `allowlist` is
  *  provided, ONLY legs whose exchangeId ∈ allowlist count (W2 per-venue scope); a coin with no
  *  allowlisted leg is unscored ⇒ keeps its legacy position. `allowlist` undefined ⇒ full reach
- *  (all legs) — used for the divergence EVIDENCE, which must accrue even while the allowlist is empty. */
-function carryScoreFor(opp: FundingArbOpportunity, scores: CarryScores, allowlist?: Set<string>): number | null {
+ *  (all legs) — used for the divergence EVIDENCE, which must accrue even while the allowlist is empty.
+ *  The ranker keeps a score by the exchange's key: `legKeys` has it per venue-string; without them it is the coin. */
+function carryScoreFor(opp: FundingArbOpportunity, scores: CarryScores, allowlist?: Set<string>, legKeys?: LegKeys): number | null {
   let best: number | null = null;
   for (const venueStr of Object.keys(opp.rates)) {
     const meta = FUNDING_VENUE_META[venueStr];
     if (!meta) continue;
     if (allowlist && !allowlist.has(meta.exchangeId)) continue;
-    const s = scores.byVenueSymbol.get(carryKey(meta.exchangeId, opp.coin));
+    const s = scores.byVenueSymbol.get(carryKey(meta.exchangeId, legKeys?.get(opp)?.[venueStr] ?? opp.coin));
     if (s !== undefined && (best === null || s > best)) best = s;
   }
   return best;
@@ -631,11 +648,11 @@ function carryScoreFor(opp: FundingArbOpportunity, scores: CarryScores, allowlis
 /** Scored items first (score desc; tie → legacy relative order), unscored after in legacy order.
  *  A permutation — same items, same fields; ordering is the ONLY change. `allowlist` (W2) scopes
  *  which venues' scores count; undefined ⇒ full reach. */
-function carryOrder(opportunities: FundingArbOpportunity[], scores: CarryScores, allowlist?: Set<string>): { ordered: FundingArbOpportunity[]; nScored: number } {
+function carryOrder(opportunities: FundingArbOpportunity[], scores: CarryScores, allowlist?: Set<string>, legKeys?: LegKeys): { ordered: FundingArbOpportunity[]; nScored: number } {
   const scored: { o: FundingArbOpportunity; s: number; i: number }[] = [];
   const unscored: FundingArbOpportunity[] = [];
   opportunities.forEach((o, i) => {
-    const s = carryScoreFor(o, scores, allowlist);
+    const s = carryScoreFor(o, scores, allowlist, legKeys);
     if (s === null) unscored.push(o);
     else scored.push({ o, s, i });
   });
@@ -643,7 +660,7 @@ function carryOrder(opportunities: FundingArbOpportunity[], scores: CarryScores,
   return { ordered: [...scored.map(x => x.o), ...unscored], nScored: scored.length };
 }
 
-/** Kendall tau between two orderings of the SAME item set (by coin). n<2 → 1 (trivially concordant). */
+/** Kendall tau between two orderings of the SAME item set (by any text that stands for one item). n<2 → 1 (trivially concordant). */
 function kendallTau(legacy: string[], carry: string[]): number {
   const pos = new Map(carry.map((c, i) => [c, i]));
   const n = legacy.length;
@@ -663,7 +680,7 @@ function kendallTau(legacy: string[], carry: string[]): number {
   return total === 0 ? 1 : parseFloat(((concordant - discordant) / total).toFixed(4));
 }
 
-async function applyCarryOrdering(opportunities: FundingArbOpportunity[]): Promise<FundingArbOpportunity[]> {
+async function applyCarryOrdering(opportunities: FundingArbOpportunity[], legKeys: LegKeys): Promise<FundingArbOpportunity[]> {
   try {
     if (opportunities.length === 0) return opportunities;
     const scores = await getFreshCarryScores();
@@ -671,15 +688,17 @@ async function applyCarryOrdering(opportunities: FundingArbOpportunity[]): Promi
     const allowlist = carryAllowlist();
     // FULL-reach order = the divergence EVIDENCE (n_scored/tau/overlap unchanged from W1; accrues
     // even while the allowlist is empty). SCOPED order = what actually reorders the response.
-    const full = carryOrder(opportunities, scores);
-    const scoped = carryOrder(opportunities, scores, allowlist);
-    const legacyCoins = opportunities.map(o => o.coin);
-    const carryCoins = full.ordered.map(o => o.coin);
+    const full = carryOrder(opportunities, scores, undefined, legKeys);
+    const scoped = carryOrder(opportunities, scores, allowlist, legKeys);
+    // By place, not by name: two assets can share a name.
+    const place = new Map(opportunities.map((o, i) => [o, String(i)]));
+    const legacyPlaces = opportunities.map(o => place.get(o)!);
+    const carryPlaces = full.ordered.map(o => place.get(o)!);
     const k = Math.min(5, opportunities.length);
-    const topLegacy = new Set(legacyCoins.slice(0, k));
-    const overlap = carryCoins.slice(0, k).filter(c => topLegacy.has(c)).length;
+    const topLegacy = new Set(legacyPlaces.slice(0, k));
+    const overlap = carryPlaces.slice(0, k).filter(c => topLegacy.has(c)).length;
     // THREE-KEY ignition: SOURCE ∧ ENABLED ∧ (the scoped re-rank actually changes the order).
-    const scopedChangesOrder = scoped.ordered.some((o, i) => o.coin !== opportunities[i].coin);
+    const scopedChangesOrder = scoped.ordered.some((o, i) => o !== opportunities[i]);
     const applied = carryFlagsOn() && scopedChangesOrder;
     const venueScope = [...allowlist].sort().join(',');
     const payload = {
@@ -687,7 +706,7 @@ async function applyCarryOrdering(opportunities: FundingArbOpportunity[]): Promi
       n_scored: full.nScored,
       n_allowlist_scored: scoped.nScored, // W2 rider: attribution to the validated venue(s)
       n_unscored: opportunities.length - full.nScored,
-      kendall_tau: kendallTau(legacyCoins, carryCoins),
+      kendall_tau: kendallTau(legacyPlaces, carryPlaces),
       top5_overlap: `${overlap}/${k}`,
       artifact_version: scores.artifactVersion,
       venue_scope: venueScope,

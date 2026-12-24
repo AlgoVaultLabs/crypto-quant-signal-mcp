@@ -1,7 +1,7 @@
 import { getAdapter } from '../lib/exchange-adapter.js';
 import { assertVenueNotRetired } from '../lib/venue-store.js';
 import { assertListed } from '../lib/venue-listing.js';
-import { answering, coinNames, type Contract } from '../lib/coin-name-edge.js';
+import { answering, coinNames, type CoinNames, type Contract } from '../lib/coin-name-edge.js';
 import { TierLimitReachedError, UpstreamRateLimitError } from '../lib/errors.js';
 import { referralCodeForKey } from '../lib/referral-store.js'; // REFERRAL-INPRODUCT-NUDGE-W1: keyed→code, keyless→null
 import { resolveAssetClass } from '../lib/underlying-type.js';
@@ -42,12 +42,13 @@ export type { RegimeIndicators, RegimeClassification, RegimeClassifierInputs } f
 export async function getMarketRegime(input: MarketRegimeInput): Promise<MarketRegimeResult> {
   const names = await coinNames();
   const contract = names.find(input.exchange || 'HL', input.coin.toUpperCase());
-  return answering([contract], () => regimeOf(contract, input));
+  return answering([contract], () => regimeOf(contract, names, input));
 }
 
 /** OPS-COIN-NAMES-W3: everything is asked with the contract's key; only the answer says its usual name. */
 async function regimeOf(
   { exchange, key: coin, name }: Contract,
+  names: CoinNames,
   input: Omit<MarketRegimeInput, 'coin' | 'exchange'>,
 ): Promise<MarketRegimeResult> {
   const timeframe = input.timeframe || '4h';
@@ -103,7 +104,7 @@ async function regimeOf(
 
   // Listing gate (OPS-ASSET-CLASS-TOTALITY-W2): the same as in get_trade_call, except that this tool has already
   // counted the call above.
-  assertListed(coin, exchange);
+  assertListed(coin, exchange, names);
 
   const adapter = getAdapter(exchange);
 
@@ -160,6 +161,9 @@ async function regimeOf(
   const funding = assetClassTraits(assetClass)?.funding;
   const isTradFiAggregate = funding === 'TRADFI_AGGREGATE' || assetClass === 'UNKNOWN';
 
+  // Other exchanges are compared by asset, each by its own key. A contract without a usual name is compared with none.
+  const asset = names.assetOf(exchange, coin);
+
   let sentiment: CrossVenueFundingSentiment;
   let divergenceNote: string;
   let fundingByVenue: Record<string, { rate: number; interval_min: number; rate_8h_equiv: number }> | undefined;
@@ -169,16 +173,18 @@ async function regimeOf(
     divergenceNote = 'Pre-IPO funding is fixed — cross-venue sentiment not applicable.';
     // no funding_by_venue for pre-IPO (R4)
   } else if (isTradFiAggregate) {
-    const venueFunding = await fetchTradFiFundingByVenue(coin);
+    const venueFunding = asset ? await fetchTradFiFundingByVenue(coin, asset) : [];
     const r = computeTradFiFundingSentiment(name, venueFunding, isClosedState(session.state));
     sentiment = r.sentiment;
     divergenceNote = r.divergenceNote;
     fundingByVenue = buildFundingByVenue(venueFunding);
   } else {
-    const r = computeCrossVenueFundingSentiment(coin, allFundings, volatilityRatio);
+    const onHl = asset?.on('HL')?.key;
+    const coinFunding = allFundings.find(f => f.coin === onHl);
+    const r = computeCrossVenueFundingSentiment(coinFunding, volatilityRatio);
     sentiment = r.sentiment;
     divergenceNote = r.divergenceNote;
-    fundingByVenue = buildFundingByVenueFromAllFundings(coin, allFundings);
+    fundingByVenue = buildFundingByVenueFromHlFeed(coinFunding);
   }
 
   let suggestion = generateSuggestion(regime, trendStrength, volatilityRatio, slopeCategory);
@@ -277,11 +283,9 @@ async function regimeOf(
  * Also modulates confidence by venue count (3 venues = full confidence, 2 = 70%).
  */
 function computeCrossVenueFundingSentiment(
-  coin: string,
-  allFundings: readonly FundingData[],
+  coinFunding: FundingData | undefined,
   volatilityRatio: number
 ): { sentiment: CrossVenueFundingSentiment; divergenceNote: string } {
-  const coinFunding = allFundings.find(f => f.coin === coin);
   if (!coinFunding || coinFunding.venues.length < 2) {
     return { sentiment: 'NEUTRAL', divergenceNote: 'Insufficient cross-venue data' };
   }
@@ -368,11 +372,9 @@ function computeCrossVenueFundingSentiment(
  * rate, where the constants here used to say 480 for every Binance contract. The map below keeps
  * only the venue-string → public venue naming (an allow-list: no other venue reaches the response).
  */
-function buildFundingByVenueFromAllFundings(
-  coin: string,
-  allFundings: readonly FundingData[],
+function buildFundingByVenueFromHlFeed(
+  coinFunding: FundingData | undefined,
 ): Record<string, { rate: number; interval_min: number; rate_8h_equiv: number }> | undefined {
-  const coinFunding = allFundings.find(f => f.coin === coin);
   if (!coinFunding || coinFunding.venues.length === 0) return undefined;
   const VENUE_MAP: Record<string, string> = {
     HlPerp: 'HL',

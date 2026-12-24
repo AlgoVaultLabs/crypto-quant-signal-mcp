@@ -20,6 +20,7 @@ import type { ExchangeId, CrossVenueFundingSentiment } from '../types.js';
 import { getAdapter } from './exchange-adapter.js';
 import { getAssetClass } from './asset-class-detection.js';
 import { readListing } from './venue-listing.js';
+import type { Asset, Contract } from './coin-name-edge.js';
 import { toBinanceSymbol } from './adapters/binance.js';
 import { toBybitSymbol } from './adapters/bybit.js';
 import { toBitgetSymbol } from './adapters/bitget.js';
@@ -109,7 +110,7 @@ export function priceFingerprintPass(price: number, median: number, factor = 2):
   return price <= factor * median && price >= median / factor;
 }
 
-/** Venue-native symbol for a canonical coin (audit/debug label). */
+/** Venue-native symbol for a coin no contract is known of (audit/debug label). */
 function venueNativeSymbol(coin: string, venue: ExchangeId): string {
   switch (venue) {
     case 'BINANCE': return toBinanceSymbol(coin);
@@ -135,36 +136,46 @@ const fundingByVenueCache = new Map<string, FundingCacheEntry>();
  * listings inherit for free. Per-venue FAIL-SOFT (a venue error → that venue is
  * omitted, debug-logged); NEVER throws. 10-min TTL cached per coin; fan-out is
  * parallel so wall-clock ≈ the slowest venue, not the sum.
+ *
+ * With `asset` (OPS-COIN-NAMES-W3) each venue is asked by the key of the asset's contract there, one without such a
+ * contract isn't asked, prices are compared per unit, and the cache goes by those contracts, so whichever name or venue
+ * a caller came by shares one fetch. Without it, every venue is asked by `coin`.
  */
-export async function fetchTradFiFundingByVenue(coin: string): Promise<VenueFunding[]> {
-  const symbol = coin.toUpperCase();
-  const cached = fundingByVenueCache.get(symbol);
+export async function fetchTradFiFundingByVenue(coin: string, asset?: Pick<Asset, 'on'>): Promise<VenueFunding[]> {
+  const typed = coin.toUpperCase();
+  const contracts = PROMOTED_VENUES.flatMap((venue): Array<Pick<Contract, 'exchange' | 'key' | 'symbol' | 'unit'>> => {
+    if (!asset) return [{ exchange: venue, key: typed, symbol: null, unit: 1 }];
+    const contract = asset.on(venue);
+    return contract?.named ? [contract] : [];
+  });
+  const cacheKey = asset ? contracts.map(({ exchange, key }) => `${exchange}|${key}`).join(' ') : typed;
+  const cached = fundingByVenueCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < FUNDING_CACHE_TTL_MS) {
     return cached.data;
   }
 
-  const venues = PROMOTED_VENUES.filter((venue) => {
-    if (getAssetClass(symbol, venue) === 'CRYPTO') return false;
-    const { state } = readListing(symbol, venue);
+  const asked = contracts.filter(({ exchange, key }) => {
+    if (getAssetClass(key, exchange) === 'CRYPTO') return false;
+    const { state } = readListing(key, exchange);
     return state === 'trading' || state === 'unknown';
   });
   const settled = await Promise.all(
-    venues.map(async (venue): Promise<(VenueFunding & { price: number }) | null> => {
+    asked.map(async ({ exchange: venue, key, symbol, unit }): Promise<(VenueFunding & { price: number }) | null> => {
       try {
-        const ctx = await getAdapter(venue).getAssetContext(symbol);
+        const ctx = await getAdapter(venue).getAssetContext(key);
         const rate = Number.isFinite(ctx.funding) ? ctx.funding : 0;
         const intervalMinutes = VENUE_INTERVAL_MINUTES[venue] ?? 480;
         return {
           venue,
-          venueSymbol: venueNativeSymbol(symbol, venue),
+          venueSymbol: symbol ?? venueNativeSymbol(key, venue),
           rate,
           intervalMinutes,
           rate8hEquiv: normalizeTo8h(rate, intervalMinutes),
           fetchedAt: Date.now(),
-          price: Number.isFinite(ctx.markPx) ? ctx.markPx : (Number.isFinite(ctx.oraclePx) ? ctx.oraclePx : 0),
+          price: (Number.isFinite(ctx.markPx) ? ctx.markPx : (Number.isFinite(ctx.oraclePx) ? ctx.oraclePx : 0)) / unit,
         };
       } catch (e) {
-        console.debug(`[tradfi-funding] ${venue} ${symbol} funding fetch failed (omitted):`, e instanceof Error ? e.message : e);
+        console.debug(`[tradfi-funding] ${venue} ${key} funding fetch failed (omitted):`, e instanceof Error ? e.message : e);
         return null;
       }
     }),
@@ -182,12 +193,12 @@ export async function fetchTradFiFundingByVenue(coin: string): Promise<VenueFund
   const kept = present.filter((p) => {
     if (median === null || !(p.price > 0)) return true; // no reference price → cannot fingerprint → keep
     if (priceFingerprintPass(p.price, median)) return true;
-    console.debug(`[tradfi-funding] ${p.venue} ${symbol} price ${p.price} failed fingerprint vs median ${median} — dropped`);
+    console.debug(`[tradfi-funding] ${p.venue} ${p.venueSymbol} price ${p.price} failed fingerprint vs median ${median} — dropped`);
     return false;
   });
 
   const data: VenueFunding[] = kept.map(({ price: _price, ...vf }) => vf);
-  fundingByVenueCache.set(symbol, { data, fetchedAt: Date.now() });
+  fundingByVenueCache.set(cacheKey, { data, fetchedAt: Date.now() });
   return data;
 }
 
