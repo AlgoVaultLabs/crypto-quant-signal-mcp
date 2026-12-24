@@ -26,7 +26,7 @@
   "headline": "AlgoVault × Kimi Code - Build Verifiable AI Trading Agents",
   "url": "https://algovault.com/integrations/kimi",
   "datePublished": "2026-08-05T00:00:00+00:00",
-  "dateModified": "2026-12-23T15:00:00+00:00",
+  "dateModified": "2026-12-24T15:00:00+00:00",
   "author": {
     "@type": "Organization",
     "name": "AlgoVault Labs",
@@ -290,27 +290,50 @@ tailwind.config = {
       <article>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h1>Connect AlgoVault to Kimi Code</h1>
 <!-- BUILD:client-kimi-intro:start -->
-<p>Pull live trade verdicts into Moonshot’s coding agent.</p>
+<p>Pull live trade verdicts into Moonshot’s coding agent. One JSON entry, no SDK.</p>
 <!-- BUILD:client-kimi-intro:end -->
 <!-- BUILD:client-kimi-verified:start -->
+<blockquote>
+<p><em>Config verified 2026-08-05 against <a href="https://moonshotai.github.io/kimi-code/en/customization/mcp.html">https://moonshotai.github.io/kimi-code/en/customization/mcp.html</a>.</em></p>
+</blockquote>
 <!-- BUILD:client-kimi-verified:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Setup</h2>
 <!-- BUILD:client-kimi-setup:start -->
-<p>Add AlgoVault as a remote MCP server: <code>https://api.algovault.com/mcp?src=docs</code>. Setup steps: <a href="https://moonshotai.github.io/kimi-code/en/customization/mcp.html">Kimi Code’s guide</a>.</p>
+<p>Edit <code>~/.kimi-code/mcp.json</code> (user level, all projects) OR <code>.kimi-code/mcp.json</code> in the project root (per-project, commit-friendly):</p>
+<pre><code class="language-json">{
+  &quot;mcpServers&quot;: {
+    &quot;algovault&quot;: {
+      &quot;url&quot;: &quot;https://api.algovault.com/mcp?src=docs&quot;,
+      &quot;bearerTokenEnvVar&quot;: &quot;AV_API_KEY&quot;,
+      &quot;headers&quot;: {
+        &quot;X-AlgoVault-Track-Token&quot;: &quot;int-kimi&quot;
+      }
+    }
+  }
+}
+</code></pre>
+<p>An entry carrying a <code>url</code> and no <code>transport</code> <strong>is</strong> an HTTP server — that is how Kimi Code tells the two apart, so there is no transport field to set.</p>
+<p>Set <code>AV_API_KEY</code> in your shell for paid tier. On free tier, delete <code>bearerTokenEnvVar</code> and keep the rest.</p>
+<h3>Guided alternative</h3>
+<p>Run <code>/mcp-config</code> in the TUI to add, edit or delete servers without touching the JSON.</p>
 <!-- BUILD:client-kimi-setup:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Example: get a BTC trade call</h2>
 <p>Ask Kimi: <em>“Use AlgoVault to check BTC at 4h.”</em> It invokes <code>get_trade_call</code> and returns call, confidence, regime and the drivers behind them.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Troubleshooting</h2>
 <!-- BUILD:client-kimi-trouble:start -->
 <ul>
-<li><strong>AlgoVault not listed</strong> — restart Kimi Code.</li>
-<li><strong><code>401 unauthorized</code></strong> — check the key shape (<code>av_live_…</code>).</li>
+<li><strong>AlgoVault not listed</strong> — restart Kimi Code, or run <code>/mcp-config</code> and confirm the entry is enabled.</li>
+<li><strong>Treated as a stdio server</strong> — remove any <code>command</code> or <code>transport</code> key. A bare <code>url</code> is what marks it HTTP.</li>
+<li><strong><code>401 unauthorized</code></strong> — check the key shape (<code>av_live_…</code>). To try 20 calls without a key, remove <code>bearerTokenEnvVar</code>.</li>
+<li><strong>Project config ignored</strong> — the project file must sit at the repo root as <code>.kimi-code/mcp.json</code>.</li>
 <li><strong>Network timeout</strong> — AlgoVault is hosted at <code>api.algovault.com</code>. Check VPN or firewall rules.</li>
 </ul>
 <!-- BUILD:client-kimi-trouble:end --></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>FAQ</h2>
 <!-- BUILD:client-kimi-faq:start -->
-<p><strong>Free tier OK?</strong> Yes. 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.</p>
+<p><strong>Free tier OK?</strong> Yes. Drop <code>bearerTokenEnvVar</code>: 20 calls a month without a key; a free key gives 200 (100/day), every coin and timeframe.</p>
+<p><strong>User vs project config?</strong> Project config is commit-friendly, so teammates inherit it. User config stays private.</p>
+<p><strong>Do I need a transport field?</strong> No. Adding one switches Kimi Code to the legacy SSE path.</p>
 <!-- BUILD:client-kimi-faq:end -->
 <p><strong>Which tools appear?</strong> The same set every client gets, including <code>get_trade_call</code>, <code>scan_funding_arb</code> and <code>get_market_regime</code>.</p></div>
 <div class="tier-stat-card" style="padding:24px;gap:0;margin-bottom:18px"><h2>Next steps</h2>

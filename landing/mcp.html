@@ -353,7 +353,7 @@ tailwind.config = {
         </tr>
         <tr class="border-b border-white/10">
           <td class="text-white text-sm px-4 py-3 font-medium">Kimi Code</td>
-          <td class="text-gray-300 text-sm px-4 py-3">Remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code> · <a class="card-secondary text-mint-400 hover:underline" href="https://moonshotai.github.io/kimi-code/en/customization/mcp.html">Kimi Code's guide</a></td>
+          <td class="text-gray-300 text-sm px-4 py-3">Add a <code class="text-xs bg-navy-800 px-1 rounded">url</code> entry to <code class="text-xs bg-navy-800 px-1 rounded">~/.kimi-code/mcp.json</code>, or run <code class="text-xs">/mcp-config</code></td>
           <td class="text-gray-400 text-sm px-4 py-3">Moonshot’s coding agent. Pulls AlgoVault verdicts while you edit strategy code.</td>
         </tr>
         <tr class="border-b border-white/10">
@@ -516,7 +516,21 @@ bearer_token_env_var = "AV_API_KEY"
   <details class="bg-navy-700 border border-line rounded-xl mb-3">
     <summary class="px-5 py-3 text-white text-sm font-medium cursor-pointer">Kimi Code &mdash; setup walkthrough</summary>
     <div class="px-5 pb-5 pt-2 text-sm text-gray-300 space-y-3">
-      <p>Add AlgoVault as a remote MCP server: <code class="text-xs bg-navy-800 px-1 rounded">https://api.algovault.com/mcp?src=docs</code>. Setup steps: <a class="text-mint-400 hover:underline" href="https://moonshotai.github.io/kimi-code/en/customization/mcp.html">Kimi Code's guide</a>.</p>
+      <p>Edit <code class="text-xs bg-navy-800 px-1 rounded">~/.kimi-code/mcp.json</code> (user level) or <code class="text-xs bg-navy-800 px-1 rounded">.kimi-code/mcp.json</code> (project level). An entry carrying a <code class="text-xs">url</code> and no <code class="text-xs">transport</code> is an HTTP server:</p>
+      <div class="code-block bg-well border border-line rounded-lg p-4">
+        <pre><code class="text-xs text-gray-300">{
+  "mcpServers": {
+    "algovault": {
+      "url": "https://api.algovault.com/mcp?src=docs",
+      "bearerTokenEnvVar": "AV_API_KEY",
+      "headers": {
+        "X-AlgoVault-Track-Token": "chan-docs"
+      }
+    }
+  }
+}</code></pre>
+      </div>
+      <p>Prefer the guided path? Run <code class="text-xs bg-navy-800 px-1 rounded">/mcp-config</code> in the TUI to add, edit or delete servers without touching the JSON.</p>
       <p><strong>Verify:</strong> ask Kimi <em>"Get me a trade call for BTC on the 1h timeframe"</em>.</p>
     </div>
   </details>
