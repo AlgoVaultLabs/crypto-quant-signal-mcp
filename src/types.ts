@@ -7,6 +7,7 @@ import type { Receipts } from './lib/receipts.js';
 // nothing at runtime, exactly like the `Receipts` import above. A second `'daily' | 'monthly'`
 // union would silently split the funnel join that `meta.limit` feeds.
 import type { QuotaWall } from './lib/quota-notice.js';
+import type { CoinName } from './lib/coin-names.js';
 export type { QuotaWall };
 
 // ── Hyperliquid API Types ──
@@ -470,7 +471,7 @@ export interface BindingMeterState {
  * hints, L4) as strictly-optional exploration surfaces — NOT recommendations.
  */
 export interface GridCell {
-  coin: string;
+  coin: CoinName;
   timeframe: string;
   signal: SignalVerdict;
   confidence: number;
@@ -541,7 +542,7 @@ export interface TradeCallResult {
   regime: RegimeType;
   reasoning: string;
   timestamp: number;
-  coin: string;
+  coin: CoinName;
   timeframe: string;
   /**
    * HOLD rescue (v1.9.0 L2; trimmed shape v1.10.0). On a HOLD verdict, the
@@ -597,7 +598,7 @@ export interface FundingUrgency {
 }
 
 export interface FundingArbOpportunity {
-  coin: string;
+  coin: CoinName;
   rates: Record<string, number>;
   bestArb: {
     longVenue: string;
@@ -657,7 +658,7 @@ export interface MarketRegimeResult {
   };
   suggestion: string;
   timestamp: number;
-  coin: string;
+  coin: CoinName;
   timeframe: string;
   _algovault: AlgoVaultMeta;
 }
