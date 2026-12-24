@@ -169,6 +169,15 @@ describe('SamplingAwareFacilitator (A3) — okx.ai UA §7.7 sampling calls are a
     expect(lines[0]).toContain('response keys: success,sampling,transaction,network'); // key NAMES only
   });
 
+  it("a payment is searched for a key of its own however deep it goes, and without a route the tool has no name", async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    let payment: unknown = { sampling: 1 };
+    for (let level = 0; level < 100_000; level++) payment = [payment];
+    const wrapper = new SamplingAwareFacilitator({ settle: async () => ({ success: false, sampling: true }) } as never);
+    expect(await wrapper.settle(payment as never, {} as never)).toEqual({ success: true, sampling: true });
+    expect(log.mock.calls).toEqual([['[okx-a2mcp] sampling settle (okx.ai UA §7.7) — served free: tool=<other> transaction=none sampling-in-payment=yes; response keys: success,sampling']]);
+  });
+
   it('sampling flagged under extensions.sampling is recognised too', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { base } = await appWith(async () => ({ success: false, extensions: { sampling: true }, transaction: '', network: 'eip155:196' }));

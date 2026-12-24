@@ -297,11 +297,15 @@ function sentPayment(adapter: HTTPAdapter): unknown {
   }
 }
 
-/**
- * Why a settle that had timed out didn't go through, by OKX's last word on it: its reason, or null for none. The SDK drops
- * the reason, so the facilitator leaves it here for the resource server that asked. Each settle has its own.
- */
-const lateSettle = new AsyncLocalStorage<{ failed?: string | null }>();
+/** What the SDK doesn't pass on between the resource server that asks for a settle and the facilitator. */
+interface Settling {
+  /** The name of the route that is paid. */
+  tool: string;
+  /** Why a settle that had timed out didn't go through, by OKX's last word on it: its reason, or null for none. */
+  failed?: string | null;
+}
+/** Each settle has its own. */
+const settling = new AsyncLocalStorage<Settling>();
 
 // ─────────────────────── the payment page ───────────────────────
 
@@ -510,6 +514,17 @@ function isSamplingSettle(settle: unknown): boolean {
   return r?.sampling === true || r?.extensions?.sampling === true;
 }
 
+/** Whether a payment has a `sampling` key at any depth. A loop, not a recursion: a header has room for thousands of levels. */
+function hasSamplingKey(payment: unknown): boolean {
+  const found = [payment];
+  for (const at of found) {
+    if (typeof at !== 'object' || at === null) continue;
+    if (Object.hasOwn(at, 'sampling')) return true;
+    for (const inside of Object.values(at)) found.push(inside);
+  }
+  return false;
+}
+
 /**
  * One settled okx.ai payment → one row in `processed_x402_payments`. (OPS-A2MCP-SETTLEMENT-RECORDING-W1)
  *
@@ -582,12 +597,13 @@ class OkxPageServer extends x402HTTPResourceServer {
   }
 
   override async processSettlement(...args: Parameters<x402HTTPResourceServer['processSettlement']>): Promise<ProcessSettleResultResponse> {
-    const late: { failed?: string | null } = {};
-    const result = await lateSettle.run(late, () => super.processSettlement(...args));
+    const sold = toolAt(args[3]?.request?.path, this.tools);
+    const settle: Settling = { tool: sold?.tool ?? OTHER_NAME };
+    const result = await settling.run(settle, () => super.processSettlement(...args));
     if (!result.success) {
       // 'Settlement failed' is the SDK's own text, for a failure OKX gave no reason for.
-      const code = result.status !== 'timeout' ? result.errorReason : late.failed === undefined ? 'timeout' : late.failed;
-      countRefusal('okx_settle_failed', toolAt(args[3]?.request?.path, this.tools), 'payment', code === 'Settlement failed' ? null : code);
+      const code = result.status !== 'timeout' ? result.errorReason : settle.failed === undefined ? 'timeout' : settle.failed;
+      countRefusal('okx_settle_failed', sold, 'payment', code === 'Settlement failed' ? null : code);
     }
     return result;
   }
@@ -674,8 +690,9 @@ function endOf(answer: SettleStatus | null | undefined): 'success' | 'failed' | 
  * `settle` calls the inner client; when the response carries `sampling === true` at the top level or under
  * `extensions.sampling`, it is returned with `success: true` and no `status`, so the buffered output is served at
  * once whatever OKX's `status` says (the SDK reads a `timeout` before `success`, and answers it with a 402), and
- * counted. Every other failure stays a failure. The first sampling settle is logged once, with the
- * response's KEY NAMES only.
+ * counted. Every other failure stays a failure. Each sampling settle leaves one log line without a value of the payment or
+ * the response; the first one also names the response's KEYS. A `sampling` key in the payment itself decides nothing:
+ * the line only says that it was there.
  * LIVE-UNVERIFIED until OKX sends a real sampling call: the flag's location is taken from the UA.
  */
 export class SamplingAwareFacilitator implements OkxFacilitatorLike {
@@ -696,7 +713,7 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
   }
 
   async getSettleStatus(...args: Parameters<OkxFacilitatorLike['getSettleStatus']>): Promise<SettleStatus> {
-    const late = lateSettle.getStore();
+    const settle = settling.getStore();
     const { statusReadLimitMs: every, statusWaitMs: wait } = this;
     const timers: NodeJS.Timeout[] = [];
     try {
@@ -716,7 +733,7 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
       });
       // Not found to the end is a failure like any other, and keeps its reason.
       if (endOf(answer) !== 'failed' && !notFound(answer)) return answer;
-      if (late) late.failed = answer.errorReason ?? null;
+      if (settle) settle.failed = answer.errorReason ?? null;
       // `success` is the field the SDK reads first.
       return { ...answer, success: false };
     } finally {
@@ -728,9 +745,9 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
     const res = await this.inner.settle(...args);
     if (isSamplingSettle(res)) {
       this.samplingSettles++;
-      if (this.samplingSettles === 1) {
-        console.log(`[okx-a2mcp] sampling settle (okx.ai UA §7.7) — served free; response keys: ${Object.keys(res).join(',')}`);
-      }
+      const facts = `tool=${settling.getStore()?.tool ?? OTHER_NAME} transaction=${res.transaction ? 'named' : 'none'} sampling-in-payment=${hasSamplingKey(args[0]) ? 'yes' : 'no'}`;
+      const keys = this.samplingSettles === 1 ? `; response keys: ${Object.keys(res).join(',')}` : '';
+      console.log(`[okx-a2mcp] sampling settle (okx.ai UA §7.7) — served free: ${facts}${keys}`);
       return { ...res, success: true, status: undefined };
     }
     return res;

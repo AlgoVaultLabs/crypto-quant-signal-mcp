@@ -1,6 +1,6 @@
 /**
- * OPS-A2MCP-PAYMENT-PAGE-W1 CH2, CH3 — an okx.ai route has one payment page, payable on GET and POST, and a refused
- * payment leaves a count.
+ * OPS-A2MCP-PAYMENT-PAGE-W1 CH2, CH3 — an okx.ai route has one payment page, payable on GET and POST. A refused payment
+ * leaves a count, one of OKX's free test calls a log line.
  *
  * The real mount, over an OKX facilitator faked at `fetch`. `callTool` is a spy: what a paid request hands the tool is
  * compared field for field, and a tool that ran unpaid is a recorded call. The ledger row and the check log of a paid GET
@@ -728,5 +728,44 @@ describe('AC3.2 — a settle OKX is slow to confirm', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect((await waiting.paid).status).toBe(402);
     expect(counted()).toEqual([refusal('okx_settle_failed', 'payment', 'transaction_reverted'), refusal('okx_settle_failed', 'payment', 'timeout')]);
+  });
+});
+
+describe("OKX's free test calls — one log line each", () => {
+  const FREE = { success: false, sampling: true, transaction: '', network: 'eip155:196' };
+  const SERVED = '[okx-a2mcp] sampling settle (okx.ai UA §7.7) — served free:';
+
+  it("two calls, two lines: the route's tool, whether OKX named a transaction, whether the payment is marked as well", async () => {
+    const base = await mounted(LIVE);
+    lines.length = 0;
+    const other = { url: okxListing('scan_funding_arb')!.endpoint, description: 'scan_funding_arb', mimeType: 'application/json' };
+    okx.settle = () => FREE;
+    const first = await pay('GET', 'get_trade_call', { base, ...BTC, path: '/A2MCP/Get_Trade_Call/', payment: (ours) => ({ ...ours, resource: other }) });
+    okx.settle = () => ({ ...FREE, transaction: TX });
+    const second = await pay('POST', 'pre_trade_check', { base, input: example('pre_trade_check'), payment: (ours) => ({ ...ours, sampling: true }) });
+    expect([first.status, second.status, counted()]).toEqual([200, 200, []]);
+    // Whole lines, and no others: no value, no wallet, no hash.
+    expect(lines).toEqual([
+      `${SERVED} tool=get_trade_call transaction=none sampling-in-payment=no; response keys: success,sampling,transaction,network`,
+      `${SERVED} tool=pre_trade_check transaction=named sampling-in-payment=yes`,
+    ]);
+  });
+
+  it.each<[string, Page, string]>([
+    ['at its top, as false', { sampling: false }, 'yes'],
+    ['under `extensions`', { extensions: { sampling: true } }, 'yes'],
+    ['in a list', { extensions: { notes: [null, 1, { sampling: null }] } }, 'yes'],
+    ['only in a text and in longer names', { extensions: { text: '{"sampling":true}', samplingRate: 1, resampling: 1 } }, 'no'],
+  ])('a payment with the key %s', async (_where, more, marked) => {
+    okx.settle = () => FREE;
+    const { status } = await pay('POST', 'get_trade_call', { ...BTC, payment: (ours) => ({ ...ours, ...more }) });
+    expect([status, lines.map((line) => /sampling-in-payment=(\w+)/.exec(line)?.[1])]).toEqual([200, [marked]]);
+  });
+
+  it("a payment's own key decides nothing: what OKX refuses is refused, and is no free test", async () => {
+    okx.settle = () => ({ success: false, errorReason: 'insufficient_funds' });
+    const { status } = await pay('POST', 'get_trade_call', { ...BTC, payment: (ours) => ({ ...ours, sampling: true, extensions: { sampling: true } }) });
+    expect([status, lines]).toEqual([402, []]);
+    expect(counted()).toEqual([refusal('okx_settle_failed', 'payment', 'insufficient_funds')]);
   });
 });
