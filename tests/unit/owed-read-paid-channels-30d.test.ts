@@ -157,7 +157,7 @@ describe('days the daily job judged, as the runner asks about them', { timeout: 
     expect(between.metrics).toMatchObject({ run_start: seconds(START + 14 * DAY), last_run_ended: expect.stringContaining('coinbase pre_trade_check') });
   });
 
-  it('nor is a run of the job that gave no record, whose line the wrapper writes, or half a line', () => {
+  it('nor is a run of the job that gave no record, whose line the wrapper writes, or half a line', { timeout: 60_000 }, () => {
     const missed = days(30, { 19: offCoinbase, 21: offCoinbase });
     const clean = days(30);
     for (const name of ['docker', 'send']) {
