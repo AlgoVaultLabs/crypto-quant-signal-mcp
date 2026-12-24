@@ -36,6 +36,8 @@ import {
   type SignalWebhookEventData,
 } from './webhooks-store.js';
 import { getTopCoinSet, type ScanExchangeId } from './trade-call-scanner.js';
+import { COIN_NAMES_SINCE, coinNames, type CoinNames } from './coin-name-edge.js';
+import type { ExchangeId } from '../types.js';
 
 export interface SignalRecordedParams {
   coin: string;
@@ -201,21 +203,30 @@ const PROMOTED_VENUES: ReadonlySet<string> = new Set(['HL', 'BINANCE', 'BYBIT', 
  * in its set; an unresolved token (shadow-venue event, or a universe fetch that
  * failed) never matches (fail-quiet). Plain coin entries keep exact-match
  * semantics — with no tokens + no topSets this is byte-identical to before.
+ *
+ * A PLAIN ENTRY MEANS WHAT IT MEANT WHEN IT WAS SAVED, for a customer can't edit
+ * a subscription (OPS-COIN-NAMES-W4). Saved before our answers carried usual
+ * names, it is a key and matches by being equal to the call's. Saved since, it is
+ * text as typed into a tool: it matches the contract `names` finds for it on the
+ * call's exchange. `CAT` on Bitget is Caterpillar in the first and the coin in
+ * the second. Without `names`, or while they have no date, every entry is a key.
  */
 export function subscriptionMatches(
   sub: WebhookSubscription,
   ev: DetectedEvent,
   topSets?: ReadonlyMap<number, ReadonlySet<string>>,
+  names?: CoinNames,
 ): boolean {
   if (!sub.events.includes(ev.type)) return false;
   if (sub.assets && sub.assets.length > 0) {
+    const typedNames = COIN_NAMES_SINCE !== null && sub.created_at >= COIN_NAMES_SINCE ? names : undefined;
     const assetMatch = sub.assets.some((entry) => {
       const m = TOP_TOKEN_RE.exec(entry);
       if (m) {
         const set = topSets?.get(Number(m[1]));
         return set ? set.has(ev.data.coin) : false;
       }
-      return entry === ev.data.coin;
+      return typedNames ? typedNames.means(ev.data.exchange as ExchangeId, entry, ev.data.coin) : entry === ev.data.coin;
     });
     if (!assetMatch) return false;
   }
@@ -267,6 +278,10 @@ async function resolveTopSetsForEvent(
  * fans out to matching active subscriptions, and idempotently enqueues
  * deliveries. Never throws — logs and swallows so a webhook failure can never
  * affect a signal write.
+ *
+ * The usual name goes into the queue with the event, because the payload is made
+ * again on every try. A contract without one is not sent: its code says nothing
+ * to a customer, and may be another contract's name.
  */
 export async function onSignalRecorded(p: SignalRecordedParams): Promise<void> {
   if (process.env.WEBHOOK_DELIVERY_ENABLED !== 'true') return; // double-guard
@@ -277,16 +292,23 @@ export async function onSignalRecorded(p: SignalRecordedParams): Promise<void> {
     const subs = await listActiveSubscriptions();
     if (subs.length === 0) return;
 
+    const names = await coinNames();
+    const name = names.on ? names.nameOf(p.exchange as ExchangeId, p.coin) : undefined;
+    if (name === null) {
+      console.warn(`[webhook-events] ${p.exchange} ${JSON.stringify(p.coin)} has no usual name, nothing queued`);
+      return;
+    }
+
     for (const ev of events) {
       // D1: resolve top:N sets once per event so the matcher stays sync.
       const topSets = await resolveTopSetsForEvent(ev, subs);
       for (const sub of subs) {
-        if (!subscriptionMatches(sub, ev, topSets)) continue;
+        if (!subscriptionMatches(sub, ev, topSets, names)) continue;
         await enqueueDelivery({
           subscriptionId: sub.id,
           eventId: ev.eventId,
           eventType: ev.type,
-          eventData: ev.data,
+          eventData: name === undefined ? ev.data : { ...ev.data, name },
         });
       }
     }

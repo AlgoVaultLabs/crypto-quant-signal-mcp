@@ -157,6 +157,7 @@ import { checkBotInternalAuth } from './lib/bot-auth.js';
 // PRICING-BOT-DELIVERY-METERING-W1 CH3: /api/entitlement/* route registrar.
 import { projectEntitlementHttp } from './lib/entitlement-http.js';
 import { registerEntitlementRoutes } from './lib/entitlement-api.js';
+import { registerCoinNamesRoutes } from './lib/coin-names-api.js';
 import { registerOpsBuildRoute } from './lib/ops-build-api.js';
 // GROWTH-TG-QUOTA-PARITY-W1 CH1: GET /api/plans/public — the plan-ladder read surface.
 import { registerPlansPublicRoutes } from './lib/plans-public-api.js';
@@ -3900,6 +3901,7 @@ async function startHttp() {
   // `lib/entitlement-api.ts` because `index.ts` boots the server at import, which makes any
   // handler closure defined here untestable (CLAUDE.md: make entrypoints test-importable).
   registerEntitlementRoutes(app);
+  registerCoinNamesRoutes(app);
 
   // TG-SIGNIN-W1-R2 CH2 R2.4: POST /api/bot/signin-token/redeem — the bot redeems the one-time token the
   // /welcome reveal minted for a Telegram checkout. Same internal-key auth; body in `lib/tg-signin-tokens.ts`

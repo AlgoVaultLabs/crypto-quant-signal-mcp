@@ -67,7 +67,8 @@ export function isActiveState(state: DeliveryState): boolean {
  */
 export interface SignalWebhookEventData {
   type: 'trade_call' | 'regime_shift';
-  coin: string;
+  coin: string;                  // the contract's key, for good: ids and the cool-down hold it too
+  name?: string;                 // its usual name when the delivery was queued; absent without names
   timeframe: string;
   exchange: string;
   call?: string | null;          // BUY | SELL | HOLD — verdict for trade_call

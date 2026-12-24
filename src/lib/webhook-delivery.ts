@@ -214,7 +214,7 @@ export function buildPayload(event: WebhookEventData, deliveryId: string | numbe
   }
   const data: WebhookPayloadData = {
     type: event.type,
-    coin: event.coin,
+    coin: event.name ?? event.coin,
     timeframe: event.timeframe,
     exchange: event.exchange,
     call: event.call ?? null,

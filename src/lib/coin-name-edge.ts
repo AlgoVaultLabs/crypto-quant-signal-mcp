@@ -17,6 +17,9 @@
  *
  * WITHOUT NAMES EVERYTHING ANSWERS AS BEFORE: switched off, or no run of the job to read. This file reads the two tables
  * and nothing else. It never asks an exchange and never writes.
+ *
+ * THE TELEGRAM BOT HAS NO LOOK-UP OF ITS OWN. It stores the text of a direct call, as before the names, and reads the
+ * usual name of a text, and the text behind a word, in the `tables` of one view.
  */
 import type { ExchangeId } from '../types.js';
 import { venueNativeName } from './asset-class-detection.js';
@@ -70,8 +73,12 @@ export interface Asset {
 }
 
 export interface CoinNames {
+  /** False in the view without names, where every text is its own name. */
+  readonly on: boolean;
   /** The contract a caller means by what he typed. */
   find(exchange: ExchangeId, typed: string): Contract;
+  /** Whether he means the contract behind this key. For a question asked per call and entry: it logs nothing. */
+  means(exchange: ExchangeId, typed: string, key: string): boolean;
   /** The asset he means on several exchanges: whose usual name it is anywhere. Of two with one name, the one more of the
    *  `exchanges` list; at a draw, the first exchange's. Nobody's usual name: what `find` says, first exchange first. */
   asset(typed: string, exchanges: readonly ExchangeId[]): Asset;
@@ -84,6 +91,20 @@ export interface CoinNames {
   nameOf(exchange: ExchangeId, key: string): CoinName | null;
   /** Its asset, or null when it has no name or has left its exchange. */
   assetOf(exchange: ExchangeId, key: string): Asset | null;
+  /** What the Telegram bot reads instead of asking, as JSON: `{"on":false}`, or `NameTables`. */
+  tables(): string;
+}
+
+export interface NameTables {
+  on: true;
+  /** The hour of the run. */
+  hour: string;
+  /** The usual names of the listed contracts and of their assets, sorted. */
+  list: string[];
+  /** Exchange to a text of before the names to the name of the contract it reached then. Only where they differ. */
+  names: Record<string, Record<string, string>>;
+  /** Exchange to a word to the text a direct call reaches the contract by that the word means there. Only where they differ. */
+  texts: Record<string, Record<string, string>>;
 }
 
 const asTyped = (exchange: ExchangeId, text: string, named: boolean, name = text): Contract =>
@@ -95,12 +116,15 @@ const assetAsTyped = (text: string, named: boolean): Asset =>
 
 /** The view without names: every text is its own key, name and asset. */
 const AS_BEFORE: CoinNames = {
+  on: false,
   find: (exchange, typed) => asTyped(exchange, typed, true),
+  means: (_exchange, typed, key) => typed === key,
   asset: (typed) => assetAsTyped(typed, true),
   contract: (exchange, key) => asTyped(exchange, key, true),
   fed: (exchange, coin) => asTyped(exchange, coin, true),
   nameOf: (_exchange, key) => asCoinName(key),
   assetOf: (_exchange, key) => assetAsTyped(key, true),
+  tables: () => '{"on":false}',
 };
 
 /** Whether its adapter, asked with the contract's key, asks its exchange for this contract. */
@@ -117,19 +141,31 @@ const contractOf = (row: NameRow): Contract => ({
 /** How many texts without a name one view logs. */
 const MOST_LOGGED = 1000;
 
+const HOUR_MS = 3_600_000;
+/** What the bot has stored is in capitals. */
+const inCapitals = (text: string): string => text.trim().toUpperCase();
+
 /** The names of one finished run. */
 class RunNames implements CoinNames {
+  readonly on = true;
   private readonly listed: NameBook;
   /** Contracts that left their exchange: old rows still carry their keys. */
   private readonly gone: NameBook;
   /** What the funding feeds call each listed contract; null when they call two of an exchange's by one text. */
   private readonly fedAs = new Map<string, StoredName | null>();
   private readonly logged = new Set<string>();
+  /** The rows of the two books. */
+  private readonly here: readonly StoredName[];
+  private readonly left: readonly StoredName[];
+  private tablesText: string | undefined;
 
-  constructor(rows: readonly StoredName[]) {
+  /** `ranAt`: when the run read its prices, in ms since 1970. */
+  constructor(rows: readonly StoredName[], private readonly ranAt: number) {
     const reached = rows.filter(answersToItsKey);
-    this.listed = new NameBook(reached.filter((row) => row.leftHour === null));
-    this.gone = new NameBook(reached.filter((row) => row.leftHour !== null));
+    this.here = reached.filter((row) => row.leftHour === null);
+    this.left = reached.filter((row) => row.leftHour !== null);
+    this.listed = new NameBook(this.here);
+    this.gone = new NameBook(this.left);
     // Every contract counts here, reached by its key or not: a feed carries them all.
     for (const row of rows) {
       const coin = `${row.exchange} ${row.call}`;
@@ -141,6 +177,11 @@ class RunNames implements CoinNames {
     const { row } = this.listed.find(exchange, typed);
     if (!row?.name) this.logNameless(exchange, typed);
     return row ? contractOf(row) : asTyped(exchange, typed, false);
+  }
+
+  means(exchange: ExchangeId, typed: string, key: string): boolean {
+    const { row } = this.listed.find(exchange, typed);
+    return row ? row === this.listed.rowOf(exchange, key) : typed === key;
   }
 
   asset(typed: string, exchanges: readonly ExchangeId[]): Asset {
@@ -166,6 +207,44 @@ class RunNames implements CoinNames {
   assetOf(exchange: ExchangeId, key: string): Asset | null {
     const row = this.listed.rowOf(exchange, key);
     return row?.name ? this.assetBy(row.asset) : null;
+  }
+
+  tables(): string {
+    this.tablesText ??= JSON.stringify(this.makeTables());
+    return this.tablesText;
+  }
+
+  private makeTables(): NameTables {
+    // Two contracts can share a text of before the names. It is the one's that a direct call reached: by its key, else
+    // by the text of the call. A name that a run of ours gave and a later one took back comes last.
+    const owners = new Map<string, Map<string, StoredName>>();
+    const claim = (rows: readonly StoredName[], textsOf: (row: StoredName) => readonly string[]): void => {
+      for (const row of rows) {
+        const old = owners.get(row.exchange) ?? new Map<string, StoredName>();
+        owners.set(row.exchange, old);
+        for (const text of textsOf(row).map(inCapitals)) if (!old.has(text)) old.set(text, row);
+      }
+    };
+    for (const rows of [this.here, this.left]) {
+      claim(rows, ({ key }) => [key]);
+      claim(rows, ({ call }) => [call]);
+    }
+    claim([...this.here, ...this.left], ({ former }) => former);
+
+    const usual = new Set(this.here.flatMap(({ name, assetName }) => (name ? [name, assetName ?? name] : [])));
+    const words = new Set([...usual, ...[...owners.values()].flatMap((old) => [...old.keys()])]);
+    const names: NameTables['names'] = {};
+    const texts: NameTables['texts'] = {};
+    for (const [exchange, old] of owners) {
+      names[exchange] = Object.fromEntries([...old].flatMap(([text, { name }]) => (name && name !== text ? [[text, name]] : [])));
+      texts[exchange] = Object.fromEntries([...words].flatMap((word) => {
+        const { row } = this.listed.find(exchange as ExchangeId, word);
+        const text = row?.name ? inCapitals(row.call) : word;
+        return text === word ? [] : [[word, text]];
+      }));
+    }
+    const hour = new Date(Math.floor(this.ranAt / HOUR_MS) * HOUR_MS).toISOString().replace('.000', '');
+    return { on: true, hour, list: [...usual].sort(), names, texts };
   }
 
   private rowOf(exchange: ExchangeId, key: string): NameRow | undefined {
@@ -252,7 +331,7 @@ async function look(s: State): Promise<void> {
       const rows = await loadNames();
       if (rows.length === 0) return report(s, 'coin_names is empty');
       if (ranAt > s.ranAt) { // an answer that took over a minute may come after a newer one
-        s.names = new RunNames(rows);
+        s.names = new RunNames(rows, ranAt);
         s.ranAt = ranAt;
       }
     }
@@ -275,8 +354,8 @@ function firstWait(s: State, looking: Promise<void>): Promise<void> {
 
 let testNames: CoinNames | null = null;
 /** Test seam: these rows are the last run's, whatever the tables hold. `null` puts the module back as at a start. */
-export function _useCoinNamesForTest(rows: readonly StoredName[] | null): void {
-  testNames = rows && new RunNames(rows);
+export function _useCoinNamesForTest(rows: readonly StoredName[] | null, ranAt = 0): void {
+  testNames = rows && new RunNames(rows, ranAt);
   state = atStart();
 }
 
