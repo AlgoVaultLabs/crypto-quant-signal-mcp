@@ -133,7 +133,7 @@ interface Served extends Json {
   ledger: { id: string; leaf: string; verify: string };
   rules: { id: string; source: string; limit: number | boolean; value: unknown; result: string; detail: string }[];
 }
-interface Payment { from?: string; body?: Json; headers?: Record<string, string>; signal?: AbortSignal }
+interface Payment { method?: 'GET' | 'POST'; from?: string; body?: Json; headers?: Record<string, string>; signal?: AbortSignal }
 
 /** OKX's answers; a test replaces one to play another outcome. `settle` is told who pays, `status` which transaction. */
 const okx = {
@@ -246,14 +246,18 @@ async function paymentHeader(route: string, from: string | undefined, signal?: A
     },
   } as never);
 }
+/** A POST sends its inputs as JSON. A GET sends them as OKX's buyer does: a string as it is, the rest as JSON text. */
 async function pay(route: string, p: Payment = {}): Promise<Response> {
-  return realFetch(origin + route, {
-    method: 'POST',
+  const { method = 'POST', body = ASK } = p;
+  const asText = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value));
+  const query = new URLSearchParams(Object.entries(body).map(([name, value]) => [name, asText(value)]));
+  return realFetch(origin + route + (method === 'GET' ? `?${query}` : ''), {
+    method,
     headers: {
-      'content-type': 'application/json', 'x-forwarded-for': CALLER_IP,
+      ...(method === 'POST' ? { 'content-type': 'application/json' } : {}), 'x-forwarded-for': CALLER_IP,
       'payment-signature': await paymentHeader(route, 'from' in p ? p.from : BUYER, p.signal), ...p.headers,
     },
-    body: JSON.stringify(p.body ?? ASK),
+    ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
     signal: p.signal,
   });
 }
@@ -313,6 +317,26 @@ describe('AC1.2 — paid', () => {
     expect(holding(BUYER.slice(2))).toEqual(['processed_x402_payments']);
     expect([holding(String(EQUITY)), holding(CALLER_IP)]).toEqual([[], []]);
     expect(lines.filter((l) => l.toLowerCase().includes(BUYER.slice(2).toLowerCase()))).toEqual([]);
+  });
+});
+
+describe('OPS-A2MCP-PAYMENT-PAGE-W1 AC2.5 — paid with GET', () => {
+  it('the answer, price, payment row and check row of the same POST', async () => {
+    const [byPost, byGet] = [await pay(CHECK), await pay(CHECK, { method: 'GET' })];
+    expect([byPost.status, byGet.status]).toEqual([200, 200]);
+    const [a, b] = [(await byPost.json()) as Served, (await byGet.json()) as Served];
+    expect(b).toEqual({ ...a, ledger: { id: expect.stringMatching(/^pcl_[0-9a-f]{32}$/), leaf: expect.stringMatching(HEX64), verify: `verify://check/${b.ledger.id}` } });
+
+    const checks = await checkRows();
+    expect(checks.map((r) => r.ledger_id)).toEqual([a.ledger.id, b.ledger.id]);
+    const [postRow, getRow] = checks.map(({ id: _id, ledger_id: _ledgerId, ...rest }) => rest);
+    expect(getRow).toEqual(postRow);
+    const paid = { payer_wallet: BUYER.toLowerCase(), tool: 'pre_trade_check', amount: '20000', settlement_state: 'SETTLED', settlement_ref: TX };
+    expect(await payments()).toEqual([paid, paid]);
+
+    // The equity came in the address this time. It is in no table and in no log line.
+    for (const t of await tables()) expect(JSON.stringify((await db.query(`SELECT * FROM "${t}"`)).rows), t).not.toContain(String(EQUITY));
+    expect(lines.join('\n')).not.toContain(String(EQUITY));
   });
 });
 

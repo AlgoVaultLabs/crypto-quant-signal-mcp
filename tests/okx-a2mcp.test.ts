@@ -19,6 +19,7 @@ import {
   okxA2mcpTools,
   okxA2mcpPriceUsdt0,
   mountOkxA2mcpRoutes,
+  mountLiveRoutes,
   StubOkxA2mcpProvider,
   buildOkxHttpResourceServer,
   XLAYER_NETWORK,
@@ -37,6 +38,10 @@ function fakeApp(): Express & { _paths: string[] } {
     get: (p: string) => { paths.push(`GET ${p}`); return app; },
     post: (p: string) => { paths.push(`POST ${p}`); return app; },
     all: (p: string) => { paths.push(`ALL ${p}`); return app; },
+    route: (p: string) => {
+      const route = { get: () => { app.get(p); return route; }, post: () => { app.post(p); return route; } };
+      return route;
+    },
     use: () => app,
   };
   return app as unknown as Express & { _paths: string[] };
@@ -99,11 +104,11 @@ describe('StubOkxA2mcpProvider', () => {
     expect(c.status).toBe(402);
     expect(c.headerName).toBe('PAYMENT-REQUIRED');
     const decoded = JSON.parse(Buffer.from(c.header, 'base64').toString('utf8'));
-    expect(decoded).toEqual(c.body);
+    expect(c.body).toEqual({ ...decoded, required: ['coin'] });
     expect(decoded.x402Version).toBe(2);
     expect(decoded._stub).toBe(true);
     expect(decoded.accepts[0].network).toBe(XLAYER_NETWORK);
-    expect(decoded.accepts[0].asset).toBe(XLAYER_USDT0);
+    expect(decoded.accepts[0].asset).toBe(XLAYER_USDT0.toLowerCase());
     expect(decoded.accepts[0].payTo).toBe('0xPAYTO');
     expect(decoded.accepts[0].scheme).toBe('exact');
   });
@@ -134,6 +139,13 @@ describe('mountOkxA2mcpRoutes — dark by default', () => {
       expect(app._paths).toContain(`GET ${A2MCP_PREFIX}/${t}`);
       expect(app._paths).toContain(`POST ${A2MCP_PREFIX}/${t}`);
     }
+  });
+
+  it('a tool without an approved okx.ai record gets no route', () => {
+    const app = fakeApp();
+    expect(getFeature('scan_market_regimes')).toBeDefined();
+    expect(mountLiveRoutes(app, ['get_trade_call', 'scan_market_regimes'], '0xPAYTO')).toEqual([`${A2MCP_PREFIX}/get_trade_call`]);
+    expect(app._paths).toEqual([`GET ${A2MCP_PREFIX}/get_trade_call`, `POST ${A2MCP_PREFIX}/get_trade_call`]);
   });
 });
 

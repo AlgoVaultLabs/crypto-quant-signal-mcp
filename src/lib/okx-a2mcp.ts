@@ -12,7 +12,8 @@
  * settler wallet). Token = USDT0 `0x779Ded0c…3736` (EIP-3009 verified on-chain 2026-06-30:
  * `authorizationState()`→0, `name()`="USD₮0", 6-dec). The Base/USDC rail
  * (`x402.ts` / `x402-bazaar.ts` / `x402-http-routes.ts`) is UNTOUCHED — this is a separate,
- * additive channel; only `callCoreHandler` + `HTTP_TOOLS` are REUSED (tool-output parity).
+ * additive channel; only its input check (`validateToolInput`) and the tool call (`callTool`) are REUSED
+ * (tool-output parity).
  *
  * TWO-FLAG FIREWALL:
  *   - outer `OKX_AI_ENABLED` ∈ {true,false} (default false). false → `mountOkxA2mcpRoutes`
@@ -22,6 +23,10 @@
  * STUB-FIRST: `OKX_AI_ENABLED=true` but OKX creds / payTo absent → `StubOkxA2mcpProvider`
  *   ([STUB] 402 + [STUB] receipt; the wave's tested surface).
  *
+ * PAGE (OPS-A2MCP-PAYMENT-PAGE-W1): an unpaid or refused GET or POST answers one page: the SDK's own terms, then how to
+ * call the tool (`paymentPage`). Both verbs can pay it, because OKX's tools call with GET when a listing names no method.
+ * A GET sends its inputs in the query, a POST as JSON; `checkInputs` reads both.
+ *
  * LEDGER (OPS-A2MCP-SETTLEMENT-RECORDING-W1): every payment this rail settles is one row in
  * `processed_x402_payments`, rail `xlayer-usdt0`, written by the after-settle hook in
  * `buildOkxHttpResourceServer`. Stub mode settles nothing and writes no payment.
@@ -30,7 +35,7 @@
  * Base, under the wallet whose payment OKX verified. It is written before the settle, so a settle that then
  * fails and OKX's free sampling call each leave one.
  */
-import express, { type Express, type Request, type Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import {
   XLAYER_NETWORK,
   XLAYER_USDT0,
@@ -43,7 +48,8 @@ import {
   selectOkxA2mcp,
 } from './okx-a2mcp-config.js';
 import type { OkxA2mcpEnv, OkxA2mcpMode, ResolvedOkxA2mcp } from './okx-a2mcp-config.js';
-import { HTTP_TOOLS, validateToolInput, tolerantJson, type HttpTool } from './x402-http-routes.js';
+import { okxHttpTool, okxListing, type OkxListing } from './okx-listing.js';
+import { validateToolInput, tolerantJson, type HttpTool, type ToolInputRejection, type ToolInputResult } from './x402-http-routes.js';
 import { callTool } from './tool-call-pipeline.js';
 import type { LicenseInfo } from '../types.js';
 import { markServed, markDark } from './rail-served-state.js';
@@ -55,9 +61,10 @@ import { isOperatorWallet } from './x402-operator-wallets.js';
 // OKX managed facilitator (HMAC-signed verify/settle → web3.okx.com). Live path only —
 // constructed lazily inside mountLive(), so importing this module is side-effect-free.
 import { OKXFacilitatorClient } from '@okxweb3/x402-core';
-import { decodePaymentSignatureHeader } from '@okxweb3/x402-core/http';
+import { decodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymentRequiredHeader } from '@okxweb3/x402-core/http';
 import {
-  x402ResourceServer, x402HTTPResourceServer, type HTTPTransportContext, type SettleResultContext,
+  x402ResourceServer, x402HTTPResourceServer, type HTTPAdapter, type HTTPProcessResult, type HTTPRequestContext,
+  type HTTPTransportContext, type PaywallConfig, type RouteConfig, type SettleResultContext,
 } from '@okxweb3/x402-core/server';
 import { registerExactEvmScheme } from '@okxweb3/x402-evm/exact/server';
 import { ExpressAdapter, paymentMiddlewareFromHTTPServer } from '@okxweb3/x402-express';
@@ -100,8 +107,8 @@ export interface OkxSettleReceipt {
 /** The settlement provider contract (OKXPaymentInterface). Both Stub + Live conform. */
 export interface OkxA2mcpProvider {
   readonly mode: OkxA2mcpMode;
-  /** Build the x402-v2 402 challenge (eip155:196 / USDT0 / price / payTo) for a tool. */
-  buildChallenge(tool: string): OkxChallenge;
+  /** The payment page of a tool, for a call that sent these inputs. */
+  buildChallenge(tool: string, inputs?: InputCheck): OkxChallenge;
   /** Verify + settle an inbound payment. Stub returns a synthetic [STUB] receipt. */
   settle(tool: string, headers: Record<string, string | undefined>): Promise<OkxSettleReceipt>;
 }
@@ -109,27 +116,201 @@ export interface OkxA2mcpProvider {
 /** x402 tier for a paid caller (identical to what resolveLicense returns on a paid x402 call). */
 const X402_LICENSE: LicenseInfo = { tier: 'x402', key: null, outcome: 'RESOLVED' };
 
-/** Build a realistic x402-v2 402 body for an X Layer / USDT0 route (marker-tagged for stub). */
-function buildXLayer402Body(tool: string, payTo: string, stub: boolean): Record<string, unknown> {
-  const atomic = String(Math.round(okxA2mcpPriceUsdt0(tool) * 10 ** XLAYER_USDT0_DECIMALS));
+/** A tool this rail serves: its okx.ai name, the name its schema and its calls go under, and its record. */
+interface SoldTool {
+  tool: string;
+  ht: HttpTool;
+  listing: OkxListing;
+}
+
+/**
+ * The tools that have a record. One without approved words has no page to answer with, so it is not served;
+ * `tests/unit/okx-listing.test.ts` fails when a tool the registry sells here has none.
+ */
+function soldTools(tools: string[]): SoldTool[] {
+  return tools.flatMap((tool) => {
+    const listing = okxListing(tool);
+    return listing ? [{ tool, ht: okxHttpTool(tool) as HttpTool, listing }] : [];
+  });
+}
+
+/** The tool a path belongs to, in any spelling the SDK's matcher accepts. */
+function toolAt(path: string | undefined, sold: SoldTool[]): SoldTool | undefined {
+  const route = normalizeRailPath(path ?? '').toLowerCase();
+  return sold.find(({ tool }) => route === `${A2MCP_PREFIX}/${tool}`);
+}
+
+// ─────────────────────── the inputs of a call ───────────────────────
+
+/** Why an input was refused, in ajv's form. It never holds the value. */
+interface InputError {
+  instancePath: string;
+  keyword: string;
+  params: { missingProperty?: string; additionalProperty?: string };
+  message?: string;
+}
+
+/** What a call sent, judged once for the page, the paid answer and the refusal. */
+interface InputCheck {
+  result: ToolInputResult;
+  /** At least one input arrived. */
+  sent: boolean;
+  /** Names of required inputs that did not. */
+  missing: string[];
+  /** Names of inputs that arrived and can't be used. */
+  invalid: string[];
+}
+
+/** Stands in for a name we don't repeat. */
+const OTHER_INPUT = '<other>';
+
+const isMissing = ({ instancePath, keyword }: InputError): boolean => instancePath === '' && keyword === 'required';
+const inputName = ({ instancePath, params }: InputError): string =>
+  instancePath.split('/')[1] ?? params.missingProperty ?? params.additionalProperty ?? '';
+const namesOf = (errors: InputError[]): string[] =>
+  [...new Set(errors.map(inputName).map((name) => (/^[\w.-]{1,32}$/.test(name) ? name : OTHER_INPUT)))];
+
+/**
+ * The inputs in a query, as OKX's buyer writes them: a string as it is, anything else as JSON text, each name once. A
+ * repeated or unreadable one is an error, never a guess.
+ */
+function readQuery(url: string, { inputSchema }: OkxListing): { inputs: Record<string, unknown>; unread: InputError[] } {
+  const properties = inputSchema.properties as Record<string, { type: string }>;
+  const inputs = new Map<string, unknown>();
+  const unread = new Map<string, InputError>();
+  const refuse = (name: string, keyword: string, message: string): void => {
+    inputs.delete(name);
+    unread.set(name, { instancePath: `/${name}`, keyword, params: {}, message });
+  };
+  const from = url.indexOf('?');
+  for (const [name, text] of new URLSearchParams(from < 0 ? '' : url.slice(from + 1))) {
+    const type = Object.hasOwn(properties, name) ? properties[name]!.type : undefined;
+    if (type && (inputs.has(name) || unread.has(name))) {
+      refuse(name, 'repeated', 'must be sent once');
+    } else if (!type || type === 'string') {
+      // An undeclared name goes through as it is: the schema refuses it.
+      inputs.set(name, text);
+    } else {
+      // What JSON.parse throws quotes the text, so it goes nowhere.
+      try { inputs.set(name, JSON.parse(text)); } catch { refuse(name, 'json', 'must be JSON text'); }
+    }
+  }
+  return { inputs: Object.fromEntries(inputs), unread: [...unread.values()] };
+}
+
+/** Read and check a call's inputs. A POST sends them as its JSON body, any other verb in the query. */
+function checkInputs({ ht, listing }: SoldTool, adapter: HTTPAdapter): InputCheck {
+  const isPost = adapter.getMethod() === 'POST';
+  const { inputs, unread } = isPost
+    ? { inputs: (adapter.getBody?.() ?? {}) as Record<string, unknown>, unread: [] }
+    : readQuery(adapter.getUrl(), listing);
+  const checked = validateToolInput(ht, inputs, isPost
+    ? { 'content-type': adapter.getHeader('content-type'), 'content-length': adapter.getHeader('content-length') }
+    : {});
+  const refused = !checked.ok && checked.rejection.kind === 'invalid_input' ? checked.rejection.errors as InputError[] : [];
+  // An unread input did arrive, so it is not missing as well.
+  const arrived = new Set(unread.map(inputName));
+  const errors = [...unread, ...refused.filter((error) => !(isMissing(error) && arrived.has(inputName(error))))];
+  return {
+    result: unread.length === 0 ? checked : { ok: false, rejection: { kind: 'invalid_input', errors, rawBodyKeys: 0 } },
+    sent: unread.length > 0 || Object.keys(inputs).length > 0,
+    missing: namesOf(errors.filter(isMissing)),
+    invalid: namesOf(errors.filter((error) => !isMissing(error))),
+  };
+}
+
+/**
+ * The 400 for a paid call whose inputs can't be used. The SDK settles no answer from 400 up, so it is never charged. The
+ * log line names declared inputs only: an undeclared name is the caller's own text.
+ */
+function refuseInputs({ tool, ht, listing }: SoldTool, req: Request, res: Response, rejection: ToolInputRejection, { missing, invalid }: InputCheck): void {
+  const line = `[a2mcp] ${rejection.kind === 'dropped_body' ? 'dropped-body' : 'input-validation'} REJECT for ${A2MCP_PREFIX}/${tool} ${req.method}`;
+  if (rejection.kind === 'dropped_body') {
+    console.warn(`${line} content-type=${JSON.stringify(req.headers['content-type'] ?? null)} detail=${JSON.stringify(rejection.reason)}`);
+    res.status(400).json({
+      error: 'invalid_content_type',
+      code: 'OKX_A2MCP_INVALID_CONTENT_TYPE',
+      message: `The request body could not be read: ${rejection.reason}`,
+      suggested_fix: 'Send the body as JSON under a single `content-type: application/json` header, then retry.',
+    });
+    return;
+  }
+  const declared = (names: string[]): string => JSON.stringify(names.map((name) =>
+    (Object.hasOwn(listing.inputSchema.properties as object, name) ? name : OTHER_INPUT)));
+  console.warn(`${line} missing=${declared(missing)} invalid=${declared(invalid)}`);
+  res.status(400).json({
+    error: 'invalid_input',
+    code: 'OKX_A2MCP_INVALID_INPUT',
+    details: rejection.errors,
+    suggested_fix: req.method === 'POST'
+      ? `Body must satisfy the published JSON Schema for ${ht}.`
+      : `The query must satisfy the published JSON Schema for ${ht}: each input once, a string as it is, anything else as JSON text.`,
+  });
+}
+
+// ─────────────────────── the payment page ───────────────────────
+
+/** Proxies and clients refuse a long header, so the page's copy in one stays within this many bytes. */
+const PAGE_HEADER_LIMIT = 8_192;
+
+/**
+ * The page an unpaid or refused call gets: the terms as given, then how to call the tool. The header holds it for the
+ * SDK's clients; the body repeats it and names the required inputs, plus the missing and unusable ones once any was sent.
+ *
+ * OKX's published tools read the inputs in two forms. Its buyer guide reads `outputSchema`. Its command-line probe would
+ * take the four words of `outputSchema.input` for inputs that are still missing, and never pay; it reads `input_required`
+ * first, so the page carries both.
+ */
+function paymentPage(
+  terms: Record<string, unknown>,
+  { inputSchema }: OkxListing,
+  inputs?: InputCheck,
+  headerLimit: number = PAGE_HEADER_LIMIT,
+): { header: string; body: Record<string, unknown> } {
+  const { properties, required = [] } = inputSchema as { properties: Record<string, { type: string }>; required?: string[] };
+  const pageWith = (schema: unknown): Record<string, unknown> => ({
+    ...terms,
+    outputSchema: { method: 'POST', input: { type: 'http', method: 'POST', bodyType: 'json', body: schema } },
+    input_required: {
+      method: 'POST',
+      fields: Object.entries(properties).map(([name, { type }]) => ({ name, type, required: required.includes(name) })),
+    },
+  });
+  const encoded = (page: Record<string, unknown>): string =>
+    encodePaymentRequiredHeader(page as unknown as Parameters<typeof encodePaymentRequiredHeader>[0]);
+  const page = pageWith(inputSchema);
+  let header = encoded(page);
+  if (header.length > headerLimit) {
+    const brief = JSON.stringify(inputSchema, (key, value) => (key === 'description' && typeof value === 'string' ? undefined : value));
+    header = encoded(pageWith(JSON.parse(brief)));
+  }
+  const problems = inputs?.sent ? { missingParams: inputs.missing, invalidParams: inputs.invalid } : {};
+  return { header, body: { ...page, required, ...problems } };
+}
+
+/**
+ * The page's terms where the SDK is not there to give them: the stub, and a mount without its dispatcher. Every key and
+ * value is what the SDK answers for the same tool; `tests/unit/okx-a2mcp-payment-page.test.ts` compares the two.
+ */
+function buildXLayer402Body({ tool, listing }: SoldTool, payTo: string, stub: boolean): Record<string, unknown> {
   return {
     x402Version: 2,
-    error: 'Payment Required',
+    error: 'Payment required',
     ...(stub ? { _stub: true } : {}),
     resource: {
-      url: `https://api.algovault.com${A2MCP_PREFIX}/${tool}`,
-      description: `${stub ? '[STUB] ' : ''}${tool} — AlgoVault signal lookup (okx.ai A2MCP)`,
+      url: listing.endpoint,
+      description: `${stub ? '[STUB] ' : ''}${listing.serviceDescription}`,
       mimeType: 'application/json',
     },
     accepts: [
       {
         scheme: 'exact',
         network: XLAYER_NETWORK,
-        maxAmountRequired: atomic,
-        asset: XLAYER_USDT0,
+        amount: String(Math.round(okxA2mcpPriceUsdt0(tool) * 10 ** XLAYER_USDT0_DECIMALS)),
+        asset: XLAYER_USDT0.toLowerCase(),
         payTo,
         maxTimeoutSeconds: 300,
-        extra: { name: XLAYER_USDT0_EIP712_NAME },
+        extra: { asset: XLAYER_USDT0, name: XLAYER_USDT0_EIP712_NAME, version: '1' },
       },
     ],
   };
@@ -143,14 +324,10 @@ export class StubOkxA2mcpProvider implements OkxA2mcpProvider {
   readonly mode = 'stub' as const;
   constructor(private readonly payTo: string = '0xSTUB000000000000000000000000000000000000') {}
 
-  buildChallenge(tool: string): OkxChallenge {
-    const body = buildXLayer402Body(tool, this.payTo, true);
-    return {
-      status: 402,
-      headerName: 'PAYMENT-REQUIRED',
-      header: Buffer.from(JSON.stringify(body)).toString('base64'),
-      body,
-    };
+  buildChallenge(tool: string, inputs?: InputCheck): OkxChallenge {
+    const [sold] = soldTools([tool]);
+    if (!sold) throw new Error(`${tool} has no okx.ai record`);
+    return { status: 402, headerName: 'PAYMENT-REQUIRED', ...paymentPage(buildXLayer402Body(sold, this.payTo, true), sold.listing, inputs) };
   }
 
   async settle(_tool: string, headers: Record<string, string | undefined>): Promise<OkxSettleReceipt> {
@@ -162,13 +339,14 @@ export class StubOkxA2mcpProvider implements OkxA2mcpProvider {
 
 // ─────────────────────── mount (the effect boundary) ───────────────────────
 /**
- * a2mcp routes reuse the SAME core handlers as the Base x402 routes (output parity). The
- * canonical `get_trade_call` maps to the `get_trade_signal` handler (the HTTP_TOOLS keying,
- * per Cowork A2 2026-05-29); every other a2mcp tool is its own HTTP_TOOLS entry.
+ * In front of every answer under the prefix. None may be stored: a GET can be a paid answer. OPTIONS is answered here,
+ * because Express would answer it 200.
  */
-function toHttpTool(tool: string): HttpTool | undefined {
-  const alias = tool === 'get_trade_call' ? 'get_trade_signal' : tool;
-  return (HTTP_TOOLS as readonly string[]).includes(alias) ? (alias as HttpTool) : undefined;
+function front(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method !== 'OPTIONS') return next();
+  res.setHeader('Allow', 'GET, POST');
+  res.status(204).end();
 }
 
 /**
@@ -177,7 +355,7 @@ function toHttpTool(tool: string): HttpTool | undefined {
  * config + syncs the facilitator) before mounting. **Boot-safe:** any LIVE-mount failure is
  * caught → a2mcp stays DARK, the app never crash-loops (the two-flag firewall's intent; an
  * uncaught async init throw crash-looped prod once — OKX-AI-FIRST-MOVER incident 2026-07-01).
- * Returns the mounted paths ([] when off / stub-empty / live-failed → prod byte-identical).
+ * Returns the mounted paths ([] when off, which leaves prod byte-identical, stub-empty or live-failed).
  *
  * OPS-A2MCP-SERVED-TRUTH-W1 R1: every outcome is REPORTED to `rail-served-state` — served (with
  * its mode) when routes were returned, dark with the reason otherwise. The caught live-mount
@@ -195,6 +373,8 @@ export async function mountOkxA2mcpRoutes(
     return [];
   }
   const tools = okxA2mcpTools();
+  app.all(A2MCP_PREFIX, front);
+  app.all(`${A2MCP_PREFIX}/*`, front);
   if (resolved.mode === 'live') {
     // CH2-A (A2): the LIVE served-state is owned by rail-mount — dark (503 + X-Rail-State) until
     // the facilitator initialises, served once it does, retried with backoff in between. This
@@ -229,49 +409,23 @@ function reportMounted(mode: OkxA2mcpMode, mounted: string[]): void {
 /** Dark [STUB] routes: GET → [STUB] 402; POST with any payment header → run the core handler. */
 function mountStub(app: Express, tools: string[], provider: StubOkxA2mcpProvider): string[] {
   const mounted: string[] = [];
-  for (const tool of tools) {
-    const ht = toHttpTool(tool);
-    if (!ht) continue;
+  for (const sold of soldTools(tools)) {
+    const { tool, ht } = sold;
     const route = `${A2MCP_PREFIX}/${tool}`;
-    app.get(route, (_req: Request, res: Response) => {
-      const c = provider.buildChallenge(tool);
+    const challenge = (res: Response, inputs: InputCheck): void => {
+      const c = provider.buildChallenge(tool, inputs);
       res.setHeader(c.headerName, c.header);
       res.status(c.status).json(c.body);
-    });
-    app.post(route, tolerantJson, async (req: Request, res: Response) => {
+    };
+    app.route(route).get((req: Request, res: Response) => {
+      challenge(res, checkInputs(sold, new ExpressAdapter(req)));
+    }).post(tolerantJson, async (req: Request, res: Response) => {
       try {
+        const inputs = checkInputs(sold, new ExpressAdapter(req));
         const receipt = await provider.settle(tool, req.headers as Record<string, string | undefined>);
-        if (!receipt.settled) {
-          const c = provider.buildChallenge(tool);
-          res.setHeader(c.headerName, c.header);
-          res.status(c.status).json(c.body);
-          return;
-        }
-        const gate = validateToolInput(ht, req.body, req.headers as Record<string, string | string[] | undefined>);
-        if (!gate.ok) {
-          const rej = gate.rejection;
-          const dropped = rej.kind === 'dropped_body';
-          console.warn(
-            `[a2mcp] ${dropped ? 'dropped-body' : 'input-validation'} REJECT for ${route} ` +
-            `content-type=${JSON.stringify(req.headers['content-type'] ?? null)} ` +
-            `body-keys=${rej.rawBodyKeys} ` +
-            `detail=${JSON.stringify(dropped ? rej.reason : rej.errors.slice(0, 3))}`,
-          );
-          res.status(400).json(dropped
-            ? {
-              error: 'invalid_content_type',
-              code: 'OKX_A2MCP_INVALID_CONTENT_TYPE',
-              message: `The request body could not be read: ${rej.reason}`,
-              suggested_fix: 'Send the body as JSON under a single `content-type: application/json` header, then retry.',
-            }
-            : {
-              error: 'invalid_input',
-              code: 'OKX_A2MCP_INVALID_INPUT',
-              details: rej.errors,
-              suggested_fix: `Body must satisfy the published JSON Schema for ${ht}.`,
-            });
-          return;
-        }
+        if (!receipt.settled) { challenge(res, inputs); return; }
+        const gate = inputs.result;
+        if (!gate.ok) { refuseInputs(sold, req, res, gate.rejection, inputs); return; }
         // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path (Q-PIPE-3 deferred: no `request_log` row on
         // this rail). No request context: a stub payment is never verified, so it names no payer.
         const outcome = await callTool({ tool: ht, input: gate.input, channel: 'a2mcp', license: X402_LICENSE });
@@ -301,13 +455,6 @@ function isSamplingSettle(settle: unknown): boolean {
   return r?.sampling === true || r?.extensions?.sampling === true;
 }
 
-/** The tool name the Base route stores, read from the ROUTE that was paid, in any spelling its matcher accepts. */
-function paidTool(transportContext: unknown, tools: string[]): string {
-  const path = normalizeRailPath((transportContext as HTTPTransportContext | undefined)?.request?.path ?? '').toLowerCase();
-  const tool = tools.find((t) => path === `${A2MCP_PREFIX}/${t}`);
-  return (tool && toHttpTool(tool)) || TOOL_UNATTRIBUTED;
-}
-
 /**
  * One settled okx.ai payment → one row in `processed_x402_payments`. (OPS-A2MCP-SETTLEMENT-RECORDING-W1)
  *
@@ -320,7 +467,7 @@ function paidTool(transportContext: unknown, tools: string[]): string {
  * an error here would turn a paid call into a 402. A write that fails is one log line. The payment itself
  * is still on the channel's own record, where `x402-channel-record` finds what the ledger lacks.
  */
-async function recordOkxSettle(settle: SettleResultContext, tools: string[]): Promise<void> {
+async function recordOkxSettle(settle: SettleResultContext, sold: SoldTool[]): Promise<void> {
   let rail = '';
   let tool = '';
   try {
@@ -330,7 +477,8 @@ async function recordOkxSettle(settle: SettleResultContext, tools: string[]): Pr
     if (isSamplingSettle(result) || !(unconfirmed || moved)) return;
 
     rail = railForRequirement(requirements);
-    tool = paidTool(transportContext, tools);
+    // The name the Base route stores, read from the ROUTE that was paid.
+    tool = toolAt((transportContext as HTTPTransportContext | undefined)?.request?.path, sold)?.ht ?? TOOL_UNATTRIBUTED;
     const nonce = extractPaymentNonce(paymentPayload);
     const payerWallet = extractPayerWallet(paymentPayload);
     if (!nonce || !payerWallet) throw new Error('the payment payload names no payer or no nonce');
@@ -350,26 +498,56 @@ async function recordOkxSettle(settle: SettleResultContext, tools: string[]): Pr
 }
 
 /**
+ * OKX's own resource server, answering an unpaid or refused request with our page. What it asks for, verifies and settles
+ * is the SDK's; the page's terms are the SDK's own answer, read back.
+ */
+class OkxPageServer extends x402HTTPResourceServer {
+  constructor(
+    server: x402ResourceServer,
+    routes: ConstructorParameters<typeof x402HTTPResourceServer>[1],
+    private readonly tools: SoldTool[],
+    private readonly headerLimit?: number,
+  ) {
+    super(server, routes);
+  }
+
+  override async processHTTPRequest(context: HTTPRequestContext, paywallConfig?: PaywallConfig): Promise<HTTPProcessResult> {
+    // The SDK answers a browser with an HTML page that has no terms in a header. Ours is JSON for every caller.
+    const adapter: HTTPAdapter = Object.create(context.adapter, { getAcceptHeader: { value: () => 'application/json' } });
+    const result = await super.processHTTPRequest({ ...context, adapter }, paywallConfig);
+    const sold = toolAt(context.path, this.tools);
+    if (result.type !== 'payment-error' || !sold || !result.response.headers['PAYMENT-REQUIRED']) return result;
+    const terms = decodePaymentRequiredHeader(result.response.headers['PAYMENT-REQUIRED']);
+    const page = paymentPage({ ...terms }, sold.listing, checkInputs(sold, context.adapter), this.headerLimit);
+    return {
+      type: 'payment-error',
+      response: { ...result.response, headers: { ...result.response.headers, 'PAYMENT-REQUIRED': page.header }, body: page.body },
+    };
+  }
+}
+
+/**
  * Build the x402 HTTP resource server for the a2mcp routes. **Registers the `exact` EVM scheme
  * for X Layer** — the step whose omission threw `RouteConfigurationError: No scheme
  * implementation registered for "exact" on network "eip155:196"` and crash-looped the server
  * (OKX-AI-FIRST-MOVER incident 2026-07-01). Exported so the boot-test can `initialize()` it with
  * a fake facilitator and prove it no longer throws. `facilitator` is any `FacilitatorClient`.
- * **Registers the after-settle hook** that writes each payment to the ledger.
+ * **Registers the after-settle hook** that writes each payment to the ledger. `headerLimit` is a test seam.
  */
 export function buildOkxHttpResourceServer(
   facilitator: ConstructorParameters<typeof x402ResourceServer>[0],
   tools: string[],
   payTo: string,
+  headerLimit?: number,
 ): x402HTTPResourceServer {
   const server = new x402ResourceServer(facilitator);
   registerExactEvmScheme(server, { networks: [XLAYER_NETWORK] });
+  const sold = soldTools(tools);
   // Started, never awaited: the SDK awaits this hook before it answers, and the buyer has paid.
-  server.onAfterSettle(async (settle) => { void recordOkxSettle(settle, tools); });
-  const routes: ConstructorParameters<typeof x402HTTPResourceServer>[1] = {};
-  for (const tool of tools) {
-    if (!toHttpTool(tool)) continue;
-    routes[`POST ${A2MCP_PREFIX}/${tool}`] = {
+  server.onAfterSettle(async (settle) => { void recordOkxSettle(settle, sold); });
+  const routes: Record<string, RouteConfig> = {};
+  for (const { tool, listing } of sold) {
+    const paid: RouteConfig = {
       accepts: [
         {
           scheme: 'exact',
@@ -381,11 +559,14 @@ export function buildOkxHttpResourceServer(
           extra: { asset: XLAYER_USDT0, name: XLAYER_USDT0_EIP712_NAME },
         },
       ],
-      description: `${tool} — AlgoVault signal lookup (okx.ai A2MCP)`,
+      // Set, or the SDK puts the caller's own address on the page, with its query.
+      resource: listing.endpoint,
+      description: listing.serviceDescription,
       mimeType: 'application/json',
     };
+    for (const verb of ['GET', 'POST']) routes[`${verb} ${A2MCP_PREFIX}/${tool}`] = paid;
   }
-  return new x402HTTPResourceServer(server, routes);
+  return new OkxPageServer(server, routes, sold, headerLimit);
 }
 
 /** The four facilitator calls the x402 resource server makes. */
@@ -476,74 +657,37 @@ function verifiedPayer(req: Request): string | undefined {
   }
 }
 
-/** The x402-v2 402 challenge for a LIVE route: the GET discovery answer and the POST refusal alike. */
-function sendLiveChallenge(res: Response, tool: string, payTo: string): void {
-  const body = buildXLayer402Body(tool, payTo, false);
-  try {
-    res.setHeader('PAYMENT-REQUIRED', Buffer.from(JSON.stringify(body)).toString('base64'));
-  } catch {
-    /* body still carries the payload */
-  }
-  res.status(402).json(body);
-}
-
 /**
- * The LIVE a2mcp routes: GET → the 402 discovery challenge; POST → the paid tool, FAIL-CLOSED.
+ * The LIVE a2mcp routes: GET and POST → the paid tool, FAIL-CLOSED.
  *
- * RT-01 (OPS-AUDIT-REMEDIATION-HIGH-W2-R2). The POST handler used to trust its POSITION behind the
+ * RT-01 (OPS-AUDIT-REMEDIATION-HIGH-W2-R2). The handler used to trust its POSITION behind the
  * rail-mount dispatcher; a spelling Express matched but the dispatcher's case-sensitive prefix test
  * missed (`/A2MCP/<tool>`) skipped the payment middleware and ran the tool unpaid. It now runs `callTool`
  * only when THIS request carries the verified-payment marker, which the dispatcher writes only when the
  * OKX middleware admits a path + method its own `requiresPayment()` prices. Anything else — a bypassed
- * dispatcher, a mount-order change, no dispatcher at all — gets the 402 challenge and nothing runs.
+ * dispatcher, a mount-order change, no dispatcher at all, a HEAD (no verb of ours is priced for it) — gets
+ * the 402 page and nothing runs.
  * Exported so a test can mount these with NO dispatcher in front and prove exactly that.
  */
 export function mountLiveRoutes(app: Express, tools: string[], payTo: string): string[] {
   const mounted: string[] = [];
-  for (const tool of tools) {
-    const ht = toHttpTool(tool);
-    if (!ht) continue;
+  for (const sold of soldTools(tools)) {
+    const { tool, ht } = sold;
     const route = `${A2MCP_PREFIX}/${tool}`;
-    // GET → 402 discovery challenge. Crawlers/validators (à la the CDP Bazaar indexer) probe the
-    // resource URL with a GET and require a 402, not a 404, to index/validate it. The OKX middleware
-    // only gates the configured POST route, so a GET falls through to here — we emit the same
-    // x402-v2 challenge (eip155:196 / USDT0 / price / payTo) via the shared builder. Paid invocation
-    // is still POST-only.
-    app.get(route, (_req: Request, res: Response) => {
-      sendLiveChallenge(res, tool, payTo);
-    });
-    app.post(route, tolerantJson, async (req: Request, res: Response) => {
-      if (!hasVerifiedPayment(req, 'a2mcp')) {
-        console.warn(`[a2mcp] unpaid POST reached the paid handler for ${route} path=${JSON.stringify(req.path)} — refused 402 (RT-01 fail-closed)`);
-        sendLiveChallenge(res, tool, payTo);
-        return;
-      }
+    const serve = async (req: Request, res: Response): Promise<void> => {
       try {
-        const gate = validateToolInput(ht, req.body, req.headers as Record<string, string | string[] | undefined>);
-        if (!gate.ok) {
-          const rej = gate.rejection;
-          const dropped = rej.kind === 'dropped_body';
-          console.warn(
-            `[a2mcp] ${dropped ? 'dropped-body' : 'input-validation'} REJECT for ${route} ` +
-            `content-type=${JSON.stringify(req.headers['content-type'] ?? null)} ` +
-            `body-keys=${rej.rawBodyKeys} ` +
-            `detail=${JSON.stringify(dropped ? rej.reason : rej.errors.slice(0, 3))}`,
-          );
-          res.status(400).json(dropped
-            ? {
-              error: 'invalid_content_type',
-              code: 'OKX_A2MCP_INVALID_CONTENT_TYPE',
-              message: `The request body could not be read: ${rej.reason}`,
-              suggested_fix: 'Send the body as JSON under a single `content-type: application/json` header, then retry.',
-            }
-            : {
-              error: 'invalid_input',
-              code: 'OKX_A2MCP_INVALID_INPUT',
-              details: rej.errors,
-              suggested_fix: `Body must satisfy the published JSON Schema for ${ht}.`,
-            });
+        const inputs = checkInputs(sold, new ExpressAdapter(req));
+        if (!hasVerifiedPayment(req, 'a2mcp')) {
+          if (req.method !== 'HEAD') {
+            console.warn(`[a2mcp] unpaid ${req.method} reached the paid handler for ${route} path=${JSON.stringify(req.path)} — refused 402 (RT-01 fail-closed)`);
+          }
+          const page = paymentPage(buildXLayer402Body(sold, payTo, false), sold.listing, inputs);
+          res.setHeader('PAYMENT-REQUIRED', page.header);
+          res.status(402).json(page.body);
           return;
         }
+        const gate = inputs.result;
+        if (!gate.ok) { refuseInputs(sold, req, res, gate.rejection, inputs); return; }
         // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path (see the stub mount above). Its request context
         // holds the payer and nothing else.
         const payerWallet = verifiedPayer(req);
@@ -554,13 +698,16 @@ export function mountLiveRoutes(app: Express, tools: string[], payTo: string): s
           if (outcome.kind === 'refused') { res.status(outcome.http.status).json(outcome.payload); return; }
           throw outcome.error;
         }
+        // A GET that names the answer's ETag would get an empty 304, and the SDK would charge for it.
+        delete req.headers['if-none-match'];
         res.json(outcome.result);
       } catch (err: unknown) {
         if (!res.headersSent) {
           res.status(500).json({ error: 'internal_error', code: 'OKX_A2MCP_HANDLER_ERROR', message: err instanceof Error ? err.message : 'handler failed' });
         }
       }
-    });
+    };
+    app.route(route).get(serve).post(tolerantJson, serve);
     mounted.push(route);
   }
   return mounted;
@@ -584,12 +731,11 @@ async function mountLive(
   resolved: ResolvedOkxA2mcp,
   timers?: RailMountTimers,
 ): Promise<string[]> {
-  const routable = tools.filter((t) => toHttpTool(t));
   const handle = createRailDispatcher({
     rail: 'a2mcp',
     prefix: A2MCP_PREFIX,
     mode: 'live',
-    routes: routable.length,
+    routes: soldTools(tools).length,
     ...(timers ? { timers } : {}),
     init: async () => {
       const facilitator = new SamplingAwareFacilitator(new OKXFacilitatorClient({
@@ -614,7 +760,8 @@ async function mountLive(
   });
   // App-level ROUTE, registered before the handlers below, path written from the rail's constant
   // (F9: never a router/use() at the prefix — that strips req.path and serves paid routes free).
-  app.all(`${A2MCP_PREFIX}/*`, handle.dispatch);
+  // The body is parsed first, so that the page can name what it lacks.
+  app.all(`${A2MCP_PREFIX}/*`, tolerantJson, handle.dispatch);
 
   const mounted = mountLiveRoutes(app, tools, resolved.payTo!);
   await handle.firstAttempt;
