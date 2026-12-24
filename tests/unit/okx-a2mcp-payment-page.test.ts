@@ -535,6 +535,7 @@ describe('AC3.1 — a refused payment is one count', () => {
     ['by a sentence', () => ({ isValid: false, invalidReason: `${PAYER} has no funds` }), `${PAYER} has no funds`, '<other>'],
     ['without a reason', () => ({ isValid: false }), undefined, '<none>'],
     ['by an outage', outage, 'OKX verify failed: 500', '<other>'],
+    ['though it is called a free test', () => ({ isValid: false, sampling: true }), undefined, '<none>'],
   ])('refused %s: the page is whole and gives the reason', async (_how, verify, reason, value) => {
     okx.verify = verify;
     for (const method of BOTH) {
@@ -676,6 +677,16 @@ describe('AC3.2 — a settle OKX is slow to confirm', () => {
     const { paid } = await paying('POST');
     expect((await paid).status).toBe(402);
     expect([statusReads(), counted()]).toEqual([1, [refusal('okx_settle_failed', 'payment', value)]]);
+  });
+
+  it.each(BOTH)('%s: a free test that reads the same is served at once', async (method) => {
+    okx['settle/status'] = () => ({ success: false, status: 'failed' });
+    for (const transaction of ['', TX]) for (const flag of [{ sampling: true }, { extensions: { sampling: true } }]) {
+      okx.settle = () => ({ ...timedOut(transaction)(), ...flag });
+      const { status, body } = await pay(method, 'get_trade_call', BTC);
+      expect([status, body, asked]).toEqual([200, { tool: 'get_trade_signal', ran: true }, ['verify', 'settle']]);
+    }
+    expect(counted()).toEqual([]);
   });
 
   it('two buyers at once: each is counted by its own reason', async () => {

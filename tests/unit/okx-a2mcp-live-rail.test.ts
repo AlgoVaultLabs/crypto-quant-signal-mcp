@@ -8,7 +8,7 @@
  *   FREE, so the regression this pins is real, not hypothetical.
  *
  *   A3: SamplingAwareFacilitator — `{ success: false, sampling: true }` from the inner facilitator is
- *   served (200 + the handler's body); `{ success: false }` without the flag stays a 402.
+ *   served (200 + the handler's body), whatever its `status`; `{ success: false }` without the flag stays a 402.
  *
  *   OPS-A2MCP-PRE-TRADE-CHECK-W1: its settle-status read has a time limit. What the buyer then gets is
  *   AC1.5 in tests/unit/okx-a2mcp-pre-trade-check.test.ts.
@@ -21,10 +21,11 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express, { type Express } from 'express';
+import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { paymentMiddlewareFromHTTPServer } from '@okxweb3/x402-express';
-import { encodePaymentSignatureHeader, decodePaymentRequiredHeader } from '@okxweb3/x402-core/http';
+import { encodePaymentSignatureHeader, decodePaymentRequiredHeader, decodePaymentResponseHeader } from '@okxweb3/x402-core/http';
 import {
   mountOkxA2mcpRoutes,
   buildOkxHttpResourceServer,
@@ -32,7 +33,10 @@ import {
   SETTLE_STATUS_READ_LIMIT_MS,
   okxA2mcpTools,
 } from '../../src/lib/okx-a2mcp.js';
+import { dbQuery } from '../../src/lib/performance-db.js';
 import { servedState, _resetRailServedStateForTest } from '../../src/lib/rail-served-state.js';
+import { _pendingRefusalsForTest, _resetRefusalCounterForTest } from '../../src/lib/refusal-counter.js';
+import { ensureProcessedX402PaymentsSchema } from '../../src/lib/x402-idempotency-store.js';
 
 vi.hoisted(() => {
   process.env.PERFORMANCE_DB_PATH = ':memory:';
@@ -116,6 +120,7 @@ describe('SamplingAwareFacilitator (A3) — okx.ai UA §7.7 sampling calls are a
       getSupported: async () => SUPPORTED,
       verify: async () => ({ isValid: true, payer: '0x00000000000000000000000000000000000000aa' }),
       settle: vi.fn(settle),
+      getSettleStatus: vi.fn(async () => ({ success: false, status: 'failed' })),
     };
     const wrapper = new SamplingAwareFacilitator(inner as never);
     const hs = buildOkxHttpResourceServer(wrapper, okxA2mcpTools(), PAYTO);
@@ -128,7 +133,7 @@ describe('SamplingAwareFacilitator (A3) — okx.ai UA §7.7 sampling calls are a
   }
 
   /** Build a payment header from the route's own 402 challenge (so requirements match exactly). */
-  async function paidHeaders(base: string): Promise<Record<string, string>> {
+  async function paidHeaders(base: string, nonce = `0x${'22'.repeat(32)}`): Promise<Record<string, string>> {
     const unpaid = await realFetch(`${base}/a2mcp/get_trade_call`, { method: 'POST' });
     expect(unpaid.status).toBe(402);
     const required = decodePaymentRequiredHeader(unpaid.headers.get('payment-required')!);
@@ -144,7 +149,7 @@ describe('SamplingAwareFacilitator (A3) — okx.ai UA §7.7 sampling calls are a
           value: String(required.accepts[0].amount),
           validAfter: '0',
           validBefore: String(Math.floor(Date.now() / 1000) + 600),
-          nonce: `0x${'22'.repeat(32)}`,
+          nonce,
         },
       },
     };
@@ -190,6 +195,50 @@ describe('SamplingAwareFacilitator (A3) — okx.ai UA §7.7 sampling calls are a
     const { base } = await appWith(async () => ({ success: false, sampling: 'true', transaction: '', network: 'eip155:196' }));
     const res = await realFetch(`${base}/a2mcp/get_trade_call`, { method: 'POST', headers: await paidHeaders(base), body: '{}' });
     expect(res.status).toBe(402);
+  });
+
+  // The SDK reads a `timeout` before it reads `success`.
+  describe('a settle answer whose `status` says timeout', () => {
+    const TX = `0x${'ab'.repeat(32)}`;
+
+    /** One paid call, and everything it left behind. */
+    async function timedOut(said: Record<string, unknown>) {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      _resetRefusalCounterForTest();
+      ensureProcessedX402PaymentsSchema();
+      const nonce = `0x${randomBytes(32).toString('hex')}`;
+      const { base, inner, wrapper } = await appWith(async () => ({ success: false, status: 'timeout', network: 'eip155:196', ...said }));
+      const res = await realFetch(`${base}/a2mcp/get_trade_call`, { method: 'POST', headers: await paidHeaders(base, nonce), body: '{}' });
+      const rows = await dbQuery<{ settlement_state: string }>('SELECT settlement_state FROM processed_x402_payments WHERE nonce = ?', [nonce]);
+      return {
+        status: res.status,
+        body: await res.json(),
+        receipt: decodePaymentResponseHeader(res.headers.get('payment-response')!),
+        sampled: wrapper.samplingCount(),
+        statusReads: inner.getSettleStatus.mock.calls.length,
+        refused: _pendingRefusalsForTest().map(({ reason }) => reason),
+        rows: rows.map((row) => row.settlement_state),
+      };
+    }
+
+    it.each([
+      ['no transaction, flagged at the top level', { transaction: '', sampling: true }],
+      ['no transaction, flagged under `extensions`', { transaction: '', extensions: { sampling: true } }],
+      ['a transaction, flagged at the top level', { transaction: TX, sampling: true }],
+      ['a transaction, flagged under `extensions`', { transaction: TX, extensions: { sampling: true } }],
+    ])('%s: a free test, served at once', async (_how, said) => {
+      expect(await timedOut(said)).toEqual({
+        status: 200, body: { verdict: 'HOLD', served: true }, receipt: { success: true, network: 'eip155:196', ...said },
+        sampled: 1, statusReads: 0, refused: [], rows: [],
+      });
+    });
+
+    it.each([{}, { sampling: false }, { sampling: 'true' }, { sampling: 1 }, { extensions: { sampling: 'true' } }])('a transaction and %j: a payment, so OKX is asked how it ended', async (flag) => {
+      expect(await timedOut({ transaction: TX, ...flag })).toEqual({
+        status: 402, body: {}, receipt: { success: false, status: 'timeout', network: 'eip155:196', transaction: TX, ...flag },
+        sampled: 0, statusReads: 1, refused: ['okx_settle_failed'], rows: ['CLAIMED_PENDING'],
+      });
+    });
   });
 });
 

@@ -667,7 +667,8 @@ function endOf(answer: SettleStatus | null | undefined): 'success' | 'failed' | 
  * through after all; without it that buyer pays and gets a 402. It asks OKX again until the answer is final or
  * `statusWaitMs` is over; left out, that is one read's time, and one read is all it makes.
  * `settle` calls the inner client; when the response carries `sampling === true` at the top level or under
- * `extensions.sampling`, it is returned with `success: true` so the buffered output is served, and
+ * `extensions.sampling`, it is returned with `success: true` and no `status`, so the buffered output is served at
+ * once whatever OKX's `status` says (the SDK reads a `timeout` before `success`, and answers it with a 402), and
  * counted. Every other failure stays a failure. The first sampling settle is logged once, with the
  * response's KEY NAMES only.
  * LIVE-UNVERIFIED until OKX sends a real sampling call: the flag's location is taken from the UA.
@@ -724,7 +725,7 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
       if (this.samplingSettles === 1) {
         console.log(`[okx-a2mcp] sampling settle (okx.ai UA §7.7) — served free; response keys: ${Object.keys(res).join(',')}`);
       }
-      return { ...res, success: true };
+      return { ...res, success: true, status: undefined };
     }
     return res;
   }
