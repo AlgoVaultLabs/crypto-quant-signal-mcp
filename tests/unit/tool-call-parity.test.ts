@@ -318,7 +318,7 @@ export const DIVERGENCES: DivergenceRow[] = [
  * given; anything else that differs is a divergence.
  */
 export const STRIPPED_FIELDS: Array<{ path: string; reason: string }> = [
-  { path: '_algovault.session_id', reason: 'request id — derived from the request context each channel installs (track-token ?? ipHash ?? uuid); A2MCP/ACP install none' },
+  { path: '_algovault.session_id', reason: 'request id — derived from the request context each channel installs (track-token ?? ipHash ?? uuid); A2MCP installs one that holds the payer only, ACP none' },
   { path: 'timestamp', reason: 'wall-clock seconds at response time (scan_funding_arb)' },
   { path: '_algovault.quota.resets_at', reason: 'wall-clock: monthResetAtMs() is `periodStart ?? Date.now()` + 30d, and an x402 caller has no tracker, so two calls ms apart differ (scan_trade_calls)' },
 ];
@@ -368,7 +368,7 @@ const X402_ROUTE_OF: Record<string, string> = {
   get_equity_call: '/x402/get_equity_call', get_equity_regime: '/x402/get_equity_regime',
 };
 /** The /a2mcp routes the live mount serves — canonical names only (okxA2mcpTools()). */
-const A2MCP_SERVED = new Set(['get_trade_call', 'get_market_regime', 'scan_funding_arb', 'scan_trade_calls']);
+const A2MCP_SERVED = new Set(['get_trade_call', 'get_market_regime', 'scan_funding_arb', 'scan_trade_calls', 'pre_trade_check']);
 /** ACP offering name per served tool (offerings.ts) — canonical names only. */
 const ACP_OFFERING_OF: Record<string, string> = {
   get_trade_call: 'AlgoVault Trade Call', scan_trade_calls: 'AlgoVault Market Scan', scan_funding_arb: 'AlgoVault Funding Arb',

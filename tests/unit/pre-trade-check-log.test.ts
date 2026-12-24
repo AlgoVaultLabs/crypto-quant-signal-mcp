@@ -110,7 +110,7 @@ vi.mock('../../src/lib/x402-idempotency-store.js', async (orig) => {
 });
 
 import { dbQuery } from '../../src/lib/performance-db.js';
-import { callTool, type ValidatedToolInput } from '../../src/lib/tool-call-pipeline.js';
+import { callTool, CHANNEL_POLICY, type ValidatedToolInput } from '../../src/lib/tool-call-pipeline.js';
 import { runPreTradeCheck } from '../../src/tools/pre-trade-check.js';
 import {
   recordPreTradeCheck,
@@ -119,6 +119,7 @@ import {
   countLoggedChecks,
   countServedChecks,
   firstLoggedCheckAt,
+  CHANNELS_WITHOUT_REQUEST_LOG,
   _resetPreTradeCheckLogForTest,
   _preTradeCheckLogFailuresForTest,
 } from '../../src/lib/pre-trade-check-log.js';
@@ -769,10 +770,19 @@ describe('the row projection and the parity reads', () => {
     await expect(firstLoggedCheckAt()).rejects.toThrow(/unreadable/);
   });
 
-  it('countLoggedChecks: the window on checked_at', async () => {
+  it('countLoggedChecks: the window on checked_at, without the channels that write no request_log row', async () => {
     q.mockResolvedValueOnce([{ n: '7' }]);
     expect(await countLoggedChecks(NOW - 24 * H)).toBe(7);
-    expect(q.mock.calls[0]).toEqual(['SELECT COUNT(*) AS n FROM pre_trade_checks WHERE checked_at >= $1', [new Date(NOW - 24 * H).toISOString()]]);
+    expect(q.mock.calls[0]).toEqual([
+      'SELECT COUNT(*) AS n FROM pre_trade_checks WHERE checked_at >= $1 AND channel <> ALL($2::text[])',
+      [new Date(NOW - 24 * H).toISOString(), [...CHANNELS_WITHOUT_REQUEST_LOG]],
+    ]);
+  });
+
+  it('CHANNELS_WITHOUT_REQUEST_LOG is exactly the set the pipeline writes no request_log row for', () => {
+    const policy = Object.entries(CHANNEL_POLICY).filter(([, p]) => !p.requestLog).map(([channel]) => channel);
+    expect(policy).toContain('a2mcp');
+    expect([...CHANNELS_WITHOUT_REQUEST_LOG].sort()).toEqual(policy.sort());
   });
 
   it('countServedChecks: the request_log predicate — this tool, not internal, inside the window', async () => {

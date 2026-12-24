@@ -25,8 +25,9 @@
  *        the twin projection it has always written (no `confidence`, no HOLD-capture quartet, no
  *        user agent) — a non-NULL `holdCapture` would enrol an x402 row in the hold-decision population
  *        (analytics.ts, `hold-decision-capture.ts`, the directional labeler). A2MCP and ACP write no
- *        row here (Q-PIPE-3 = defer); an okx.ai PAYMENT is the rail's own `processed_x402_payments` row
- *        (okx-a2mcp.ts). Arbiter: tests/fixtures/tool-call-parity/recorded-rows.json.
+ *        `request_log` row (Q-PIPE-3 = defer); an okx.ai PAYMENT is the rail's own `processed_x402_payments`
+ *        row (okx-a2mcp.ts), and an okx.ai `pre_trade_check` still writes its check row (the tool's row
+ *        below). Arbiter: tests/fixtures/tool-call-parity/recorded-rows.json.
  *   Q-PIPE-2 rows 1–2 (a): every channel's `get_trade_call` goes through `routeTradeCall`, so
  *        `DEFAULT_PERP_TIMEFRAME` (market-route.ts) is the ONLY runtime perp default and the engine's
  *        `|| '1h'` is unreachable from any channel.
@@ -180,7 +181,7 @@ interface ChannelPolicy {
 const mcpAttribution = <T>(_served: string, fn: () => Promise<T>): Promise<T> => fn();
 const x402Attribution = <T>(served: string, fn: () => Promise<T>): Promise<T> => runAsCaller(x402CallerTag(served), fn);
 
-const CHANNEL_POLICY: Record<ChannelId, ChannelPolicy> = {
+export const CHANNEL_POLICY: Readonly<Record<ChannelId, Readonly<ChannelPolicy>>> = {
   mcp: { flag: 'mcp', requestLog: true, agentSession: true, recordInScope: true, logProjection: 'canonical', attribute: mcpAttribution },
   httpX402: { flag: 'httpX402', requestLog: true, agentSession: false, recordInScope: false, logProjection: 'twin', attribute: x402Attribution },
   a2mcp: { flag: 'a2mcp', requestLog: false, agentSession: false, recordInScope: false, logProjection: 'twin', attribute: x402Attribution },
@@ -589,8 +590,9 @@ const TOOLS: { readonly [K in CanonicalTool]: ToolRow } = {
     // been. The outcome is handed over UNREAD — every read of it happens inside the logger's catch, so a log
     // fault can never turn a served call into a 500. A refusal, the quota wall (a throw) and an internal
     // caller write nothing; the health probe calls the engine directly and never reaches this row.
-    // DECISION-CALL-V2-PAYER-REF-W1: the row runs inside the request scope on both x402 rails (the `/mcp` POST
-    // store; the HTTP rail's ctx, entered below), so it reads the payer there and hands it over beside the key.
+    // DECISION-CALL-V2-PAYER-REF-W1: the row runs inside the request scope on every rail that sells it (the `/mcp`
+    // POST store; the HTTP and okx.ai rails' ctx, entered below), so it reads the payer there and hands it over
+    // beside the key.
     // DECISION-CALL-V2-W5: the predicate is decided ONCE, where the response is built — `toPreTradeCheckResponse`
     // mints the call-ledger receipt for a served, billed, non-internal call — and this row logs exactly the
     // responses that carry one (`ledger`). Never re-derived here, so a receipt and a row cannot disagree. The

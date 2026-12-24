@@ -244,7 +244,8 @@ const FEATURE_REGISTRY_LITERAL = [
   {
     // DECISION-CALL-V1-W2 R6 — the pre-trade check (Prompt/pre-trade-check-contract.md).
     //   • DECISION-CALL-V1-W3: x402 $0.02 flat per SERVED call (a refusal never settles), on
-    //     `/x402/pre_trade_check` (Bazaar-declared) and MCP pay-per-call; webhook, a2mcp, acp stay off.
+    //     `/x402/pre_trade_check` (Bazaar-declared) and MCP pay-per-call; webhook and acp stay off.
+    //   • OPS-A2MCP-PRE-TRADE-CHECK-W1: `a2mcp: true` — the same price on okx.ai, `/a2mcp/pre_trade_check`.
     //   • TG-CHECK-W1 CH1: `bot: true` — the Telegram bot's `/check` reaches it through this flag
     //     (`/capabilities` → the bot's capabilities map), never through a bot-side list.
     //   • `quota.unit: 'per-call'` — one unit per decision (a WAIT included); every refusal is unbilled.
@@ -254,7 +255,7 @@ const FEATURE_REGISTRY_LITERAL = [
     //     registry order IS display order for the nav, the docs sidebar and /tools.
     name: 'pre_trade_check',
     aliases: [],
-    channels: { mcp: true, httpX402: true, bot: true, webhook: false, a2mcp: false, acp: false },
+    channels: { mcp: true, httpX402: true, bot: true, webhook: false, a2mcp: true, acp: false },
     quota: { unit: 'per-call', holdFree: false },
     x402: { basePriceUsd: 0.02 }, // DECISION-CALL-V1-W3: flat $0.02 per served call
     descriptionRef: 'PRE_TRADE_CHECK_DESCRIPTION',

@@ -24,7 +24,11 @@
  *
  * LEDGER (OPS-A2MCP-SETTLEMENT-RECORDING-W1): every payment this rail settles is one row in
  * `processed_x402_payments`, rail `xlayer-usdt0`, written by the after-settle hook in
- * `buildOkxHttpResourceServer`. Stub mode settles nothing and writes nothing.
+ * `buildOkxHttpResourceServer`. Stub mode settles nothing and writes no payment.
+ *
+ * CHECK LOG (OPS-A2MCP-PRE-TRADE-CHECK-W1): a served `pre_trade_check` is one `pre_trade_checks` row, as on
+ * Base, under the wallet whose payment OKX verified. It is written before the settle, so a settle that then
+ * fails and OKX's free sampling call each leave one.
  */
 import express, { type Express, type Request, type Response } from 'express';
 import {
@@ -51,6 +55,7 @@ import { isOperatorWallet } from './x402-operator-wallets.js';
 // OKX managed facilitator (HMAC-signed verify/settle → web3.okx.com). Live path only —
 // constructed lazily inside mountLive(), so importing this module is side-effect-free.
 import { OKXFacilitatorClient } from '@okxweb3/x402-core';
+import { decodePaymentSignatureHeader } from '@okxweb3/x402-core/http';
 import {
   x402ResourceServer, x402HTTPResourceServer, type HTTPTransportContext, type SettleResultContext,
 } from '@okxweb3/x402-core/server';
@@ -267,8 +272,8 @@ function mountStub(app: Express, tools: string[], provider: StubOkxA2mcpProvider
             });
           return;
         }
-        // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path; no request context on this rail
-        // today (Q-PIPE-3 deferred: no `request_log` row; the live rail's payment is its ledger row).
+        // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path (Q-PIPE-3 deferred: no `request_log` row on
+        // this rail). No request context: a stub payment is never verified, so it names no payer.
         const outcome = await callTool({ tool: ht, input: gate.input, channel: 'a2mcp', license: X402_LICENSE });
         if (!outcome.ok) {
           if (outcome.kind === 'refused') { res.status(outcome.http.status).json(outcome.payload); return; }
@@ -387,6 +392,13 @@ export function buildOkxHttpResourceServer(
 type OkxFacilitatorLike = Pick<OKXFacilitatorClient, 'verify' | 'settle' | 'getSupported' | 'getSettleStatus'>;
 
 /**
+ * How long one settle-status read may take. After a settle that timed out the SDK keeps asking for 5 seconds, but it
+ * looks at the clock only between reads, so a read that never answers would hold the buyer's response for good. A
+ * rejected read is "no answer yet" to it: two fit, and the last one ends 8 seconds in at the latest.
+ */
+export const SETTLE_STATUS_READ_LIMIT_MS = 3_000;
+
+/**
  * CH2-A (A3) — SAMPLING-AWARE SETTLE (okx.ai User Agreement §7.7). OKX sends "Sampling Calls"
  * through its facilitator: the settle response carries `sampling: true` and reports the payment as
  * NOT settled, and the provider must answer for free. In `@okxweb3/x402-core@0.1.0` a 200 with
@@ -394,9 +406,9 @@ type OkxFacilitatorLike = Pick<OKXFacilitatorClient, 'verify' | 'settle' | 'getS
  * output and answers 402 — and `onSettleFailure` hooks run only on a thrown error and never see the
  * settle body. So the recognition has to sit in the facilitator itself (F8).
  *
- * `verify`, `getSupported` and `getSettleStatus` pass through. The SDK asks the last one whether a settle
- * that timed out went through after all; without it that buyer pays and gets a 402. `settle` calls the
- * inner client; when the response carries `sampling === true` at the top level or under
+ * `verify` and `getSupported` pass through. So does `getSettleStatus`, for `SETTLE_STATUS_READ_LIMIT_MS` at most: the
+ * SDK asks it whether a settle that timed out went through after all; without it that buyer pays and gets a 402.
+ * `settle` calls the inner client; when the response carries `sampling === true` at the top level or under
  * `extensions.sampling`, it is returned with `success: true` so the buffered output is served, and
  * counted. Every other failure stays a failure. The first sampling settle is logged once, with the
  * response's KEY NAMES only.
@@ -405,7 +417,10 @@ type OkxFacilitatorLike = Pick<OKXFacilitatorClient, 'verify' | 'settle' | 'getS
 export class SamplingAwareFacilitator implements OkxFacilitatorLike {
   private samplingSettles = 0;
 
-  constructor(private readonly inner: OkxFacilitatorLike) {}
+  constructor(
+    private readonly inner: OkxFacilitatorLike,
+    private readonly statusReadLimitMs: number = SETTLE_STATUS_READ_LIMIT_MS,
+  ) {}
 
   getSupported(): ReturnType<OkxFacilitatorLike['getSupported']> {
     return this.inner.getSupported();
@@ -415,8 +430,18 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
     return this.inner.verify(...args);
   }
 
-  getSettleStatus(...args: Parameters<OkxFacilitatorLike['getSettleStatus']>): ReturnType<OkxFacilitatorLike['getSettleStatus']> {
-    return this.inner.getSettleStatus(...args);
+  async getSettleStatus(
+    ...args: Parameters<OkxFacilitatorLike['getSettleStatus']>
+  ): Promise<Awaited<ReturnType<OkxFacilitatorLike['getSettleStatus']>>> {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`no settle status within ${this.statusReadLimitMs} ms`)), this.statusReadLimitMs);
+    });
+    try {
+      return await Promise.race([this.inner.getSettleStatus(...args), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async settle(...args: Parameters<OkxFacilitatorLike['settle']>): Promise<Awaited<ReturnType<OkxFacilitatorLike['settle']>>> {
@@ -434,6 +459,20 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
   /** Sampling settles answered free by this instance (observability). */
   samplingCount(): number {
     return this.samplingSettles;
+  }
+}
+
+/**
+ * The wallet that paid for a request `hasVerifiedPayment` accepted: the `from` of the header the OKX middleware
+ * verified, read through the same adapter (the SDK never attaches the payment to the request). `undefined` when it
+ * names no address: the call is served all the same.
+ */
+function verifiedPayer(req: Request): string | undefined {
+  try {
+    const header = new ExpressAdapter(req).getHeader('payment-signature');
+    return header ? extractPayerWallet(decodePaymentSignatureHeader(header)) : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -505,8 +544,12 @@ export function mountLiveRoutes(app: Express, tools: string[], payTo: string): s
             });
           return;
         }
-        // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path (see the stub mount above).
-        const outcome = await callTool({ tool: ht, input: gate.input, channel: 'a2mcp', license: X402_LICENSE });
+        // ARCH-MCP-CALL-PIPELINE-W1 CH2: the ONE tool-call path (see the stub mount above). Its request context
+        // holds the payer and nothing else.
+        const payerWallet = verifiedPayer(req);
+        const outcome = await callTool({
+          tool: ht, input: gate.input, channel: 'a2mcp', license: X402_LICENSE, ...(payerWallet ? { ctx: { payerWallet } } : {}),
+        });
         if (!outcome.ok) {
           if (outcome.kind === 'refused') { res.status(outcome.http.status).json(outcome.payload); return; }
           throw outcome.error;

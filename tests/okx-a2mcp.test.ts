@@ -67,9 +67,9 @@ describe('selectOkxA2mcp — two-flag firewall + stub-fallback', () => {
 });
 
 describe('okxA2mcpTools — registry-derived listed set', () => {
-  it('is exactly the priced signal suite; excludes equities + knowledge', () => {
+  it('is exactly the four signal tools and the pre-trade check; excludes equities + knowledge', () => {
     const tools = okxA2mcpTools().sort();
-    expect(tools).toEqual(['get_market_regime', 'get_trade_call', 'scan_funding_arb', 'scan_trade_calls'].sort());
+    expect(tools).toEqual(['get_market_regime', 'get_trade_call', 'pre_trade_check', 'scan_funding_arb', 'scan_trade_calls'].sort());
     expect(tools).not.toContain('get_equity_call');
     expect(tools).not.toContain('get_equity_regime');
     expect(tools).not.toContain('chat_knowledge');

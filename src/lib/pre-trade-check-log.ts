@@ -11,8 +11,8 @@
  *           catch, never throws, and the call never awaits it — a failure bumps a counter and logs one
  *           line, so the response and its billing are exactly what they would have been.
  *   reader  `pre-trade-health.ts`, the log-parity leg: `countServedChecks` (request_log) against
- *           `countLoggedChecks` (this table) over 24 h. The canary's session is read-only, so it ADOPTS the
- *           table (`to_regclass`) and never reaches the lazy ensure.
+ *           `countLoggedChecks` (this table, without `CHANNELS_WITHOUT_REQUEST_LOG`) over 24 h. The canary's
+ *           session is read-only, so it ADOPTS the table (`to_regclass`) and never reaches the lazy ensure.
  *
  * SHADOW ODDS (DECISION-CALL-V2-W4 CH2, migrations/053): each row also holds the no-edge odds of its order —
  * `p_timeout`, `p_target_first`, `p_stop_first`, `p_liq_hold` and the `odds_version` table they come from —
@@ -206,7 +206,7 @@ export interface PreTradeCheckLogRow {
 /** What one served call gives the log. */
 export interface PreTradeCheckLogSource {
   response: PreTradeCheckResponse;
-  /** The pipeline channel the call came in on (`mcp`, `httpX402`). */
+  /** The pipeline channel the call came in on (`mcp`, `httpX402`, `a2mcp`). */
   channel: string;
   /** The caller's license key: pseudonymised here, never stored. Null for a keyless or x402 call. */
   licenseKey: string | null;
@@ -345,11 +345,21 @@ export async function firstLoggedCheckAt(): Promise<number | null> {
   return ms;
 }
 
-/** Rows logged since `sinceMs` — the parity leg's `logged`. The table must exist: adopt it first. */
+/**
+ * The channels whose calls write no `request_log` row (`CHANNEL_POLICY`, `requestLog: false`). Named here because
+ * the pipeline imports this module; tests/unit/pre-trade-check-log.test.ts holds the two equal.
+ */
+export const CHANNELS_WITHOUT_REQUEST_LOG = ['a2mcp', 'acp', 'bot', 'webhook'] as const;
+
+/**
+ * Rows logged since `sinceMs` — the parity leg's `logged`. Only channels that also write `request_log` count: a
+ * check from any other has no `served` row to match, so it would stand in for one the log lost. The table must
+ * exist: adopt it first.
+ */
 export async function countLoggedChecks(sinceMs: number): Promise<number> {
   const rows = await dbQuery<{ n: string | number }>(
-    `SELECT COUNT(*) AS n FROM pre_trade_checks WHERE checked_at >= $1`,
-    [new Date(sinceMs).toISOString()],
+    `SELECT COUNT(*) AS n FROM pre_trade_checks WHERE checked_at >= $1 AND channel <> ALL($2::text[])`,
+    [new Date(sinceMs).toISOString(), [...CHANNELS_WITHOUT_REQUEST_LOG]],
   );
   return Number(rows[0]?.n ?? 0);
 }

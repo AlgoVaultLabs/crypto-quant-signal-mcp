@@ -10,6 +10,9 @@
  *   A3: SamplingAwareFacilitator — `{ success: false, sampling: true }` from the inner facilitator is
  *   served (200 + the handler's body); `{ success: false }` without the flag stays a 402.
  *
+ *   OPS-A2MCP-PRE-TRADE-CHECK-W1: its settle-status read has a time limit. What the buyer then gets is
+ *   AC1.5 in tests/unit/okx-a2mcp-pre-trade-check.test.ts.
+ *
  * A settle here reaches the ledger hook, so the file has its own in-memory ledger: never the
  * developer's, never CI's Postgres. What the hook writes is tests/unit/x402-paid-call-ledger.test.ts.
  */
@@ -23,6 +26,7 @@ import {
   mountOkxA2mcpRoutes,
   buildOkxHttpResourceServer,
   SamplingAwareFacilitator,
+  SETTLE_STATUS_READ_LIMIT_MS,
   okxA2mcpTools,
 } from '../../src/lib/okx-a2mcp.js';
 import { servedState, _resetRailServedStateForTest } from '../../src/lib/rail-served-state.js';
@@ -183,5 +187,39 @@ describe('SamplingAwareFacilitator (A3) — okx.ai UA §7.7 sampling calls are a
     const { base } = await appWith(async () => ({ success: false, sampling: 'true', transaction: '', network: 'eip155:196' }));
     const res = await realFetch(`${base}/a2mcp/get_trade_call`, { method: 'POST', headers: await paidHeaders(base), body: '{}' });
     expect(res.status).toBe(402);
+  });
+});
+
+describe('SamplingAwareFacilitator — a settle-status read that never answers is given up', () => {
+  const TX = `0x${'ab'.repeat(32)}`;
+  /** The wrapper over an inner client whose status read is `read`. */
+  const over = (read: (tx: string) => Promise<unknown>, limitMs?: number) => {
+    const getSettleStatus = vi.fn(read);
+    return { wrapper: new SamplingAwareFacilitator({ getSettleStatus } as never, limitMs), getSettleStatus };
+  };
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('rejects at the limit, which the SDK takes as "no answer yet"', async () => {
+    const { wrapper, getSettleStatus } = over(() => new Promise(() => {}), 20);
+    const giveUp = new Promise((r) => { setTimeout(() => r('still waiting'), 500); });
+    const got = await Promise.race([wrapper.getSettleStatus(TX).catch((e: Error) => e), giveUp]);
+    expect(got).toBeInstanceOf(Error);
+    expect((got as Error).message).toContain('20 ms');
+    expect(getSettleStatus.mock.calls).toEqual([[TX]]);
+  });
+
+  it('two reads at the default limit fit the SDK\'s 5-second poll: 3 seconds each', () => {
+    expect(SETTLE_STATUS_READ_LIMIT_MS).toBe(3_000);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['an answer', async () => ({ success: true, status: 'success', transaction: TX })],
+    ['the client\'s own failure', async () => { throw new Error('OKX getSettleStatus failed: 500'); }],
+  ])('%s in time passes through as it is, and no timer is left running', async (_what, read) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const want = await read().catch((e: Error) => e.message);
+    const { wrapper } = over(read);
+    expect(await wrapper.getSettleStatus(TX).catch((e: Error) => e.message)).toEqual(want);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
