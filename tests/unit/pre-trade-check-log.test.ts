@@ -402,7 +402,10 @@ describe('AC3.1 — one row per served, billed call, through the real pipeline',
     await settle();
     const params = inserts()[0][1] as unknown[];
     expect([params[9], params[10], params[11], params[12], params[14], params[17]]).toEqual(['limit', 20, 2, 4, 'OKX', 100_000]);
-    const text = JSON.stringify(params);
+    // The ledger id, both leaves and the salt are random hex, which spells any five digits now and then: not searched.
+    const searched = params.filter((p) => !/^(pcl_[0-9a-f]{32}|0x[0-9a-f]{64})$/.test(String(p)));
+    expect(searched).toHaveLength(params.length - 4);
+    const text = JSON.stringify(searched);
     expect(text).not.toContain('51234');
     expect(text).not.toContain(lic.key!);
     expect(JSON.parse(params[18] as string)[0]).toMatchObject({ id: 'maxLeverage', source: 'yours', result: 'pass' });

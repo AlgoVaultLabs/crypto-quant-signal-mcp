@@ -19,7 +19,9 @@
  * computed by `noEdgeOdds` (pre-trade-calc.ts) from the row's own served figures. LOGGED, NEVER SERVED: no
  * response carries them, and they are computed here, after the response exists, inside the fail-open path.
  *
- * WHAT A ROW NEVER HOLDS: equity, a raw license key, a wallet address or an IP. The caller is `caller_ref`,
+ * WHAT A ROW NEVER HOLDS: equity, a raw license key, a wallet address or an IP. Nor a figure that gives the
+ * equity back: a percent of equity beside the size and the stop does, so a rule judged on the equity is logged
+ * with its limit and result, without its value and text (`EQUITY_RULES`). The caller is `caller_ref`,
  * `callerRef({ licenseKey, payerWallet })` (lifecycle/identity.ts — the hashEmail pattern under its own
  * domains): the license key, else the x402 payer (DECISION-CALL-V2-PAYER-REF-W1), else NULL — a keyless free
  * call. The row names every column from the served response — never a spread — so a field added to the
@@ -41,6 +43,7 @@ import { dbQuery } from './performance-db.js';
 import { callerRef } from './lifecycle/identity.js';
 import { noEdgeOdds } from './pre-trade-calc.js';
 import { ODDS_VERSION } from './pre-trade-odds-calibration.js';
+import { PRE_TRADE_RULES } from './pre-trade-rules.js';
 import {
   CALL_LEDGER_TOOL,
   mintOddsSalt,
@@ -191,7 +194,8 @@ export interface PreTradeCheckLogRow {
   sigma_1h_pct: number | null;
   liq_distance_pct: number | null;
   ref_mid_px: number | null;
-  rules: { id: string; source: string; limit: number | boolean; value: number | boolean | string | null; result: string; detail: string }[];
+  /** As served, but `value` and `detail` are null for a rule judged on the equity. */
+  rules: { id: string; source: string; limit: number | boolean; value: number | boolean | string | null; result: string; detail: string | null }[];
   venues: { exchange: string; est_cost_bps: number | null; round_trip_bps: number | null; liq_distance_pct: number | null; your_rules: string | null }[];
   /** The no-edge odds (logged, never served) and the table they come from. */
   p_timeout: number | null;
@@ -217,6 +221,9 @@ export interface PreTradeCheckLogSource {
    *  handed over unread, so a missing or malformed one fails inside the catch, never at the call site. */
   facts: PreTradeCheckFacts;
 }
+
+/** The rules judged on the caller's equity, read from the rule table so that a later one is covered too. */
+const EQUITY_RULES: ReadonlySet<string> = new Set(PRE_TRADE_RULES.filter((r) => r.needs.includes('equity_usd')).map((r) => r.id));
 
 /** The row: every column named from the served response — never a spread, never equity. The odds are a
  *  function of the served figures alone (stop, target, sigma_H, liquidation distance), so a row recomputes. */
@@ -250,7 +257,10 @@ export function toPreTradeCheckLogRow(src: PreTradeCheckLogSource): PreTradeChec
     sigma_1h_pct: r.calc.sigma_1h_pct,
     liq_distance_pct: r.calc.liq_distance_pct,
     ref_mid_px: src.facts.refMidPx,
-    rules: r.rules.map((x) => ({ id: x.id, source: x.source, limit: x.limit, value: x.value, result: x.result, detail: x.detail })),
+    rules: r.rules.map((x) => {
+      const ofEquity = EQUITY_RULES.has(x.id);
+      return { id: x.id, source: x.source, limit: x.limit, value: ofEquity ? null : x.value, result: x.result, detail: ofEquity ? null : x.detail };
+    }),
     venues: r.venues.map((v) => ({
       exchange: v.exchange, est_cost_bps: v.est_cost_bps, round_trip_bps: v.round_trip_bps, liq_distance_pct: v.liq_distance_pct, your_rules: v.your_rules,
     })),

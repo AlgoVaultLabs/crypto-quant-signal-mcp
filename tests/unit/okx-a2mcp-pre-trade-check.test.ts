@@ -16,6 +16,7 @@
  *   AC1.4  a refused call: no settle request, no check row, no payments row
  *   AC1.5  a settle-status read that never answers: the ordinary timeout answer, within 10 seconds
  *   AC1.6  okx.ai rows can't stand in for missing ones in the log-parity leg
+ *   audit  the equity can't be worked out from a check row, on either rail
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import type { Server } from 'node:http';
@@ -100,10 +101,12 @@ vi.mock('../../src/tools/pre-trade-check.js', async (orig) => {
 });
 
 import { initAnalytics } from '../../src/lib/analytics.js';
+import { oddsLeaf, oddsRecordFromRow, verdictLeaf, verdictRecordFromRow, type CheckRowLedgerSource } from '../../src/lib/call-ledger.js';
 import { initQuotaDb } from '../../src/lib/license.js';
 import { callerRef } from '../../src/lib/lifecycle/identity.js';
 import { mountOkxA2mcpRoutes, okxA2mcpTools } from '../../src/lib/okx-a2mcp.js';
 import { countLoggedChecks, countServedChecks } from '../../src/lib/pre-trade-check-log.js';
+import { PRE_TRADE_RULES } from '../../src/lib/pre-trade-rules.js';
 import { callTool, type ValidatedToolInput } from '../../src/lib/tool-call-pipeline.js';
 import { initX402 } from '../../src/lib/x402.js';
 import { mountX402HttpRoutes } from '../../src/lib/x402-http-routes.js';
@@ -125,7 +128,11 @@ const ASK = { coin: 'BTC', side: 'long', sizeUsd: 10_000, leverage: 20, stopPct:
 const HEX64 = /^(0x)?[0-9a-f]{64}$/;
 
 type Json = Record<string, unknown>;
-interface Served extends Json { decision: string; ledger: { id: string; leaf: string; verify: string } }
+interface Served extends Json {
+  decision: string;
+  ledger: { id: string; leaf: string; verify: string };
+  rules: { id: string; source: string; limit: number | boolean; value: unknown; result: string; detail: string }[];
+}
 interface Payment { from?: string; body?: Json; headers?: Record<string, string>; signal?: AbortSignal }
 
 /** OKX's answers; a test replaces one to play another outcome. `settle` is told who pays, `status` which transaction. */
@@ -396,6 +403,41 @@ describe('the check row is written before the settle, as on Base', () => {
     expect((await pay(CHECK)).status).toBe(status);
     expect((await checkRows()).map((r) => [r.channel, r.caller_ref])).toEqual([['a2mcp', refOf(BUYER)]]);
     expect(await payments()).toEqual([]);
+  });
+});
+
+describe("the equity can't be worked out from a check row", () => {
+  // Every rule in the table is on, so a rule added later whose figure reaches the row turns this red.
+  const EVERY_RULE = Object.fromEntries(PRE_TRADE_RULES.map((r) => [r.id, r.param.type === 'boolean' ? true : r.param.maximum]));
+  const NEEDS_EQUITY = PRE_TRADE_RULES.filter((r) => r.needs.includes('equity_usd')).map((r) => r.id);
+  const told = (answers: Served[], id: string) => answers.map((a) => a.rules.find((r) => r.id === id)).map((r) => [r?.value, r?.result]);
+
+  it.each([CHECK, '/x402/pre_trade_check'])('%s: two calls that differ in equity alone leave the same row', async (route) => {
+    const served: Served[] = [];
+    for (const equityUsd of [25_137, 31_911]) {
+      const res = await pay(route, { body: { ...ASK, equityUsd, rules: { ...EVERY_RULE, maxLossAtStopPctEquity: 0.5 } } });
+      expect(res.status).toBe(200);
+      served.push((await res.json()) as Served);
+    }
+    // The buyer is still told both figures, and they follow the equity.
+    expect(told(served, 'maxLossAtStopPctEquity')).toEqual([[0.8434, 'fail'], [0.6643, 'fail']]);
+    expect(told(served, 'maxDailyMovePctEquity')).toEqual([[1.2213, 'pass'], [0.962, 'pass']]);
+
+    const checks = await checkRows();
+    expect(checks).toHaveLength(2);
+    const [first, second] = checks.map(({ id: _id, ledger_id: _ledgerId, ...rest }) => rest);
+    expect(first).toEqual(second);
+    expect(first!.rules, 'each result is kept, and every other rule is logged as served')
+      .toEqual(served[0]!.rules.map((r) => (NEEDS_EQUITY.includes(r.id) ? { ...r, value: null, detail: null } : r)));
+
+    // Both leaves still follow from the row, and the verdict leaf is the one the buyer was handed.
+    for (const [i, row] of checks.entries()) {
+      const { id, leaf } = served[i]!.ledger;
+      const [verdict, odds] = await rows(`SELECT leaf, salt FROM call_ledger WHERE ledger_id = '${id}' ORDER BY kind DESC`);
+      const source = row as unknown as CheckRowLedgerSource;
+      expect([verdict!.leaf, odds!.leaf]).toEqual([leaf, oddsLeaf(oddsRecordFromRow(source), odds!.salt as `0x${string}`)]);
+      expect(verdictLeaf(verdictRecordFromRow(source))).toBe(leaf);
+    }
   });
 });
 
