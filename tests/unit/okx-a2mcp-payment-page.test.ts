@@ -10,7 +10,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import express, { type Express } from 'express';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
+import { request, type Server } from 'node:http';
+import { text as textOf } from 'node:stream/consumers';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@okxweb3/x402-core/http';
 import { isPaymentRequired } from '@okxweb3/x402-core/schemas';
 import { paymentMiddlewareFromHTTPServer } from '@okxweb3/x402-express';
@@ -88,6 +89,8 @@ interface Sent {
   input?: Record<string, unknown>;
   /** The query as it stands, in place of `input`. */
   query?: string;
+  /** A body as it stands, on any verb. */
+  raw?: string;
   headers?: Record<string, string>;
   /** The path, in place of the tool's own. */
   path?: string;
@@ -97,11 +100,22 @@ interface Sent {
 }
 interface Answer { status: number; headers: Headers; header: string; page: Page; body: Page; text: string }
 
-async function send(method: string, tool: string, { input, query, headers = {}, path = `/a2mcp/${tool}`, base = live }: Sent = {}): Promise<Answer> {
+/** `fetch` refuses to send a body with a GET. */
+const withBody = (url: string, method: string, headers: Record<string, string>, body: string) => new Promise<Response>((resolve, reject) => {
+  const framed = headers['transfer-encoding'] ? headers : { ...headers, 'content-length': String(Buffer.byteLength(body)) };
+  const sent = request(url, { method, headers: framed }, (res) => {
+    textOf(res).then((text) => resolve(new Response(text, { status: res.statusCode, headers: res.headers as Record<string, string> })), reject);
+  });
+  sent.on('error', reject);
+  sent.end(body);
+});
+
+async function send(method: string, tool: string, { input, query, raw, headers = {}, path = `/a2mcp/${tool}`, base = live }: Sent = {}): Promise<Answer> {
   const asText = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
   const inQuery = query ?? (method !== 'POST' && input ? String(new URLSearchParams(Object.entries(input).map(([name, value]) => [name, asText(value)]))) : '');
   const inBody = method === 'POST' && input ? { headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(input) } : { headers };
-  const res = await realFetch(`${base}${path}${inQuery && `?${inQuery}`}`, { method, ...inBody });
+  const url = `${base}${path}${inQuery && `?${inQuery}`}`;
+  const res = raw === undefined ? await realFetch(url, { method, ...inBody }) : await withBody(url, method, headers, raw);
   const text = await res.text();
   const header = res.headers.get('payment-required') ?? '';
   let body: Page = {};
@@ -379,6 +393,48 @@ describe('AC2.5 — a paid GET is a paid POST', () => {
     expect(status).toBe(400);
     expect(body).toMatchObject({ error: 'invalid_input', code: 'OKX_A2MCP_INVALID_INPUT', details: [{ params: { missingProperty: 'coin' } }] });
     expect(asked).toEqual(['verify']);
+  });
+
+  const JSON_BODY = { 'content-type': 'application/json' };
+  // Every value a caller chose holds `zz91`, or is 77.
+  it.each<[string, string, Sent]>([
+    ['scan_trade_calls', 'JSON', { raw: '{"topN": 77}', headers: JSON_BODY }],
+    ['scan_funding_arb', 'JSON', { raw: '{"limit":77}', headers: JSON_BODY }],
+    ['scan_trade_calls', 'JSON of no declared length', { raw: '{"topN":77}', headers: { ...JSON_BODY, 'transfer-encoding': 'chunked' } }],
+    ['scan_trade_calls', 'broken JSON', { raw: '{"exchange":"zz91"', headers: JSON_BODY }],
+    ['scan_trade_calls', 'text', { raw: 'exchange=zz91', headers: { 'content-type': 'text/plain' } }],
+    ['scan_trade_calls', 'no declared type', { raw: 'zz9' }],
+    ['get_trade_call', 'JSON beside a whole query', { raw: '{"coin":"ZZ91"}', headers: JSON_BODY, query: 'coin=BTC' }],
+  ])('%s: a GET with a body (%s) is refused and not charged', async (tool, _what, sent) => {
+    const { status, body, text } = await pay('GET', tool, sent);
+    expect({ status, asked, runs: spy.callTool.mock.calls }).toEqual({ status: 400, asked: ['verify'], runs: [] });
+    expect(body).toMatchObject({ error: 'invalid_input', code: 'OKX_A2MCP_INVALID_INPUT', suggested_fix: expect.stringContaining('The query must satisfy') });
+    expect(body.details).toEqual([{ instancePath: '', keyword: 'body', params: {}, message: 'the inputs of a GET go in the query, not in a body' }]);
+    expect(counted()).toEqual([refusal('okx_input_refused', '<other>', '<none>', 1, tool)]);
+    const logged = lines.filter((line) => line.includes('REJECT'));
+    expect(logged).toEqual([`[a2mcp] input-validation REJECT for /a2mcp/${tool} GET missing=[] invalid=[] body=refused`]);
+    expect(text + lines.join('\n')).not.toMatch(/zz9|77/i);
+  });
+
+  it('a GET whose body and query are both wrong is told of both', async () => {
+    const { status, body } = await pay('GET', 'get_trade_call', { raw: '{"coin":"BTC"}', headers: JSON_BODY });
+    expect([status, asked]).toEqual([400, ['verify']]);
+    expect((body.details as Page[]).map(({ keyword, params }) => [keyword, params])).toEqual([['body', {}], ['required', { missingProperty: 'coin' }]]);
+    expect(counted()).toEqual([refusal('okx_input_refused', 'coin', '<none>')]);
+  });
+
+  it.each(['', '{}'])('a GET whose body is "%s" is served and settled once', async (raw) => {
+    const { status, body } = await pay('GET', 'scan_trade_calls', { raw, headers: JSON_BODY });
+    expect([status, body, asked, spy.callTool.mock.calls.length]).toEqual([200, { tool: 'scan_trade_calls', ran: true }, ['verify', 'settle'], 1]);
+    expect(counted()).toEqual([]);
+  });
+
+  it('an unpaid GET with a body gets the page it gets without one', async () => {
+    for (const [tool, raw, query] of [['scan_trade_calls', '{"topN":77}'], ['get_trade_call', '{"coin":"BTC"}'], ['get_trade_call', '{"coin":'], ['get_trade_call', '{"coin":"ETH"}', 'coin=BTC']]) {
+      const [bodied, bare] = [await send('GET', tool!, { raw, headers: JSON_BODY, query }), await send('GET', tool!, { query })];
+      expect([bodied.status, bodied.header, bodied.text]).toEqual([402, bare.header, bare.text]);
+    }
+    expect(counted()).toEqual([]);
   });
 
   it('a buyer who holds an older copy still gets the answer paid for', async () => {

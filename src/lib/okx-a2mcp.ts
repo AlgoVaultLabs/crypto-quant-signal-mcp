@@ -25,7 +25,7 @@
  *
  * PAGE (OPS-A2MCP-PAYMENT-PAGE-W1): an unpaid or refused GET or POST answers one page: the SDK's own terms, then how to
  * call the tool (`paymentPage`). Both verbs can pay it, because OKX's tools call with GET when a listing names no method.
- * A GET sends its inputs in the query, a POST as JSON; `checkInputs` reads both.
+ * A GET sends its inputs in the query, a POST as JSON; `checkInputs` reads both, and refuses a paid GET that has a body.
  *
  * LEDGER (OPS-A2MCP-SETTLEMENT-RECORDING-W1): every payment this rail settles is one row in
  * `processed_x402_payments`, rail `xlayer-usdt0`, written by the after-settle hook in
@@ -166,6 +166,8 @@ interface InputCheck {
   missing: string[];
   /** Names of inputs that arrived and can't be used. */
   invalid: string[];
+  /** A body came with a verb that takes its inputs from the query. */
+  strayBody: boolean;
 }
 
 /** Stands in for a name we don't repeat. */
@@ -208,12 +210,19 @@ function readQuery(url: string, { inputSchema }: OkxListing): { inputs: Record<s
   return { inputs: Object.fromEntries(inputs), unread: [...unread.values()] };
 }
 
-/** Read and check a call's inputs. A POST sends them as its JSON body, any other verb in the query. */
+/** Why a stray body is refused. */
+const STRAY_BODY: InputError = { instancePath: '', keyword: 'body', params: {}, message: 'the inputs of a GET go in the query, not in a body' };
+
+/**
+ * Read and check a call's inputs. A POST sends them as its JSON body, any other verb in the query. A body that comes with
+ * another verb is refused, never ignored: where every input is optional, its sender would pay for an answer to other inputs.
+ */
 function checkInputs({ ht, listing }: SoldTool, adapter: HTTPAdapter): InputCheck {
   const isPost = adapter.getMethod() === 'POST';
-  const { inputs, unread } = isPost
-    ? { inputs: (adapter.getBody?.() ?? {}) as Record<string, unknown>, unread: [] }
-    : readQuery(adapter.getUrl(), listing);
+  const body = (adapter.getBody?.() ?? {}) as Record<string, unknown>;
+  // Of a body we could not parse, only the declared length shows that it came.
+  const strayBody = !isPost && (Object.keys(body).length > 0 || Number(adapter.getHeader('content-length')) > '{}'.length);
+  const { inputs, unread } = isPost ? { inputs: body, unread: [] } : readQuery(adapter.getUrl(), listing);
   const checked = validateToolInput(ht, inputs, isPost
     ? { 'content-type': adapter.getHeader('content-type'), 'content-length': adapter.getHeader('content-length') }
     : {});
@@ -222,15 +231,18 @@ function checkInputs({ ht, listing }: SoldTool, adapter: HTTPAdapter): InputChec
   const arrived = new Set(unread.map(inputName));
   const errors = [...unread, ...refused.filter((error) => !(isMissing(error) && arrived.has(inputName(error))))];
   return {
-    result: unread.length === 0 ? checked : { ok: false, rejection: { kind: 'invalid_input', errors, rawBodyKeys: 0 } },
+    result: unread.length === 0 && !strayBody
+      ? checked
+      : { ok: false, rejection: { kind: 'invalid_input', errors: strayBody ? [STRAY_BODY, ...errors] : errors, rawBodyKeys: 0 } },
     sent: unread.length > 0 || Object.keys(inputs).length > 0,
     missing: namesOf(errors.filter(isMissing)),
     invalid: namesOf(errors.filter((error) => !isMissing(error))),
+    strayBody,
   };
 }
 
 /** The 400 for a paid call whose inputs can't be used. The SDK settles no answer from 400 up, so it is never charged. */
-function refuseInputs(sold: SoldTool, req: Request, res: Response, rejection: ToolInputRejection, { missing, invalid }: InputCheck): void {
+function refuseInputs(sold: SoldTool, req: Request, res: Response, rejection: ToolInputRejection, { missing, invalid, strayBody }: InputCheck): void {
   const { tool, ht } = sold;
   const line = `[a2mcp] ${rejection.kind === 'dropped_body' ? 'dropped-body' : 'input-validation'} REJECT for ${A2MCP_PREFIX}/${tool} ${req.method}`;
   if (rejection.kind === 'dropped_body') {
@@ -244,7 +256,7 @@ function refuseInputs(sold: SoldTool, req: Request, res: Response, rejection: To
     return;
   }
   const names = (inputs: string[]): string => JSON.stringify(inputs.map((name) => declaredName(sold, name)));
-  console.warn(`${line} missing=${names(missing)} invalid=${names(invalid)}`);
+  console.warn(`${line} missing=${names(missing)} invalid=${names(invalid)}${strayBody ? ' body=refused' : ''}`);
   res.status(400).json({
     error: 'invalid_input',
     code: 'OKX_A2MCP_INVALID_INPUT',
