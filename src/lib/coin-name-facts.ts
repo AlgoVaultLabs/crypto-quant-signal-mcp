@@ -108,6 +108,10 @@ function listed(venue: ListedVenue, symbol: string, fields: StatusFields): Liste
   return { exchange: venue, symbol, base, key, call: CALL_NAME[venue](symbol), display: shownNames(venue, fields) };
 }
 
+/** Bybit's contracts that trade before their market opens (7 on 2026-12-24) stand on its list's second address alone. The
+ *  scan's admission reads the main one, so it never sees their status and offers them: they need a name like the rest. */
+const isPreMarket = (venue: ListedVenue, { status }: StatusFields): boolean => venue === 'BYBIT' && status === 'PreLaunch';
+
 async function readList(venue: ListedVenue): Promise<Listed[]> {
   const list = gateList(venue)!;
   let why = 'it answered from an old list';
@@ -119,10 +123,13 @@ async function readList(venue: ListedVenue): Promise<Listed[]> {
   // A contract can stand on two pages of a list (Bybit's pre-market one, the hour it opens). The rule would take the
   // pair for two contracts with one name, and leave one without.
   const contracts = new Map<string, Listed>();
+  const [main] = last.pages;
   for (const page of last.pages) {
     for (const [symbol, fields] of page) {
       if (contracts.has(symbol)) continue;
-      if (list.isTradeable(fields, now) !== true && !paused.some((status) => status === fields.status)) continue;
+      const offered = list.isTradeable(fields, now) === true || paused.some((status) => status === fields.status)
+        || (page !== main && isPreMarket(venue, fields));
+      if (!offered) continue;
       const contract = listed(venue, symbol, fields);
       if (contract) contracts.set(symbol, contract);
     }

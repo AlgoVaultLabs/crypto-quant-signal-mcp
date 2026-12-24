@@ -173,6 +173,47 @@ describe('collectFacts — the recorded day', () => {
     expect(twice).toEqual(once);
   });
 
+  // Bybit's pre-market contracts stand on its list's second address alone. The scan offers them, so they need a name.
+  const preMarket = (symbol: string, status = 'PreLaunch'): Row => ({ symbol, status, contractType: 'LinearPerpetual', underlyingTicker: '', displayName: symbol });
+  const priceOnBybit = (symbol: string, markPrice: string): void => {
+    rowsOf(day.answers[TICKERS_OF_BYBIT]).push({ symbol, markPrice, lastPrice: markPrice, bid1Price: markPrice, ask1Price: markPrice, openInterest: '1', turnover24h: '1' });
+  };
+
+  it('takes Bybit\'s pre-market contracts, with their price, and they get a name', async () => {
+    rowsOf(day.answers[PRE_MARKET]).push(preMarket('OURAUSDT'));
+    priceOnBybit('OURAUSDT', '41.5');
+    const { contracts } = await collectFacts([]);
+    expect(contracts.find((c) => idOf(c) === 'BYBIT|OURAUSDT'))
+      .toEqual({ exchange: 'BYBIT', symbol: 'OURAUSDT', base: 'OURA', key: 'OURA', call: 'OURA', display: ['OURA'], price: 41.5, assetClass: null });
+    expect(nameContracts({ hour: 0, contracts, closes: {} }).rows.find((r) => idOf(r) === 'BYBIT|OURAUSDT')?.name).toBe('OURA');
+  });
+
+  it('a pre-market contract that has just opened stands on both pages and is one entry', async () => {
+    rowsOf(day.answers[PRE_MARKET]).push(preMarket('OURAUSDT'));
+    rowsOf(day.answers[LIST_OF_BYBIT]).push(preMarket('OURAUSDT', 'Trading'));
+    priceOnBybit('OURAUSDT', '41.5');
+    expect(on((await collectFacts([])).contracts, 'BYBIT').map((c) => c.symbol)).toEqual(['BTCUSDT', 'XAUUSDT', 'AMDSTOCKUSDT', 'OURAUSDT']);
+  });
+
+  it('from the second address it takes nothing else that is off, and from the main one no pre-market contract', async () => {
+    rowsOf(day.answers[PRE_MARKET]).push(preMarket('OURAUSDT'), preMarket('AAAUSDT', 'Closed'), preMarket('BBBUSDT', 'Delivering'), preMarket('CCCUSDT', 'Paused'));
+    rowsOf(day.answers[LIST_OF_BYBIT]).push(preMarket('DDDUSDT')); // the scan reads the main one's status and leaves it out
+    for (const symbol of ['OURAUSDT', 'AAAUSDT', 'BBBUSDT', 'CCCUSDT', 'DDDUSDT']) priceOnBybit(symbol, '41.5');
+    expect(on((await collectFacts([])).contracts, 'BYBIT').map((c) => c.symbol)).toEqual(['BTCUSDT', 'XAUUSDT', 'AMDSTOCKUSDT', 'OURAUSDT']);
+  });
+
+  it('they change no other exchange\'s contracts', async () => {
+    const others = (contracts: ContractFacts[]): ContractFacts[] => contracts.filter((c) => c.exchange !== 'BYBIT');
+    const before = (await collectFacts([])).contracts;
+    rowsOf(day.answers[PRE_MARKET]).push(preMarket('OURAUSDT'));
+    priceOnBybit('OURAUSDT', '41.5');
+    _resetAdmissionStatusCacheForTest();
+    const after = (await collectFacts([])).contracts;
+    expect(on(after, 'BYBIT')).toHaveLength(on(before, 'BYBIT').length + 1);
+    expect(others(after)).toEqual(others(before));
+    expect(new Set(others(after).map((c) => c.exchange)).size).toBe(14);
+  });
+
   it('reads Hyperliquid as a customer would, and the other exchanges as batch work', async () => {
     await collectFacts([]);
     const { 'api.hyperliquid.xyz': hyperliquid, ...others } = Object.fromEntries(net.readAs);
