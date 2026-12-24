@@ -80,6 +80,8 @@ function listingRows({ coinbase, circle, okx }) {
     cell(circle, tool, (c) => [c.listed ? 'listed' : 'not listed']),
     cell(okx, tool, (o) => [
       o.listed ? 'listed' : 'not listed',
+      ...(o.differs ?? []).map((part) => `other ${part}`),
+      // What a record held in place of `differs` before OPS-A2MCP-PAYMENT-PAGE-W1.
       o.price_ok === false && 'wrong price',
       o.missing?.length > 0 && `text leaves out ${o.missing.join(', ')}`,
     ]),

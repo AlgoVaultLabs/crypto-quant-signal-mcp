@@ -13,8 +13,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { PaidChannelsRecord } from '../../src/lib/paid-channels.js';
-import { getFeature } from '../../src/lib/feature-registry.js';
 import { okxA2mcpTools } from '../../src/lib/okx-a2mcp-config.js';
+import { okxListing } from '../../src/lib/okx-listing.js';
 import { BAZAAR_ROUTES } from '../../src/lib/x402-bazaar.js';
 import { isPublicPaidTool } from '../../src/lib/x402-openapi.js';
 import { OPERATOR_X402_WALLETS } from '../../src/lib/x402-operator-wallets.js';
@@ -42,8 +42,6 @@ const LISTED_PAGE = fs.readFileSync(path.join(__dirname, '../fixtures/okx-agent-
 const SOLD = Object.keys(BAZAAR_ROUTES).filter(isPublicPaidTool);
 const OKX_TOOLS = okxA2mcpTools();
 const each = <T>(tools: string[], value: (tool: string) => T): Record<string, T> => Object.fromEntries(tools.map((t) => [t, value(t)]));
-const schemaOf = (tool: string) =>
-  Object.entries(BAZAAR_ROUTES).find(([key]) => getFeature(key)!.name === getFeature(tool)!.name)![1].inputSchema as { properties: object; required?: string[] };
 const priceOf = (tool: string) => (tool === 'scan_funding_arb' ? 10_000 : 20_000);
 const textOf = (tool: string) => `What ${tool} does.`;
 
@@ -131,7 +129,12 @@ const okxRoute = (tool: string) => `https://api.algovault.com/a2mcp/${tool}`;
 const accept = (c: { network: string; coinName: string; coin: string; payTo: string }, amount: number) =>
   ({ scheme: 'exact', network: c.network, asset: c.coin, amount: String(amount), payTo: c.payTo, extra: { name: c.coinName, version: '2' } });
 
-interface Service { endpoint: string; price: string; description: string }
+interface Service { endpoint: string; name?: string; price?: string; description?: string }
+/** A service as okx.ai shows it once OKX has our record of the tool. */
+const onOkx = (tool: string): Service => {
+  const { endpoint, serviceName, fee, serviceDescription } = okxListing(tool)!;
+  return { endpoint, name: serviceName, price: fee, description: serviceDescription };
+};
 type PaidChannelsRecordFacts = Omit<PaidChannelsRecord, 'verdict' | 'unread' | 'gaps' | 'actions'>;
 
 /** A page as okx.ai writes it: its data is JSON inside a quoted string. */
@@ -269,7 +272,7 @@ beforeEach(async () => {
     search: new Set(SOLD), partial: false, refused: new Set(),
     circle: new Set(SOLD), circleOthers: ['https://example.com/a-service'],
     okx: { status: 200, html: '' },
-    services: OKX_TOOLS.map((tool) => ({ endpoint: okxRoute(tool), price: String(priceOf(tool) / 1e6), description: `Takes ${Object.keys(schemaOf(tool).properties).join(', ')}.` })),
+    services: OKX_TOOLS.map(onOkx),
   };
   fault = () => undefined;
   asked = [];
@@ -313,7 +316,7 @@ describe('the record', () => {
         { listed: true, in_search: true, text: 'same', price_ok: true, paid_days_ago: tool === 'get_trade_signal' ? 5 : null, checker: 'valid' })),
       circle: each(SOLD, () => ({ listed: true })),
       okx_state: 'listed',
-      okx: each(OKX_TOOLS, () => ({ listed: true, price_ok: true, missing: [] })),
+      okx: each(OKX_TOOLS, () => ({ listed: true, differs: [] })),
       gaps: [], actions: [],
     });
   });
@@ -490,14 +493,30 @@ describe('AC1.3 — the okx.ai page', () => {
     site.okx.html = LISTED_PAGE;
     const { record } = await run();
     expect(record!.okx_state).toBe('listed');
+    // The page's names and texts are made up; its prices are ours.
     expect(record!.okx).toEqual(each(OKX_TOOLS, (tool) => (
-      inPage.includes(tool) ? { listed: true, price_ok: true, missing: [] } : { listed: false, price_ok: null, missing: null })));
+      inPage.includes(tool) ? { listed: true, differs: ['name', 'text'] } : { listed: false, differs: null })));
     // The page keeps the characters JSON forbids, at both levels, or this proves nothing.
     expect(LISTED_PAGE).toMatch(/one coin\.\n/);
     expect(LISTED_PAGE).toMatch(/coins at once\.\\t/);
   });
 
-  const nothing = each(OKX_TOOLS, () => ({ listed: false, price_ok: null, missing: null }));
+  it('knows our own words and price, however the page breaks a line or writes a number', async () => {
+    for (const service of site.services) {
+      service.name = `${service.name} `;
+      service.price = Number(service.price).toFixed(6);
+      service.description = service.description!.replaceAll('. ', '.\n\n\t');
+    }
+    const [escaped, raw] = [String.raw`\\n`, '\n'];
+    const page = agentWith(site.services);
+    expect(page.split(escaped).length).toBeGreaterThan(2 * OKX_TOOLS.length);
+    for (const html of [page, page.replaceAll(escaped, raw)]) {
+      site.okx.html = html;
+      expect((await run()).record).toMatchObject({ okx: good.okx, gaps: [], actions: [] });
+    }
+  });
+
+  const nothing = each(OKX_TOOLS, () => ({ listed: false, differs: null }));
   it.each([
     ['a 404', 'absent', { status: 404, html: agentPage({}) }],
     ['a page that carries the site’s own 404', 'absent', { status: 200, html: agentPage({ AgentDetailPageErrorCode: 404 }) }],
@@ -526,11 +545,6 @@ describe('AC1.3 — the okx.ai page', () => {
   it('does not call a service gone that a cut list may still hold', async () => {
     site.okx.html = agentWith(site.services.slice(1), '3417', site.services.length);
     expect((await run()).record).toMatchObject({ unread: ['okx'], okx_state: null, okx: null });
-  });
-
-  it('names what a text leaves out, by the names a caller has to use', () => {
-    expect(lib.unnamedInputs('get_trade_call', 'coin (BTC), timeframe, exchange, includeReasoning')).toEqual([]);
-    expect(lib.unnamedInputs('get_trade_signal', 'coins, a time-frame, exchange_id, IncludeReasoning')).toEqual(['coin', 'timeframe', 'exchange', 'includeReasoning']);
   });
 });
 
@@ -581,16 +595,23 @@ describe('what the sites say of a listing', () => {
     expect((await run()).record).toMatchObject({ verdict: 'INDETERMINATE', unread: ['circle'], circle: null });
   });
 
-  it('okx.ai: a wrong price, and an optional input the text leaves out', async () => {
-    site.services[0]!.price = '0.5';
-    site.services[1]!.description = 'Takes coin.';
-    const { record } = await run();
-    expect(record!.okx).toEqual({
-      ...good.okx, [OKX_TOOLS[0]!]: { listed: true, price_ok: false, missing: [] },
-      [OKX_TOOLS[1]!]: { listed: true, price_ok: true, missing: Object.keys(schemaOf(OKX_TOOLS[1]!).properties).filter((name) => name !== 'coin') },
+  it('okx.ai: another name, another price, another text than our record has, or none of them', async () => {
+    const [a, b, c, d] = OKX_TOOLS as [string, string, string, string];
+    site.services[0]!.name = `The ${site.services[0]!.name}`;
+    site.services[1]!.price = '0.5';
+    site.services[2]!.description = site.services[2]!.description!.replace('.', ';');
+    site.services[3] = { endpoint: okxRoute(d) };
+    const r = await run();
+    expect(r).toMatchObject(PASS); // a listing gap is never a FAIL
+    expect(r.record!.okx).toEqual({
+      ...good.okx,
+      [a]: { listed: true, differs: ['name'] },
+      [b]: { listed: true, differs: ['price'] },
+      [c]: { listed: true, differs: ['text'] },
+      [d]: { listed: true, differs: ['name', 'price', 'text'] },
     });
-    expect(record!.gaps).toHaveLength(2);
-    expect(record!.actions).toEqual([]);
+    expect(r.record!.gaps).toEqual([`okx.ai differs from our record of ${a} (name), ${b} (price), ${c} (text), ${d} (name, price, text).`]);
+    expect(keys(r.record!)).toEqual([a, b, c, d].map((tool) => `text:okx:${tool}`));
   });
 
   const instead = (pathname: string, body: object) => { fault = (url) => (url.pathname === `${BAZAAR}/${pathname}` ? Response.json(body) : undefined); };
@@ -651,14 +672,32 @@ describe('AC1.4 — each page key, where it fires and where it does not', () => 
     expect(keys(await runAfter([earlier(3), earlier(2, reviewed), earlier(1, absent)]))).toEqual(OKX_TOOLS.map((tool) => `lost:okx:${tool}`));
   });
 
-  it('text:okx: when a required input is left out, not for an optional one', async () => {
-    const [service] = site.services.filter((s) => s.endpoint === okxRoute(TOOL));
-    service!.description = 'Takes timeframe, exchange.';
+  it.each([
+    ['name', { name: 'Another Service' }], ['price', { price: '0.5' }], ['text', { description: 'Says nothing.' }],
+  ])('text:okx: while okx.ai shows another %s, and it says which record to submit again', async (what, change) => {
+    const service = site.services.find((s) => s.endpoint === okxRoute(TOOL))!;
+    Object.assign(service, change);
     const record = await runAfter([]);
-    expect(keys(record)).toEqual([`text:okx:${TOOL}`]);
-    expect(record.actions[0]!.say).toContain('coin');
-    service!.description = 'Takes coin.';
-    expect(keys(await runAfter([]))).toEqual([]);
+    expect(record.actions).toEqual([{
+      key: `text:okx:${TOOL}`, say: `okx.ai shows another ${what} for ${TOOL}. Submit our record of it, "Market Regime Read", to OKX again.`,
+    }]);
+    Object.assign(service, onOkx(TOOL));
+    expect(keys(await runAfter([{ ...earlier(1), actions: record.actions }]))).toEqual([]);
+  });
+
+  it('okx.ai: a record from before our records were compared is a reading like any other', async () => {
+    const before = (listing: object) => (r: PaidChannelsRecord) => { Object.assign(r, { okx: each(OKX_TOOLS, () => listing) }); };
+    const listed = before({ listed: true, price_ok: false, missing: ['coin'] });
+    const absent = before({ listed: false, price_ok: null, missing: null });
+    // What was wrong on that day is no news of today.
+    expect((await runAfter([earlier(2, listed), earlier(1, listed)]))).toMatchObject({ gaps: [], actions: [] });
+    site.services = [];
+    const lost = OKX_TOOLS.map((tool) => `lost:okx:${tool}`);
+    expect(keys(await runAfter([earlier(1, listed)]))).toEqual([]);
+    expect(keys(await runAfter([earlier(2, absent), earlier(1, absent)]))).toEqual([]);
+    const second = await runAfter([earlier(2, listed), earlier(1, absent)]);
+    expect(keys(second)).toEqual(lost);
+    expect(keys(await runAfter([{ ...earlier(1, absent), actions: second.actions }]))).toEqual(lost);
   });
 
   it('ledger: while a difference is left, by rail', async () => {
@@ -706,8 +745,7 @@ async function everyKey(): Promise<PaidChannelsRecord> {
   site.search.clear();
   site.circle.clear();
   site.refused = new Set(SOLD);
-  const needsInput = (tool: string) => (schemaOf(tool).required?.length ?? 0) > 0;
-  site.services = OKX_TOOLS.filter(needsInput).map((tool) => ({ endpoint: okxRoute(tool), price: '1', description: 'Says nothing.' }));
+  site.services = OKX_TOOLS.slice(1).map((tool) => ({ endpoint: okxRoute(tool) }));
   for (const channel of [base, gateway, xlayer]) {
     for (const [i, tool] of [...new Set([...SOLD, ...OKX_TOOLS])].entries()) {
       for (const [n, payer] of [[1, OURS], [2, OUTSIDE]] as const) {
@@ -752,7 +790,7 @@ describe('AC1.5 — one dead site', () => {
     fault = (url) => (url.pathname === `/a2mcp/${OKX_TOOLS.at(-1)}` ? new Response('', { status: 500 }) : undefined);
     expect((await run()).record).toMatchObject({
       verdict: 'INDETERMINATE', unread: ['our 402'], coinbase: good.coinbase, circle: good.circle, okx_state: 'listed',
-      okx: each(OKX_TOOLS, () => ({ listed: true, price_ok: null, missing: [] })),
+      okx: good.okx,
     });
     // With no 402 at all nobody can say where we are paid either. Each is named once.
     fault = (url) => (url.host === 'api.algovault.com' ? new Response('', { status: 502 }) : undefined);
@@ -846,7 +884,7 @@ describe('AC1.6 — the fullest record', () => {
     const { facts, actions } = await fullest();
     const more = 'get_a_tool_that_is_not_there_yet';
     for (const part of [facts.coinbase!, facts.circle!, ...Object.values(facts.paid)]) Object.assign(part!, { [more]: Object.values(part!)[0] });
-    facts.okx![more] = { listed: false, price_ok: null, missing: null };
+    facts.okx![more] = { listed: false, differs: null };
     const up = [...actions, ...['lost:coinbase', 'refused:coinbase', 'lost:circle', 'lost:okx'].map((what) => ({ key: `${what}:${more}`, say: '' }))];
     const { record, bytes } = judged(facts, { actions: up });
     expect(bytes).toBeLessThanOrEqual(7500);
@@ -883,6 +921,27 @@ describe('--self-test', () => {
     expect(lib.selfTest((...args) => ({ ...lib.judge(...args), actions: [{ key: 'lost:okx:x', say: '' }] })).length).toBeGreaterThan(0);
     for (const verdict of ['PASS', 'FAIL', 'INDETERMINATE'] as const) expect(lib.selfTest((...args) => ({ ...lib.judge(...args), verdict })).length, verdict).toBeGreaterThan(0);
     expect(lib.selfTest(lib.judge)).toEqual([]);
+  });
+
+  it('fails when okx.ai can change one thing unseen, or our own record looks like a change', () => {
+    type Compared = NonNullable<Parameters<typeof lib.selfTest>[1]>;
+    const right: Compared = (shown, ours) => {
+      const differs: ReturnType<Compared> = [];
+      if (shown.name !== ours.serviceName) differs.push('name');
+      if (shown.price !== ours.fee) differs.push('price');
+      if (shown.description !== ours.serviceDescription) differs.push('text');
+      return differs;
+    };
+    expect(lib.selfTest(lib.judge, right)).toEqual([]);
+    for (const part of ['name', 'price', 'text'] as const) {
+      expect(lib.selfTest(lib.judge, (...args) => right(...args).filter((p) => p !== part)), part).toEqual([expect.stringContaining('text:okx')]);
+      expect(lib.selfTest(lib.judge, (...args) => [...right(...args), part]).length, part).toBeGreaterThan(0);
+      const blind: typeof lib.judge = ({ facts, ...found }, history) => {
+        const okx = facts.okx && Object.fromEntries(Object.entries(facts.okx).map(([tool, o]) => [tool, { ...o, differs: o.differs?.filter((p) => p !== part) ?? null }]));
+        return lib.judge({ ...found, facts: { ...facts, okx } }, history);
+      };
+      expect(lib.selfTest(blind), part).toEqual([expect.stringContaining('text:okx')]);
+    }
   });
 
   it.each([

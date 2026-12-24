@@ -6,8 +6,9 @@
  * that; and reads what Coinbase, Circle and okx.ai show a buyer of each tool we sell. `judge` then says whether
  * the table is right, names each thing that is not as it should be, and picks the few a person must act on.
  *
- * NO LIST OF ITS OWN. The tools come from the registry, their inputs from the schemas, and their prices, texts
- * and payout addresses from our live 402s. A new tool, price, input or rail needs no edit here.
+ * NO LIST OF ITS OWN. The tools come from the registry, their prices, texts and payout addresses from our live
+ * 402s, and what okx.ai should show from the records we submit there. A new tool, price, text or rail needs no
+ * edit here.
  *
  * SILENCE IS NOT NEWS. A source that gives no answer is named in `unread`, its part of the record is null, and
  * what was up for it stays up. Nothing is called gone, or back, because we could not look.
@@ -15,13 +16,14 @@
 import { readFileSync } from 'node:fs';
 import { getFeature } from './feature-registry.js';
 import { A2MCP_PREFIX, okxA2mcpTools } from './okx-a2mcp-config.js';
+import { okxListing, type OkxListing } from './okx-listing.js';
 import { BAZAAR_ROUTES, X402_HTTP_BASE } from './x402-bazaar.js';
 import {
   Endpoint, LIMITS, NoAnswer, SETTLING_MS, inPeriod, liveOffer, matchLedger, readAndCompare, reason, unreadRails,
   type Accept, type Correction, type Finding, type Limits, type Offer, type Reading, type Unread,
 } from './x402-channel-record.js';
 import {
-  LEDGER_RAILS, RAIL_BASE_USDC, RAIL_OP_GATEWAY_USDC, RAIL_XLAYER_USDT0, TOOL_UNATTRIBUTED, railForRequirement,
+  LEDGER_RAILS, RAIL_BASE_USDC, RAIL_OP_GATEWAY_USDC, TOOL_UNATTRIBUTED, railForRequirement,
 } from './x402-idempotency-store.js';
 import { isPublicPaidTool } from './x402-openapi.js';
 import { isOperatorWallet } from './x402-operator-wallets.js';
@@ -37,7 +39,8 @@ interface CoinbaseListing {
   listed: boolean; in_search: boolean; text: 'same' | 'stale' | 'none'; price_ok: boolean | null;
   paid_days_ago: number | null; checker: 'valid' | 'refused';
 }
-interface OkxListing { listed: boolean; price_ok: boolean | null; missing: string[] | null }
+/** `differs`: what is not as our record of the tool has it. Older records have `price_ok` and `missing` instead. */
+interface OkxShown { listed: boolean; differs: Array<'name' | 'price' | 'text'> | null }
 type OkxState = 'listed' | 'review' | 'absent';
 
 /** What a person is paged for. The key says which thing, never how many or how much, so that it holds still. */
@@ -55,7 +58,7 @@ export interface PaidChannelsRecord {
   coinbase: Record<string, CoinbaseListing> | null;
   circle: Record<string, { listed: boolean }> | null;
   okx_state: OkxState | null;
-  okx: Record<string, OkxListing> | null;
+  okx: Record<string, OkxShown> | null;
   /** One line for each thing that is not as it should be. */
   gaps: string[];
   actions: Action[];
@@ -200,7 +203,10 @@ function ledgerPart({ comparison, corrections, unread }: Reading): PaidChannelsR
 
 // ───────────────────────────────────────────── the sites ─────────────────────────────────────────────
 
-/** Our own 402s first: they say what a listing should show, and under which address to look for it. */
+/**
+ * Our own 402s first: they say what a listing should show, and under which address to look for it. okx.ai is held to
+ * our records instead, so of the 402s it calls we only see whether they answer.
+ */
 async function readSites(limits: Limits) {
   const sold = Object.keys(BAZAAR_ROUTES).filter(isPublicPaidTool);
   const [x402, a2mcp] = await Promise.all([
@@ -213,7 +219,7 @@ async function readSites(limits: Limits) {
   const [coinbase, circle, okx] = await Promise.all([
     answer(async () => readCoinbase(offers(), limits)),
     answer(async () => readCircle(offers(), limits)),
-    answer(() => readOkx(a2mcp.said, limits)),
+    answer(() => readOkx(limits)),
   ]);
   return {
     coinbase: coinbase.said, circle: circle.said, okx: okx.said,
@@ -312,11 +318,11 @@ async function readCircle(offers: Offers, limits: Limits): Promise<Record<string
   }));
 }
 
-interface Service { endpoint?: string; price?: string; description?: string }
+interface Service { endpoint?: string; name?: string; price?: string; description?: string }
 
 interface Agent { state: OkxState; services?: List<Service> }
 
-async function readOkx(offers: Offers | null, limits: Limits): Promise<{ state: OkxState; tools: Record<string, OkxListing> }> {
+async function readOkx(limits: Limits): Promise<{ state: OkxState; tools: Record<string, OkxShown> }> {
   const site = new Endpoint('https://www.okx.ai', limits);
   const { state, services } = await site.ask(`agents/${AGENT}`, `${site.url}/agents/${AGENT}`, {}, async (res): Promise<Agent> => {
     if (res.status === 404) return { state: 'absent' };
@@ -327,15 +333,22 @@ async function readOkx(offers: Offers | null, limits: Limits): Promise<{ state: 
     state,
     tools: each(okxA2mcpTools(), (tool) => {
       const service = services && find(services, `${X402_HTTP_BASE}${A2MCP_PREFIX}/${tool}`, (item) => item.endpoint);
-      if (!service) return { listed: false, price_ok: null, missing: null };
-      const asked = onRail(offers?.get(tool)?.accepts, RAIL_XLAYER_USDT0)?.amount;
-      return {
-        listed: true,
-        price_ok: asked === undefined ? null : Math.round(Number(service.price) * 1e6) === Number(asked),
-        missing: unnamedInputs(tool, service.description ?? ''),
-      };
+      const ours = okxListing(tool);
+      return { listed: service !== undefined, differs: service && ours ? differing(service, ours) : null };
     }),
   };
+}
+
+/** What a service on okx.ai shows otherwise than our record. Where a page breaks its lines is its own affair. */
+function differing(shown: Service, ours: OkxListing): NonNullable<OkxShown['differs']> {
+  const words = (text: string | undefined): string => String(text ?? '').replace(/\s+/g, ' ').trim();
+  const usd = (price: string | undefined): number => Math.round(Number(price) * 1e6);
+  const same = {
+    name: words(shown.name) === words(ours.serviceName),
+    price: usd(shown.price) === usd(ours.fee),
+    text: words(shown.description) === words(ours.serviceDescription),
+  };
+  return (['name', 'price', 'text'] as const).filter((part) => !same[part]);
 }
 
 /** Our agent on its page, which a script draws later from data the page carries: JSON inside a quoted string. */
@@ -354,18 +367,6 @@ function agentOn(html: string): Agent {
   }
   if (/This ASP is under review/i.test(html)) return { state: 'review' };
   throw new NoAnswer(`no record of agent ${AGENT}`);
-}
-
-/** What a tool takes, under whichever of its names. */
-function schemaOf(tool: string): { properties: Record<string, unknown>; required?: string[] } {
-  const route = Object.entries(BAZAAR_ROUTES).find(([key]) => registryName(key) === registryName(tool));
-  if (!route) throw new NoAnswer(`${tool} has no input schema`);
-  return route[1].inputSchema as ReturnType<typeof schemaOf>;
-}
-
-/** The inputs of a tool that a text does not name, word for word. A listing's text is complete when none is left. */
-export function unnamedInputs(tool: string, text: string): string[] {
-  return Object.keys(schemaOf(tool).properties).filter((input) => !new RegExp(`(?<!\\w)${input}(?!\\w)`).test(text));
 }
 
 // ─────────────────────────────────────────── the judgement ───────────────────────────────────────────
@@ -436,8 +437,7 @@ function listingGaps({ paid, coinbase, circle, okx_state, okx }: Facts): string[
     review: [`okx.ai is reviewing agent ${AGENT}, and lists none of its tools meanwhile.`],
     listed: [
       ...line(okx, 'okx.ai does not list', (o) => !o.listed),
-      ...line(okx, 'okx.ai shows a wrong price for', (o) => o.price_ok === false),
-      ...line(okx, 'The text on okx.ai leaves out inputs of', (o) => (o.missing?.length ?? 0) > 0, (o) => ` (${o.missing!.join(', ')})`),
+      ...line(okx, 'okx.ai differs from our record of', (o) => (o.differs?.length ?? 0) > 0, (o) => ` (${o.differs!.join(', ')})`),
     ],
   };
   return [
@@ -487,24 +487,28 @@ function actionsFor(facts: Facts, history: PaidChannelsRecord[]): Action[] {
     ...(okx ? [
       ...gone('lost:okx', okx, (r, tool) => (r.okx_state === 'review' ? 'review' : r.okx?.[tool]?.listed),
         (tool) => `okx.ai no longer lists ${tool}. Log in to OKX, read why, and submit it again.`),
-      ...Object.entries(okx).flatMap(([tool, { missing }]): Action[] => {
-        const needed = (missing ?? []).filter((input) => schemaOf(tool).required?.includes(input));
-        if (needed.length === 0) return [];
-        return [{ key: `text:okx:${tool}`, say: `The text of ${tool} on okx.ai leaves out ${needed.join(', ')}. Add it on OKX and submit again.` }];
-      }),
+      ...Object.entries(okx).filter(([, { differs }]) => differs?.length).map(([tool, { differs }]): Action => ({
+        key: `text:okx:${tool}`,
+        say: `okx.ai shows another ${differs!.join(' and ')} for ${tool}. Submit our record of it, "${okxListing(tool)!.serviceName}", to OKX again.`,
+      })),
     ] : kept(1, 'okx')),
   ];
 }
 
 /** Judge planted days, some for each key and verdict and some that are clean. Returns what was judged wrongly. */
-export function selfTest(judged: typeof judge): string[] {
+export function selfTest(judged: typeof judge, compared: typeof differing = differing): string[] {
   const TOOL = 'get_trade_call';
+  const ours = okxListing(TOOL)!;
+  /** Our service as okx.ai shows it, our record of it but for what is planted. */
+  const shown = (planted: Service = {}): OkxShown => ({
+    listed: true, differs: compared({ name: ours.serviceName, price: ours.fee, description: ours.serviceDescription, ...planted }, ours),
+  });
   type Change = (f: Facts) => void;
   const day = (n: number, change: Change): Facts => {
     const facts: Facts = {
       v: 1, at: new Date(Date.UTC(2026, 0, n)).toISOString(), paid: {}, ledger: { corrected: 0, added: {}, left: [] },
       coinbase: { [TOOL]: { listed: true, in_search: true, text: 'same', price_ok: true, paid_days_ago: 1, checker: 'valid' } },
-      circle: { [TOOL]: { listed: true } }, okx_state: 'listed', okx: { [TOOL]: { listed: true, price_ok: true, missing: [] } },
+      circle: { [TOOL]: { listed: true } }, okx_state: 'listed', okx: { [TOOL]: shown() },
     };
     change(facts);
     return facts;
@@ -514,7 +518,7 @@ export function selfTest(judged: typeof judge): string[] {
   const offCoinbase: Change = (f) => { f.coinbase![TOOL]!.listed = false; };
   const offOkx: Change = (f) => { f.okx![TOOL]!.listed = false; };
   const differs: Change = (f) => { f.ledger.left = [{ rail: RAIL_BASE_USDC, names: ['EXTRA'] }]; };
-  const leavesOut = (input: string): Change => (f) => { f.okx![TOOL]!.missing = [input]; };
+  const onOkx = (planted: Service): Change => (f) => { f.okx![TOOL] = shown(planted); };
   const planted: Array<{ want: string; today: Change; yesterday?: Change; silent?: string }> = [
     { want: 'PASS', today: well },
     { want: 'PASS', today: offCoinbase },
@@ -523,8 +527,9 @@ export function selfTest(judged: typeof judge): string[] {
     { want: `PASS lost:circle:${TOOL}`, ...twice((f) => { f.circle![TOOL]!.listed = false; }) },
     { want: `PASS lost:okx:${TOOL}`, ...twice(offOkx) },
     { want: 'PASS', ...twice((f) => { offOkx(f); f.okx_state = 'review'; }) },
-    { want: `PASS text:okx:${TOOL}`, today: leavesOut('coin') },
-    { want: 'PASS', today: leavesOut('timeframe') },
+    { want: `PASS text:okx:${TOOL}`, today: onOkx({ name: 'Another name' }) },
+    { want: `PASS text:okx:${TOOL}`, today: onOkx({ price: '0.5' }) },
+    { want: `PASS text:okx:${TOOL}`, today: onOkx({ description: 'Another text.' }) },
     { want: `FAIL ledger:${RAIL_BASE_USDC}`, today: differs },
     { want: `FAIL ledger:${RAIL_BASE_USDC}`, today: differs, silent: 'circle' },
     { want: `PASS unrecorded:${RAIL_BASE_USDC}`, today: well, yesterday: (f) => { f.ledger.added = { [RAIL_BASE_USDC]: 1 }; } },

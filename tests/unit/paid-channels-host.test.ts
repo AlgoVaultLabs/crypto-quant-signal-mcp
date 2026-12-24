@@ -42,7 +42,7 @@ function record(on: string, change: Partial<PaidChannelsRecord> = {}): PaidChann
     ledger: { corrected: 0, added: {}, left: [] },
     coinbase: { get_trade_signal: { listed: true, in_search: true, text: 'same', price_ok: true, paid_days_ago: 1, checker: 'valid' } },
     circle: { get_trade_signal: { listed: true } },
-    okx_state: 'listed', okx: { get_trade_call: { listed: true, price_ok: true, missing: [] } },
+    okx_state: 'listed', okx: { get_trade_call: { listed: true, differs: [] } },
     gaps: [], actions: [], ...change,
   };
 }
@@ -277,7 +277,7 @@ describe('the vault page', () => {
         scan_x: { listed: true, in_search: true, text: 'none', price_ok: true, paid_days_ago: 0, checker: 'valid' },
       },
       circle: { get_trade_signal: { listed: false }, pre_trade_check: { listed: true } },
-      okx: { get_trade_call: { listed: true, price_ok: false, missing: ['coin'] }, scan_x: { listed: false, price_ok: null, missing: null } },
+      okx: { get_trade_call: { listed: true, differs: ['name', 'price', 'text'] }, scan_x: { listed: false, differs: null } },
     });
     // The lines of the file are in no certain order, and not all hold a record that this page can read.
     const others = ['not json', line({ ...newest, at: day(22) }, 'other'), line({ v: 2, at: day(22) }), '{"canary":"paid-channels-report"}'];
@@ -299,9 +299,23 @@ describe('the vault page', () => {
       ['get_trade_signal', 'listed, not in search, old text, wrong price, refused by the checker, last paid 40 days ago', 'not listed', '–'],
       ['pre_trade_check', 'not listed', 'listed', '–'],
       ['scan_x', 'listed, in search, no text, last paid 0 days ago', '–', 'not listed'],
-      ['get_trade_call', '–', '–', 'listed, wrong price, text leaves out coin'],
+      ['get_trade_call', '–', '–', 'listed, other name, other price, other text'],
     ]);
     expect(page).toContain('get_trade_call and get_trade_signal are two names of one tool.');
+  });
+
+  it('draws the okx.ai part of a record from before our records were compared as it did then', { timeout: 60_000 }, () => {
+    const okx = {
+      a: { listed: true, price_ok: true, missing: [] }, b: { listed: true, price_ok: false, missing: ['coin', 'timeframe'] },
+      c: { listed: true, price_ok: null, missing: [] }, d: { listed: false, price_ok: null, missing: null },
+    } as unknown as PaidChannelsRecord['okx'];
+    const { verdict, page } = draw(day(2), [line(record(day(2), { coinbase: {}, circle: {}, okx }))]);
+    expect(verdict).toBe('PASS');
+    expect(rows(page, 'Listings')).toEqual([
+      ['a', '–', '–', 'listed'], ['b', '–', '–', 'listed, wrong price, text leaves out coin, timeframe'],
+      ['c', '–', '–', 'listed'], ['d', '–', '–', 'not listed'],
+    ]);
+    expect(rows(page, 'By week')[0]!.at(-2)).toBe('3 of 4');
   });
 
   it('has a row for each ISO week, the newest first, and a second run changes no byte', { timeout: 60_000 }, () => {
@@ -325,8 +339,8 @@ describe('the vault page', () => {
 
   it('a week shows its last record that has figures, and one that has none says so', { timeout: 60_000 }, () => {
     const none = (n: number) => ({ v: 1, at: day(n), verdict: 'INDETERMINATE', unread: ['the app'], actions: [act('lost:circle:a')] });
-    const review = record(day(5), { okx_state: 'review', okx: { get_trade_call: { listed: false, price_ok: null, missing: null } } });
-    const absent = record(day(-2), { okx_state: 'absent', okx: { get_trade_call: { listed: false, price_ok: null, missing: null } } });
+    const review = record(day(5), { okx_state: 'review', okx: { get_trade_call: { listed: false, differs: null } } });
+    const absent = record(day(-2), { okx_state: 'absent', okx: { get_trade_call: { listed: false, differs: null } } });
     const { verdict, page } = draw(day(14), [none(13), none(6), review, absent].map((r) => line(r)));
     expect(verdict).toBe('PASS');
     expect(page).toContain('**2027-01-13 07:43 UTC: INDETERMINATE.** No answer from the app.\n');
@@ -342,7 +356,7 @@ describe('the vault page', () => {
   it('needs no edit for a new channel or a new tool', { timeout: 60_000 }, () => {
     const paid = { 'sol-usdc': { new_tool: { d7: [0, 0, 1, 0.005], d30: [0, 0, 1, 0.005], all: [0, 0, 1, 0.005] } } } as PaidChannelsRecord['paid'];
     const ledger = { corrected: 0, added: {}, left: null };
-    const { page } = draw(day(2), [line(record(day(2), { paid, ledger, okx: { new_tool: { listed: true, price_ok: true, missing: [] } } }))]);
+    const { page } = draw(day(2), [line(record(day(2), { paid, ledger, okx: { new_tool: { listed: true, differs: [] } } }))]);
     expect(rows(page, 'Paid calls')).toContainEqual(['', 'new_tool', '1 ($0.005)', '1 ($0.005)', '1 ($0.005)', '0', '0', '0']);
     expect(rows(page, 'Paid calls')[0]![0]).toBe('sol-usdc');
     expect(rows(page, 'Listings').map(([tool]) => tool)).toContain('new_tool');
