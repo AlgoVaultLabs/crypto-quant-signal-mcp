@@ -20,6 +20,10 @@ const world = vi.hoisted(() => ({
   /** `exchange|key` → the contract. */
   contracts: new Map<string, Listed>(),
   feeds: new Map<string, Listed[]>(),
+  /** Rows Hyperliquid's feed still has for coins it has delisted. */
+  delisted: [] as FundingData[],
+  /** Whose feed was asked for. */
+  feedsAsked: [] as string[],
   /** `exchange|text` the fakes were asked with. */
   asked: [] as string[],
   venueString: {
@@ -39,14 +43,14 @@ vi.mock('../../src/lib/exchange-adapter.js', async (orig) => {
     };
     return {
       getName: () => exchange,
-      getPredictedFundings: async () => (world.feeds.get(exchange) ?? []).map(({ call, rate }) => ({
+      getPredictedFundings: async () => (world.feedsAsked.push(exchange), world.feeds.get(exchange) ?? []).map(({ call, rate }): FundingData => ({
         coin: call,
         venues: [
           { venue: world.venueString[exchange], fundingRate: rate, nextFundingTime: Date.now() + 3_600_000, intervalHours: 8 },
           // Hyperliquid's feed carries copies of two others, which only the regime tool reads.
           ...(exchange === 'HL' ? ['BinPerp', 'BybitPerp'].map((venue) => ({ venue, fundingRate: rate / 2, nextFundingTime: Date.now() + 3_600_000, intervalHours: 8 })) : []),
         ],
-      })),
+      })).concat(exchange === 'HL' ? world.delisted : []),
       getAssetContext: async (coin: string) => {
         const { rate, price } = contractOf(coin);
         return { coin, funding: rate, fundingAnnualized: rate * 1095, openInterest: 1e6, prevDayPx: price, volume24h: 5e7, oraclePx: price, markPx: price };
@@ -125,7 +129,7 @@ import { getMarketRegime } from '../../src/tools/get-market-regime.js';
 import { DEFAULT_PRE_TRADE_CHECK_DEPS, runPreTradeCheck } from '../../src/tools/pre-trade-check.js';
 import type { PreTradeCheckDeps, PreTradeCheckResponse } from '../../src/tools/pre-trade-check.js';
 import { _resetScanFundingArbCaches, scanFundingArb } from '../../src/tools/scan-funding-arb.js';
-import type { ExchangeId, FundingArbOpportunity, LicenseInfo, MarketRegimeResult } from '../../src/types.js';
+import type { ExchangeId, FundingArbOpportunity, FundingData, LicenseInfo, MarketRegimeResult } from '../../src/types.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const fixture = <T>(name: string): T =>
@@ -187,6 +191,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   list(DAY);
   world.asked.length = 0;
+  world.delisted = [];
+  world.feedsAsked.length = 0;
   world.listRead = () => false;
 });
 afterEach(() => {
@@ -421,6 +427,89 @@ describe('get_market_regime compares by asset (AC 3.2)', () => {
       expect(metrics.funding_divergence_note).toMatch(/^Insufficient cross-venue data/);
     }
     expect(world.asked.filter((a) => !a.startsWith('BINGX|'))).toEqual([]);
+  });
+
+  describe("a coin Hyperliquid has delisted keeps Binance's and Bybit's own rates (AC 3.5)", () => {
+    type Rate = [rate: number, hours?: number];
+    /** A row as the feed has it: its own rate of a closed market is 0, a copy without a contract is 0 and has no interval. */
+    const fedRow = (coin: string, { bin, bybit, hl = [0, 1] }: { bin?: Rate; bybit?: Rate; hl?: Rate }): FundingData => ({
+      coin,
+      venues: ([['BinPerp', bin], ['HlPerp', hl], ['BybitPerp', bybit]] as const).flatMap(([venue, of]) =>
+        (of ? [{ venue, fundingRate: of[0], nextFundingTime: NOW + HOUR, ...(of[1] ? { intervalHours: of[1] } : {}) }] : [])),
+    });
+    const shown = ([rate, hours = 8]: Rate) => ({ rate, interval_min: hours * 60, rate_8h_equiv: expect.closeTo((rate * 8) / hours, 12) });
+    const ON_BINANCE: Rate = [-0.0002684, 4];
+    const ON_BYBIT: Rate = [-0.00006308, 1];
+    const funding = async (rows: readonly StoredName[] | null, exchange: ExchangeId, typed: string) => {
+      const { metrics } = await withNames(rows, () => regime(exchange, typed));
+      return { by: metrics.funding_by_venue, note: metrics.funding_divergence_note, sentiment: metrics.cross_venue_funding_sentiment };
+    };
+    const BOTH = 'HL funding data not available';
+    const TOO_FEW = 'Insufficient cross-venue data';
+
+    it('both list it: their rates and intervals, wherever it is asked, and none of Hyperliquid’s', async () => {
+      world.delisted = [fedRow('ARK', { bin: ON_BINANCE, bybit: ON_BYBIT })];
+      const left = row('HL', 'ARK', 'ARK', 'ARK', { asset: rowOf('BINANCE', 'ARKUSDT').asset, kind: 'coin', leftHour: 2 });
+      for (const rows of [DAY, [...DAY, left]]) { // gone before the first run, and since
+        for (const exchange of ['BINANCE', 'BYBIT', 'GATE'] as const) {
+          world.asked.length = world.feedsAsked.length = 0;
+          expect(await funding(rows, exchange, 'ARK'), exchange)
+            .toEqual({ by: { BINANCE: shown(ON_BINANCE), BYBIT: shown(ON_BYBIT) }, note: BOTH, sentiment: 'NEUTRAL' });
+          expect([world.feedsAsked, world.asked], exchange).toEqual([['HL'], [`${exchange}|ARK`]]);
+        }
+      }
+    });
+
+    it('one of the two lists it: that one alone, whatever the row says for the other', async () => {
+      world.delisted = [fedRow('LISTA', { bin: [0.00005, 4], bybit: [0] }), fedRow('APEX', { bin: [0], bybit: [0.00005, 4] })];
+      for (const [typed, exchange, holder] of [['LISTA', 'BINANCE', 'BINANCE'], ['LISTA', 'GATE', 'BINANCE'], ['APEX', 'BYBIT', 'BYBIT'], ['APEX', 'BINGX', 'BYBIT']] as const) {
+        expect(await funding(DAY, exchange, typed), `${typed} on ${exchange}`).toEqual({ by: { [holder]: shown([0.00005, 4]) }, note: TOO_FEW, sentiment: 'NEUTRAL' });
+      }
+    });
+
+    it('each rate comes from the row that carries its own exchange’s key', async () => {
+      expect([rowOf('BINANCE', 'BEAMXUSDT').key, rowOf('BYBIT', 'BEAMUSDT').key]).toEqual(['BEAMX', 'BEAM']);
+      expect(rowOf('BYBIT', 'BEAMUSDT').asset).toBe(rowOf('BINANCE', 'BEAMXUSDT').asset);
+      world.delisted = [fedRow('BEAM', { bin: [0.007, 8], bybit: ON_BYBIT }), fedRow('BEAMX', { bin: ON_BINANCE, bybit: [0.009, 8] })];
+      for (const exchange of ['BINANCE', 'BYBIT', 'GATE'] as const) {
+        expect((await funding(DAY, exchange, 'BEAMX')).by, exchange).toEqual({ BINANCE: shown(ON_BINANCE), BYBIT: shown(ON_BYBIT) });
+      }
+    });
+
+    it('a row that is another asset’s listed contract gives nothing', async () => {
+      const names = await withNames(DAY, () => coinNames());
+      for (const coin of ['QNT', 'BB', 'CVX']) {
+        const contract = names.find('BINANCE', coin);
+        expect(names.assetOf('BINANCE', contract.key)!.on('HL')).toBeNull();
+        expect(names.assetOf('HL', contract.key)!.name).not.toBe(coin);
+        for (const exchange of ['BINANCE', 'BYBIT', 'GATE'] as const) {
+          expect(await funding(DAY, exchange, coin), `${coin} on ${exchange}`).toEqual({ by: undefined, note: TOO_FEW, sentiment: 'NEUTRAL' });
+        }
+      }
+    });
+
+    it('a coin Hyperliquid lists has its own row there or none', async () => {
+      const pepe = rowOf('HL', 'kPEPE');
+      const its = rateOf(pepe);
+      world.delisted = [fedRow('1000PEPE', { bin: ON_BINANCE, bybit: ON_BYBIT })];
+      expect((await funding(DAY, 'BINANCE', 'PEPE')).by).toEqual({ HL: shown([its, 8]), BINANCE: shown([its / 2, 8]), BYBIT: shown([its / 2, 8]) });
+      world.feeds.set('HL', world.feeds.get('HL')!.filter((c) => c.symbol !== pepe.symbol));
+      expect(await funding(DAY, 'BINANCE', 'PEPE')).toEqual({ by: undefined, note: TOO_FEW, sentiment: 'NEUTRAL' });
+    });
+
+    it('a contract without a name has none, though the feed has a row under its text', async () => {
+      const nameless = DAY.find((r) => r.name === null)!;
+      _loadVenueRecordsForTest({ [nameless.exchange]: [[nameless.symbol, '']] });
+      world.delisted = [fedRow(nameless.key, { bin: ON_BINANCE, bybit: ON_BYBIT })];
+      expect(await funding(DAY, nameless.exchange as ExchangeId, nameless.key)).toEqual({ by: undefined, note: TOO_FEW, sentiment: 'NEUTRAL' });
+    });
+
+    it('switched off, the row of the text is shown as it stands, its 0 included', async () => {
+      world.delisted = [fedRow('ARK', { bin: ON_BINANCE, bybit: ON_BYBIT })];
+      const { by, note } = await funding(null, 'GATE', 'ARK');
+      expect(by).toEqual({ HL: shown([0, 1]), BINANCE: shown(ON_BINANCE), BYBIT: shown(ON_BYBIT) });
+      expect(note).toMatch(/^HL funding 0\.7 bps\/hr above Binance\/Bybit avg/);
+    });
   });
 });
 

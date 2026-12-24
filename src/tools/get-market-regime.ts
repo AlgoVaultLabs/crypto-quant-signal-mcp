@@ -1,7 +1,7 @@
 import { getAdapter } from '../lib/exchange-adapter.js';
 import { assertVenueNotRetired } from '../lib/venue-store.js';
 import { assertListed } from '../lib/venue-listing.js';
-import { answering, coinNames, type CoinNames, type Contract } from '../lib/coin-name-edge.js';
+import { answering, coinNames, type Asset, type CoinNames, type Contract } from '../lib/coin-name-edge.js';
 import { TierLimitReachedError, UpstreamRateLimitError } from '../lib/errors.js';
 import { referralCodeForKey } from '../lib/referral-store.js'; // REFERRAL-INPRODUCT-NUDGE-W1: keyed→code, keyless→null
 import { resolveAssetClass } from '../lib/underlying-type.js';
@@ -179,8 +179,7 @@ async function regimeOf(
     divergenceNote = r.divergenceNote;
     fundingByVenue = buildFundingByVenue(venueFunding);
   } else {
-    const onHl = asset?.on('HL')?.key;
-    const coinFunding = allFundings.find(f => f.coin === onHl);
+    const coinFunding = asset ? fundingInHlFeed(asset, allFundings, names) : undefined;
     const r = computeCrossVenueFundingSentiment(coinFunding, volatilityRatio);
     sentiment = r.sentiment;
     divergenceNote = r.divergenceNote;
@@ -270,6 +269,23 @@ async function regimeOf(
     // AUTH-THREE-STATE-W1 CH2 — see the note at get-trade-call.ts's return site.
     _algovault: withAuthState(meta, license),
   };
+}
+
+/**
+ * An asset's row in HL's predicted-fundings feed, found by its key on HL. The feed keeps the rows of coins HL has
+ * delisted: HL's own rate in them is a dead 0, the copies of Binance's and Bybit's are live. So an asset HL doesn't list
+ * gets those two, each from the row that carries that exchange's own key, unless HL lists another asset under the text.
+ */
+function fundingInHlFeed(asset: Asset, feed: readonly FundingData[], names: CoinNames): FundingData | undefined {
+  const rowOf = (coin: string) => feed.find(f => f.coin === coin);
+  const onHl = asset.on('HL');
+  if (onHl) return rowOf(onHl.key);
+  const copies = ([['BINANCE', 'BinPerp'], ['BYBIT', 'BybitPerp']] as const).flatMap(([exchange, venue]) => {
+    const key = asset.on(exchange)?.key;
+    if (key === undefined || names.assetOf('HL', key)) return [];
+    return rowOf(key)?.venues.filter(v => v.venue === venue) ?? [];
+  });
+  return { coin: asset.name, venues: copies };
 }
 
 /**
