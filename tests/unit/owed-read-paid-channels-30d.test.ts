@@ -215,6 +215,14 @@ describe('the anchors', { timeout: 60_000 }, () => {
     expect(OKX_TOOLS).toEqual(expect.arrayContaining(OKX));
   });
 
+  it('of the registry row are the rule, and its FAIL comes a day before it expires', () => {
+    const { reads } = JSON.parse(readFileSync(join(ROOT, 'ops/monitoring/owed-reads.json'), 'utf8')) as { reads: Array<{ id: string; script: string; expires_at: string; anchors: { judge_by: string } }> };
+    const row = reads.find(({ id }) => id === 'paid-channels-30d')!;
+    expect(READ.endsWith(`/${row.script}`), row.script).toBe(true);
+    expect(read(days(30), { anchors: row.anchors }).answer).toBe('PASS 0');
+    expect(Date.parse(row.expires_at) - Date.parse(row.anchors.judge_by)).toBe(DAY);
+  });
+
   it('that differ from the rule are refused', () => {
     const records = days(30);
     expect(read(records).answer).toBe('PASS 0');

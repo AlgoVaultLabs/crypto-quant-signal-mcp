@@ -600,6 +600,22 @@
       },
       "criteria": "Judges the listing canary's own records of the 30 days after install_at. PASS = at least 27 days with PASS or FAIL on which every exchange was read, 0 refused contracts on every record, no key paged more than twice, every new label settled or paged. FAIL = one of the last three is broken. Else INDETERMINATE, retried hourly.",
       "_expires_at_rule": "Spec OPS-ASSET-CLASS-TOTALITY-W4 CH3/CH4: install_at = the UTC time the new canary's install on signal-1 finished, read from that host's clock; not_before = install_at + 30 d; expires_at = not_before + 7 d."
+    },
+    {
+      "id": "paid-channels-30d",
+      "wave": "OPS-PAID-CHANNELS-30D-READ-W1",
+      "not_before": "2027-01-23T20:00:00Z",
+      "expires_at": "2027-06-30T00:00:00Z",
+      "script": "owed-read-paid-channels-30d.py",
+      "timeout_s": 60,
+      "anchors": {
+        "coinbase": ["get_trade_signal", "get_market_regime", "scan_trade_calls", "scan_funding_arb", "pre_trade_check", "get_support_resistance_zones"],
+        "okx": ["get_trade_call", "get_market_regime", "scan_trade_calls", "scan_funding_arb", "pre_trade_check"],
+        "clean_days": 30,
+        "judge_by": "2027-06-29T00:00:00Z"
+      },
+      "criteria": "Judges the daily paid-channels records. PASS = a clean run of 30 days (less 1 h): at its start a PASS record and all eleven tools listed (Coinbase 6, okx.ai 5); in it no tool, nor a Circle one once listed, missing in two of its site's answers in a row, and never over 7 d 1 h between PASS records. FAIL = judge_by came and no run got there. Else INDETERMINATE, retried hourly.",
+      "_expires_at_rule": "Spec OPS-PAID-CHANNELS-30D-READ-W1, step 4: a clean run cannot be full earlier than 30 d after the first daily record that lists all five okx.ai tools; no record listed them by the land, so not_before = the land's UTC time + 30 d. expires_at is fixed in the spec; judge_by = expires_at - 1 d, so that the FAIL is recorded before the row expires."
     }
   ]
 }
