@@ -6,7 +6,8 @@
  * THE FIRST RUN DECIDES FOR GOOD, because a name once given stays. So it waits until every exchange gave its list, its
  * prices and its classes, and until none has more than 5 % of its contracts without a price: BingX pauses its US stocks
  * for hours (385 of 1,294 at 04:00Z on 2026-12-23, 10 at 18:37Z), and names nobody could confirm would stay. Later runs
- * do without what is missing: names and classes come from the table then.
+ * do without what is missing: names and classes come from the table then. No run waits for all closes: a name given
+ * without them comes right in the next run that has them (all but one coin's, replayed on 2026-12-23).
  *
  * AN HOUR LIES BETWEEN TWO RUNS, counted from when the last recorded one read its prices, whatever restarts in between:
  * the rule lets go of a contract at its third price miss in a row, and that must mean three hours, not three minutes.
@@ -80,6 +81,8 @@ const CLOSES_HOURS = 78;
 const READ_AGAIN_MS = 24 * HOUR_MS;
 /** An older reading has no hour left that the rule reads. */
 const FORGET_MS = CLOSES_HOURS * HOUR_MS;
+/** How far into a run closes are asked for. One slow exchange would hold up the names of all, and the next run. */
+const CLOSES_UNTIL_MS = 45 * 60_000;
 const PAUSE_MS = 400;
 /** WEEX refuses candles that come faster than this (measured at 1.5 s on 2026-12-23). */
 const LONGER_PAUSE_MS: Partial<Record<PromotedVenueId, number>> = { WEEX: 5_000 };
@@ -95,14 +98,16 @@ const isAnswer = (err: unknown): boolean =>
 /**
  * Asks one exchange for the closes of its contracts, one at a time. Customers share the exchange's limits, so the first
  * refusal ends it for this run, and so does any other failure: we can't tell every exchange's limit code from an outage.
- * The next run goes on with the contracts that weren't asked. Returns how many it gave, and what ended it.
+ * From `until` on it asks nothing more. The next run goes on with the contracts that weren't asked. Returns how many it
+ * gave, and what ended it.
  */
 async function readFrom(
-  exchange: PromotedVenueId, contracts: readonly ContractFacts[], hour: number, closes: Job['closes'],
+  exchange: PromotedVenueId, contracts: readonly ContractFacts[], hour: number, until: number, closes: Job['closes'],
 ): Promise<{ read: number; endedBy: string | null }> {
   const askedAt = (contract: ContractFacts): number => closes.get(idOf(contract))?.askedAt ?? 0;
   let read = 0;
   for (const [i, contract] of [...contracts].sort((a, b) => askedAt(a) - askedAt(b)).entries()) {
+    if (Date.now() >= until) return { read, endedBy: `the run's ${CLOSES_UNTIL_MS / 60_000} minutes are over` };
     if (i > 0) await sleep(LONGER_PAUSE_MS[exchange] ?? PAUSE_MS);
     const reading: Reading = { askedAt: Date.now(), answered: true, closes: {} };
     try {
@@ -128,7 +133,7 @@ async function readFrom(
  * The rule needs none of a contract without a price. That one is paused, and BingX bans who keeps asking about it.
  */
 async function readCloses(
-  needed: NamingResult['needed'], contracts: ReadonlyMap<string, ContractFacts>, hour: number, closes: Job['closes'],
+  needed: NamingResult['needed'], contracts: ReadonlyMap<string, ContractFacts>, hour: number, until: number, closes: Job['closes'],
 ): Promise<{ closesRead: number; ended: string[] }> {
   const now = Date.now();
   for (const [id, { askedAt }] of closes) if (now - askedAt >= FORGET_MS) closes.delete(id);
@@ -139,7 +144,7 @@ async function readCloses(
   const results = await Promise.all(PROMOTED_VENUE_IDS.map(async (exchange) => ({
     exchange,
     ...await runAsBatch(
-      () => readFrom(exchange, due.filter((contract) => contract.exchange === exchange), hour, closes),
+      () => readFrom(exchange, due.filter((contract) => contract.exchange === exchange), hour, until, closes),
       processScopedTag('coin_names'),
     ),
   })));
@@ -237,7 +242,7 @@ async function runIfDue(j: Job): Promise<void> {
     return result;
   };
   let result = name();
-  const { closesRead, ended } = await readCloses(result.needed, contracts, hour, j.closes);
+  const { closesRead, ended } = await readCloses(result.needed, contracts, hour, ranAt + CLOSES_UNTIL_MS, j.closes);
   if (closesRead > 0) result = name();
 
   const { rows, unread, log } = result;

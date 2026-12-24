@@ -37,12 +37,13 @@ vi.mock('../../src/lib/asset-class-detection.js', async (orig) => ({
 import { _resetHyperliquidMetaCache } from '../../src/lib/adapters/hyperliquid.js';
 import { _setDetectorsForTest, FIELD_VENUES, venueRecord } from '../../src/lib/asset-class-detection.js';
 import { PROMOTED_VENUE_IDS } from '../../src/lib/capabilities.js';
-import { collectFacts } from '../../src/lib/coin-name-facts.js';
+import { collectFacts, withinReadLimit } from '../../src/lib/coin-name-facts.js';
 import type { KnownContract } from '../../src/lib/coin-name-facts.js';
 import { nameContracts } from '../../src/lib/coin-names.js';
 import type { ContractFacts } from '../../src/lib/coin-names.js';
 import { _resetAdmissionStatusCacheForTest } from '../../src/lib/exchange-universe.js';
 import { currentWeightClass } from '../../src/lib/upstream-weight-budget.js';
+import { getVenueBudget } from '../../src/lib/venue-budget-registry.js';
 
 const FIXTURES = path.resolve(import.meta.dirname, '../fixtures/coin-names');
 const RECORDED = JSON.parse(readFileSync(path.join(FIXTURES, 'lists.json'), 'utf8')) as {
@@ -286,10 +287,41 @@ describe('collectFacts — the classes', () => {
       ? new Promise<never>(() => {})
       : Promise.resolve([venueRecord(v, 'NVDAUSDT', '')]))])));
     const work = collectFacts([], classLists);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(330_000);
     const later = await work;
     expect(PROMOTED_VENUE_IDS.filter((v) => !later.classes.has(v))).toEqual(['BINANCE']);
     expect(later.classLists.named.get('BINANCE')).toEqual(classLists.named.get('BINANCE'));
+  });
+});
+
+describe('how long a read may take', () => {
+  it('is longer than our own request budget lets it wait, on every exchange', async () => {
+    const waits = PROMOTED_VENUE_IDS.map((venue) => (getVenueBudget(venue)!.budget as unknown as { maxBatchWaitMs: number }).maxBatchWaitMs);
+    expect(new Set(waits)).toEqual(new Set([300_000]));
+    vi.useFakeTimers();
+    let ended = 'not yet';
+    void withinReadLimit(new Promise(() => {})).catch((err: Error) => { ended = err.message; });
+    await vi.advanceTimersByTimeAsync(329_999);
+    expect(ended).toBe('not yet');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ended).toBe('no answer in 330 s');
+  });
+
+  it('a list, a price page and a list of classes that take 200 seconds count', async () => {
+    vi.useFakeTimers();
+    const later = <T>(value: () => T): Promise<T> => new Promise((resolve) => { setTimeout(() => resolve(value()), 200_000); });
+    const slow = ['api.bitget.com/api/v2/mix/market/contracts', 'whitebit.com/api/v4/public/futures'];
+    net.answer = (url, body) => (slow.some((part) => url.includes(part)) ? later(() => answer(url, body)) : answer(url, body));
+    _setDetectorsForTest(Object.fromEntries(FIELD_VENUES.map((v) => {
+      const list = () => [venueRecord(v, 'NVDAUSDT', '')];
+      return [v, async () => (v === 'OKX' ? later(list) : list())];
+    })));
+    const work = collectFacts([]);
+    await vi.advanceTimersByTimeAsync(600_000);
+    const { contracts, lists, prices, classes, failures } = await work;
+    expect(Object.fromEntries(failures)).toEqual({});
+    expect([lists.size, prices.size, classes.size]).toEqual([15, 15, 15]);
+    expect(on(contracts, 'BITGET').length).toBeGreaterThan(0);
   });
 });
 
@@ -347,14 +379,14 @@ describe('collectFacts — what can\'t be read now', () => {
     expect(await btc([])).toEqual({ OKX: 'UNKNOWN', HTX: null });
   });
 
-  it('an old list is no list, and an exchange that never answers holds nobody up for more than 30 seconds a read', async () => {
+  it('an old list is no list, and an exchange that never answers holds nobody up for more than 330 seconds a read', async () => {
     vi.useFakeTimers({ now: Date.parse('2026-12-23T12:00:00Z') });
     const known = remembered((await collectFacts([])).contracts);
     vi.setSystemTime(Date.now() + 60 * 60_000);
     net.answer = (url, body) => (url.includes('mexc.com') ? new Promise(() => {}) : answer(url, body));
     down = ['api.bitget.com/api/v2/mix/market/contracts', 'hyperliquid.xyz'];
     const work = collectFacts(known);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(2 * 330_000);
     const { contracts, lists, prices } = await work;
     expect(PROMOTED_VENUE_IDS.filter((v) => !lists.has(v))).toEqual(['HL', 'BITGET', 'MEXC']);
     expect(PROMOTED_VENUE_IDS.filter((v) => !prices.has(v))).toEqual(['HL', 'MEXC']);

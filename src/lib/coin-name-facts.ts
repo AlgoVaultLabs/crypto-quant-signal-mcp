@@ -81,8 +81,9 @@ const shownNames = (venue: ListedVenue, fields: StatusFields): string[] => (SHOW
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** How long one read may take. The transport's own timeout ends when the headers arrive. */
-const READ_LIMIT_MS = 30_000;
+/** How long one read may take. As batch work it can wait minutes for request budget, and the budget gives up after 300 s
+ *  itself. This ends an answer that never comes: the transport's own timeout ends when the headers arrive. */
+const READ_LIMIT_MS = 330_000;
 
 export async function withinReadLimit<T>(work: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;

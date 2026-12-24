@@ -524,6 +524,56 @@ describe('the closes', () => {
     expect(moved(names(await loadNames()), EXPECTED_NAMES)).toEqual([]);
   });
 
+  describe('of an exchange that takes its time', () => {
+    beforeEach(() => {
+      vi.useRealTimers();
+      // The database's pool has set timers of its own by now, and must still be able to clear them.
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: START, shouldClearNativeTimers: true });
+    });
+
+    it('count after 200 seconds; one that never comes ends its exchange for this run, and no other', async () => {
+      net.candles = async (exchange, key) => {
+        if (exchange === 'ASTER' && askedOf('ASTER').length === 1) await vi.advanceTimersByTimeAsync(200_000);
+        if (exchange === 'ASTER' && askedOf('ASTER').length === 2) {
+          await vi.advanceTimersByTimeAsync(400_000);
+          return new Promise<never>(() => {});
+        }
+        return recordedCandles(exchange, key);
+      };
+      await runAt(0);
+      expect(askedOf('ASTER')).toHaveLength(2);
+      expect(askedOf('BINGX')).toHaveLength(191);
+      expect(await records()).toHaveLength(1);
+      expect(said.at(-1)!.match(/\w+ \(reads ended.*?\)/g)).toEqual(['ASTER (reads ended: no answer in 330 s)']);
+    });
+
+    it('stop 45 minutes into the run; it is stored, and the next one asks for the rest', async () => {
+      net.collect = () => { vi.setSystemTime(Date.now() + 10 * 60_000); };
+      net.candles = async (exchange, key) => {
+        if (exchange === 'WEEX') await vi.advanceTimersByTimeAsync(100_000);
+        return recordedCandles(exchange, key);
+      };
+      await runAt(0);
+      const first = askedOf('WEEX');
+      expect(first).toHaveLength(21); // 10 minutes for the facts, then one every 100 seconds
+      expect(askedOf('BINGX')).toHaveLength(191);
+      const { unread } = await lastRecord();
+      expect(unread).toBeGreaterThan(WITHOUT_CLOSES);
+      expect(said.at(-1)).toContain(`${unread} questions unread`);
+      expect(said.at(-1)!.match(/\w+ \(reads ended.*?\)/g)).toEqual(['WEEX (reads ended: the run\'s 45 minutes are over)']);
+
+      net.candles = async (exchange, key) => recordedCandles(exchange, key);
+      await runAt(1);
+      const later = askedOf('WEEX').slice(21);
+      expect(later.filter((key) => first.includes(key))).toEqual([]);
+      const { needed } = rule.results.at(-1)!;
+      const open = needed.filter(([on]) => on === 'WEEX').map(([on, symbol]) => DAY.find((c) => c.exchange === on && c.symbol === symbol)!.key);
+      expect(open.length).toBeGreaterThan(21);
+      expect(open.filter((key) => !askedOf('WEEX').includes(key))).toEqual([]);
+      expect(moved(names(await loadNames()), EXPECTED_NAMES)).toEqual([]);
+    });
+  });
+
   it.each([
     ['closed', () => new VenueMarketClosedError({ venue: 'X', coin: 'X', symbol: 'X', source: 'in_band' } as never)],
     ['refused', () => new VenueSymbolRefusedError('X', 1, 'no such symbol')],
