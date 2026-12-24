@@ -535,7 +535,7 @@ describe('the closes', () => {
       net.candles = async (exchange, key) => {
         if (exchange === 'ASTER' && askedOf('ASTER').length === 1) await vi.advanceTimersByTimeAsync(200_000);
         if (exchange === 'ASTER' && askedOf('ASTER').length === 2) {
-          await vi.advanceTimersByTimeAsync(400_000);
+          await vi.advanceTimersByTimeAsync(330_000);
           return new Promise<never>(() => {});
         }
         return recordedCandles(exchange, key);
