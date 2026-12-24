@@ -2323,7 +2323,7 @@
       ],
       "criticality": "medium",
       "install_state": "installed",
-      "sha256": "a33f0ec8ad087be8bce4aff5b0647aac1d3c46c8d9cd9c1a62507bffc3be3196",
+      "sha256": "dfda4cf54c168dc05d215793725e04f6f15e3c3a58f082bdc9fc32119755b3bf",
       "alert_ids": [],
       "exempt_consumers": null,
       "owner_wave": "OPS-ALERT-RECOVERY-NOTICE-W1",
@@ -4249,7 +4249,7 @@
       "schedule": null,
       "invoked_by": "ops/scripts/monitoring-results-sync.sh (page leg, CLAUDE.md execution-flow step 6); also runnable standalone",
       "install_state": "installed",
-      "sha256": "1f8ae69c5c19fdb364a5aa21b32e9a6cf98acf4615aac981c716d39319c966df",
+      "sha256": "7b95906e4cb1ee7b96db7a1ac04388e4aa07aad528a0bf00e552cce9ef30f053",
       "owner_wave": "OPS-PAID-CHANNELS-REPORT-W1",
       "repo_resident": true,
       "notes": "Draws '<vault>/Claude files/paid-channels-report.md' from the vault's canary-results.jsonl: the newest record of paid-channels-report in full, then a row for each ISO week. No network, no host. PAID_CHANNELS_PAGE_VERDICT=PASS|FAIL|INDETERMINATE, exit 0/1/3; INDETERMINATE when there is no record or the newest is 48 hours old."
