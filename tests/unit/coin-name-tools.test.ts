@@ -13,6 +13,15 @@ import { gunzipSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const NOW = Date.parse('2026-12-23T18:20:00Z');
+/**
+ * AC 2.3 reads back every stored row, so this file's database is its own: SQLite, on the Postgres lane too, where all
+ * test files share one. Unset before the imports, because the table texts choose their engine as they load.
+ */
+const sharedDatabase = vi.hoisted(() => {
+  const url = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  return url;
+});
 const world = vi.hoisted(() => ({
   /** `exchange|key` → symbol. */
   symbols: new Map<string, string>(),
@@ -125,6 +134,7 @@ beforeAll(() => {
 afterAll(() => {
   closeDb();
   delete process.env.PERFORMANCE_DB_PATH;
+  if (sharedDatabase !== undefined) process.env.DATABASE_URL = sharedDatabase;
   rmSync(home, { recursive: true, force: true });
 });
 beforeEach(() => {
