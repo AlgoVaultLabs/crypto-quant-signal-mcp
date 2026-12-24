@@ -8,7 +8,7 @@
  * goes through the same rule as the rest.
  *
  * PURE. The caller brings the lists, prices, hourly closes and last hour's rows; the answer depends on nothing else,
- * the order of the lists included. Nothing calls this module yet: the hourly job that feeds it comes next.
+ * the order of the lists included. `coin-name-job.ts` feeds it once an hour, and `coin-name-edge.ts` answers from its rows.
  *
  * THE RULE, once an hour over all contracts:
  *
@@ -850,10 +850,14 @@ export function nameContracts(input: NamingInput): NamingResult {
 
 declare const COIN_NAME: unique symbol;
 /**
- * A name a customer may read. Only `NameBook.nameOf` makes one, so an exchange's raw symbol doesn't compile where a
- * `CoinName` is asked for. An `any` slips every brand.
+ * A name a customer may read. Only `NameBook.nameOf`, the door around it (`coin-name-edge.ts`) and `asCoinName` make
+ * one, so an exchange's raw symbol doesn't compile where a `CoinName` is asked for. An `any` slips every brand.
  */
 export type CoinName = string & { readonly [COIN_NAME]: true };
+
+/** Text that is shown as a name though no look-up gave it: a contract without one, or a name read back from an answer of
+ *  our own. */
+export const asCoinName = (text: string): CoinName => text as CoinName;
 
 export type Found =
   | { row: NameRow; how: 'name' | 'asset' | 'old name' | "another exchange's name" }
@@ -867,7 +871,7 @@ export class NameBook {
   private readonly byContractName = new Map<string, NameRow>();
   /** The symbol behind a name we sent before: a key, a direct call's name, a former name. */
   private readonly byOldName = new Map<string, string>();
-  /** Asset to exchange to its contract there, the smallest unit first. */
+  /** Asset to exchange to its contract there: of two, the one with the asset's name, else the smaller unit. */
   private readonly byAsset = new Map<string, Map<string, NameRow>>();
   private readonly assetsByName = new Map<string, Set<string>>();
   /** Every other name any exchange has used for an asset. */
@@ -875,7 +879,8 @@ export class NameBook {
 
   constructor(rows: readonly NameRow[]) {
     for (const row of rows) this.bySymbol.set(at(row.exchange, row.symbol), row);
-    const inOrder = sortedBy(rows, ({ unit, name, exchange, symbol }) => [unit, name === null, exchangeRank(exchange), exchange, symbol]);
+    const inOrder = sortedBy(rows, ({ unit, name, assetName, exchange, symbol }) =>
+      [!name || name !== assetName, unit, name === null, exchangeRank(exchange), exchange, symbol]);
     for (const row of inOrder) this.add(row);
   }
 
@@ -892,9 +897,19 @@ export class NameBook {
     for (const name of [...sentBefore, ...row.listed]) addTo(this.assetsByAlias, name, asset);
   }
 
-  /** The usual name of the contract our stored calls know as `key`. */
+  /** The contract our stored calls know as `key`. */
+  rowOf(exchange: ExchangeId, key: string): NameRow | undefined {
+    return this.byKey.get(at(exchange, typedText(key)));
+  }
+
+  /** Its usual name. */
   nameOf(exchange: ExchangeId, key: string): CoinName | null {
-    return (this.byKey.get(at(exchange, typedText(key)))?.name ?? null) as CoinName | null;
+    return (this.rowOf(exchange, key)?.name ?? null) as CoinName | null;
+  }
+
+  /** An asset's contract on each exchange that has one. */
+  contractsOf(asset: string): ReadonlyMap<string, NameRow> {
+    return this.byAsset.get(asset) ?? new Map<string, NameRow>();
   }
 
   /** The contract a caller means on `exchange`: the usual name wins over an old one, and that over another exchange's. */
@@ -904,7 +919,7 @@ export class NameBook {
     const named = this.byContractName.get(at(exchange, plain));
     if (named) return { row: named, how: 'name' };
 
-    const assets = this.assetsNamed(plain);
+    const assets = this.assetsNamed(text);
     for (const asset of assets) {
       const row = this.byAsset.get(asset)?.get(exchange);
       if (row) return { row, how: 'asset' };
@@ -922,8 +937,9 @@ export class NameBook {
     return { row: null, exchanges: sortedBy(new Set(holders), (holder) => [holder]) };
   }
 
-  /** By the usual name, with or without a lot: 1000PEPE asks for PEPE. */
-  private assetsNamed(plain: string): string[] {
+  /** The assets of that usual name, with or without a lot: 1000PEPE asks for PEPE. */
+  assetsNamed(text: string): string[] {
+    const plain = plainName(text);
     if (!plain) return [];
     return [...(this.assetsByName.get(plain) ?? this.assetsByName.get(readLabel(plain).name) ?? [])];
   }

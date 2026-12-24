@@ -23,6 +23,7 @@ vi.mock('../../src/lib/performance-db.js', async (orig) => {
   };
 });
 
+import { _useCoinNamesForTest, coinNames } from '../../src/lib/coin-name-edge.js';
 import { createCoinNameTables, lastRunAt, loadNames, recordRun, storeNames } from '../../src/lib/coin-name-store.js';
 import type { RunRecord, StoredName } from '../../src/lib/coin-name-store.js';
 import { dbExec, dbQuery } from '../../src/lib/performance-db.js';
@@ -140,5 +141,24 @@ describe('coin_name_runs', () => {
       closes_read: 297, from_table: '["KUCOIN"]', log: '[["tie","A","B"]]', rule_ms: 180,
     });
     await expect(recordRun(RUN)).rejects.toThrow();
+  });
+});
+
+describe('what the tools read (OPS-COIN-NAMES-W3)', () => {
+  it('is the last finished run, the contracts that left included, and nothing before one is recorded', async () => {
+    vi.stubEnv('COIN_NAMES', 'on');
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await storeNames([], [
+      named('HL', 'xyz:CL', { key: 'CL', name: 'CLX', assetName: 'CLX', former: ['OILX'] }),
+      named('HL', 'OLD', { name: 'GONE', assetName: 'GONE', leftHour: 499_450 }),
+    ]);
+    expect((await coinNames()).nameOf('HL', 'CL')).toBe('CL');
+    _useCoinNamesForTest(null);
+    await recordRun(RUN);
+    const names = await coinNames();
+    expect([names.nameOf('HL', 'CL'), names.find('HL', 'OILX').key, names.nameOf('HL', 'OLD')]).toEqual(['CLX', 'CL', 'GONE']);
+    _useCoinNamesForTest(null);
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 });
