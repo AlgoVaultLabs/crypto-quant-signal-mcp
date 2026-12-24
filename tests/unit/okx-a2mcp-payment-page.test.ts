@@ -636,6 +636,8 @@ describe('AC3.2 — a settle OKX is slow to confirm', () => {
   const silent = () => new Promise(() => {});
   const statusReads = () => asked.filter((endpoint) => endpoint === 'settle/status').length;
   const timedOut = (transaction: string) => () => ({ success: false, status: 'timeout', transaction, network: 'eip155:196' });
+  /** OKX's own example of a transaction that is not in its records. */
+  const NOT_FOUND = { success: false, errorReason: 'not_found', errorMessage: `Transaction not found for txHash: ${TX}`, payer: null, transaction: null, network: null, status: null };
   beforeEach(() => {
     // Sockets, and whatever else a request needs, stay on the real clock.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -677,6 +679,29 @@ describe('AC3.2 — a settle OKX is slow to confirm', () => {
     const { paid } = await paying('POST');
     expect((await paid).status).toBe(402);
     expect([statusReads(), counted()]).toEqual([1, [refusal('okx_settle_failed', 'payment', value)]]);
+  });
+
+  it.each<[string, unknown, number, Page, Page[]]>([
+    ['confirmed', { success: true, status: 'success' }, 200, { tool: 'get_trade_signal', ran: true }, []],
+    ['failed', { success: false, status: 'failed', errorReason: 'transaction_reverted' }, 402, {}, [refusal('okx_settle_failed', 'payment', 'transaction_reverted')]],
+  ])('not in its records yet, then %s: the read at 3 seconds decides', async (_how, later, status, body, refusals) => {
+    okx['settle/status'] = () => (statusReads() === 1 ? NOT_FOUND : later);
+    const { paid } = await paying('POST');
+    await vi.advanceTimersByTimeAsync(3_000);
+    const answer = await paid;
+    expect([answer.status, answer.body]).toEqual([status, body]);
+    expect([statusReads(), counted()]).toEqual([2, refusals]);
+  });
+
+  it.each(BOTH)('%s: never in its records, it is refused and counted after the read at 9 seconds', async (method) => {
+    okx['settle/status'] = () => NOT_FOUND;
+    const { paid } = await paying(method);
+    await vi.advanceTimersByTimeAsync(8_999);
+    expect([statusReads(), counted()]).toEqual([3, []]);
+    await vi.advanceTimersByTimeAsync(1);
+    const { status, body } = await paid;
+    expect({ status, body }).toEqual({ status: 402, body: {} });
+    expect([statusReads(), counted()]).toEqual([4, [refusal('okx_settle_failed', 'payment', 'not_found')]]);
   });
 
   it.each(BOTH)('%s: a free test that reads the same is served at once', async (method) => {

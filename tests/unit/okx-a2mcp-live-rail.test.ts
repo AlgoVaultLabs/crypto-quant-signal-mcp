@@ -280,6 +280,9 @@ describe('SamplingAwareFacilitator — one status call asks until OKX says succe
   const TX = `0x${'ab'.repeat(32)}`;
   const SUCCESS = { success: true, status: 'success', transaction: TX };
   const PENDING = { success: true, status: 'pending', transaction: TX };
+  /** OKX's own example of a transaction that is not in its records. */
+  const NOT_FOUND = { success: false, errorReason: 'not_found', errorMessage: `Transaction not found for txHash: ${TX}`, payer: null, transaction: null, network: null, status: null };
+  const REVERTED = { success: false, status: 'failed', errorReason: 'transaction_reverted' };
   const TIME_UP = 'no settle status within 10000 ms';
   type Read = () => unknown;
   const silent: Read = () => new Promise(() => {});
@@ -304,6 +307,11 @@ describe('SamplingAwareFacilitator — one status call asks until OKX says succe
     ['an empty answer, then success', [says(null), says(undefined), says('ok'), says(SUCCESS)], [0, 3_000, 6_000, 9_000], 9_000, SUCCESS],
     ['failed, however `success` reads', [says({ success: true, status: 'failed', errorReason: 'insufficient_funds' })], [0], 0, { success: false, status: 'failed', errorReason: 'insufficient_funds' }],
     ['failed without a status', [says({ success: false })], [0], 0, { success: false }],
+    ['failed without a status, for a reason', [says({ success: false, errorReason: 'expired' })], [0], 0, { success: false, errorReason: 'expired' }],
+    ['not found, then success', [says(NOT_FOUND), says(SUCCESS)], [0, 3_000], 3_000, SUCCESS],
+    ['not found, then failed', [says(NOT_FOUND), says(REVERTED)], [0, 3_000], 3_000, REVERTED],
+    ['failed, though the reason is not_found', [says({ ...NOT_FOUND, status: 'failed' })], [0], 0, { ...NOT_FOUND, status: 'failed' }],
+    ['only not found: its last answer', [says(NOT_FOUND), says(NOT_FOUND), says(NOT_FOUND), says(NOT_FOUND)], [0, 3_000, 6_000, 9_000], 9_000, NOT_FOUND],
     ['only pending: its last answer', [says(PENDING), says(PENDING), says(PENDING), says(PENDING)], [0, 3_000, 6_000, 9_000], 9_000, PENDING],
     ['only failures: the last one', [failing, failing, failing, failing], [0, 3_000, 6_000, 9_000], 9_000, 'OKX getSettleStatus failed: 500'],
   ])('%s', async (_what, reads, askedAt, endedAt, end) => {

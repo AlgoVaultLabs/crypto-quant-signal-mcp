@@ -298,7 +298,7 @@ function sentPayment(adapter: HTTPAdapter): unknown {
 }
 
 /**
- * What OKX said of a settle that had timed out, when it said the settle failed: its reason, or null for none. The SDK drops
+ * Why a settle that had timed out didn't go through, by OKX's last word on it: its reason, or null for none. The SDK drops
  * the reason, so the facilitator leaves it here for the resource server that asked. Each settle has its own.
  */
 const lateSettle = new AsyncLocalStorage<{ failed?: string | null }>();
@@ -649,8 +649,13 @@ type SettleStatus = Awaited<ReturnType<OkxFacilitatorLike['getSettleStatus']>>;
 export const SETTLE_STATUS_READ_LIMIT_MS = 3_000;
 const SETTLE_STATUS_WAIT_MS = 10_000;
 
+/** OKX has no record of the transaction. It also says so of one it doesn't know yet, so this ends nothing by itself. */
+const notFound = (answer: SettleStatus | null | undefined): boolean =>
+  answer?.errorReason === 'not_found' && answer.status == null;
+
 /** How a settle ended, by one status answer. `undefined`: the answer doesn't say yet. */
 function endOf(answer: SettleStatus | null | undefined): 'success' | 'failed' | undefined {
+  if (notFound(answer)) return undefined;
   if (answer?.status === 'failed' || (answer?.success === false && answer.status == null)) return 'failed';
   return answer?.success === true && answer.status === 'success' ? 'success' : undefined;
 }
@@ -709,7 +714,8 @@ export class SamplingAwareFacilitator implements OkxFacilitatorLike {
         for (let at = every; at < wait; at += every) timers.push(setTimeout(read, at));
         timers.push(setTimeout(() => reject(new Error(`no settle status within ${wait} ms`)), wait));
       });
-      if (endOf(answer) !== 'failed') return answer;
+      // Not found to the end is a failure like any other, and keeps its reason.
+      if (endOf(answer) !== 'failed' && !notFound(answer)) return answer;
       if (late) late.failed = answer.errorReason ?? null;
       // `success` is the field the SDK reads first.
       return { ...answer, success: false };
