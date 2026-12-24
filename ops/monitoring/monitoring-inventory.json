@@ -4179,12 +4179,15 @@
       "criticality": "load-bearing",
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
-      "install_state": "pending",
-      "pending_since": "2026-12-24",
+      "install_state": "installed",
       "sha256": "d51f1cebf3ed126d39318817375aa76609a2eae84b1c93deebbfe06fb5969043",
       "alert_ids": [],
       "owner_wave": "OPS-PAID-CHANNELS-30D-READ-W1",
-      "notes": "Registry id paid-channels-30d (arc ARC-PAID-CHANNELS, T8). Were our paid channels clean for 30 days in a row? It reads the records of paid-channels-report.sh (/var/lib/algovault-monitoring/paid-channels-report.jsonl; PAID_CHANNELS_RECORDS replaces the file) and fetches nothing. PASS = a run whose first and last PASS records are 30 days apart, less 1 hour: it starts at a PASS record that lists Coinbase's six tools and okx.ai's five, and ends when a tool is not listed in two of its site's answers in a row (a Circle tool counts from the first record that lists it) or when more than 7 days and 1 hour pass between two PASS records. A site that gave no answer is never \"not listed\"; OKX's review of our agent is, though the daily report pages nobody for it. FAIL = judge_by came and no run got there; else INDETERMINATE. The bar lives here; a registry row with other tools, other days or any further anchor is refused. Self-test floor 56; tests/unit/owed-read-paid-channels-30d.test.ts runs it, and on records made by the shipped judge(). Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row and the test that reads it, then move this file aside; its marker stays as evidence."
+      "notes": "Registry id paid-channels-30d (arc ARC-PAID-CHANNELS, T8). Were our paid channels clean for 30 days in a row? It reads the records of paid-channels-report.sh (/var/lib/algovault-monitoring/paid-channels-report.jsonl; PAID_CHANNELS_RECORDS replaces the file) and fetches nothing. PASS = a run whose first and last PASS records are 30 days apart, less 1 hour: it starts at a PASS record that lists Coinbase's six tools and okx.ai's five, and ends when a tool is not listed in two of its site's answers in a row (a Circle tool counts from the first record that lists it) or when more than 7 days and 1 hour pass between two PASS records. A site that gave no answer is never \"not listed\"; OKX's review of our agent is, though the daily report pages nobody for it. FAIL = judge_by came and no run got there; else INDETERMINATE. The bar lives here; a registry row with other tools, other days or any further anchor is refused. Self-test floor 56; tests/unit/owed-read-paid-channels-30d.test.ts runs it, and on records made by the shipped judge(). Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row and the test that reads it, then move this file aside; its marker stays as evidence.",
+      "first_install": {
+        "at": "20261224T192132Z",
+        "by": "ops/scripts/install-monitoring-artifact.sh"
+      }
     },
     {
       "id": "owed-read-tg-check-60d",
