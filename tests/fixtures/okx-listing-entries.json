@@ -1,0 +1,425 @@
+[
+ {
+  "serviceType": "A2MCP",
+  "serviceName": "Perp Trade-Call Verdict",
+  "serviceDescription": "Returns a composite BUY / SELL / HOLD verdict for a perpetual-futures market across major CEX and perp-DEX venues, with a 0–100 confidence score, market regime, live price, and multi-factor reasoning (funding-rate, open-interest change, 24h volume, trend persistence, breakout state). Read-only, informational only. Use when an agent needs a single verdict for one market.",
+  "fee": "0.02",
+  "endpoint": "https://api.algovault.com/a2mcp/get_trade_call",
+  "reqType": "HTTP",
+  "method": "POST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "coin": {
+     "type": "string",
+     "maxLength": 20,
+     "description": "Asset symbol, e.g. BTC, ETH, SOL, XRP.",
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,31}$"
+    },
+    "timeframe": {
+     "type": "string",
+     "enum": [
+      "1m",
+      "3m",
+      "5m",
+      "15m",
+      "30m",
+      "1h",
+      "2h",
+      "4h",
+      "8h",
+      "12h",
+      "1d"
+     ],
+     "default": "15m",
+     "description": "Candle timeframe for the verdict."
+    },
+    "exchange": {
+     "type": "string",
+     "enum": [
+      "HL",
+      "BINANCE",
+      "BYBIT",
+      "OKX",
+      "BITGET",
+      "ASTER",
+      "BINGX",
+      "GATE",
+      "HTX",
+      "KUCOIN",
+      "MEXC",
+      "PHEMEX",
+      "WHITEBIT",
+      "XT",
+      "WEEX"
+     ],
+     "default": "BINANCE",
+     "description": "Derivatives venue to evaluate."
+    },
+    "includeReasoning": {
+     "type": "boolean",
+     "default": true,
+     "description": "Include human-readable reasoning."
+    }
+   },
+   "required": [
+    "coin"
+   ],
+   "additionalProperties": false
+  },
+  "reqExample": "{\"coin\":\"BTC\",\"timeframe\":\"4h\",\"exchange\":\"BINANCE\",\"includeReasoning\":true}"
+ },
+ {
+  "serviceType": "A2MCP",
+  "serviceName": "Market Regime Read",
+  "serviceDescription": "Returns a market-regime classification for a perpetual-futures market — the regime (e.g. TRENDING_UP / TRENDING_DOWN / RANGING) with a 0–100 confidence, ADX-based trend metrics (strength, slope), volatility state, price structure, and cross-venue funding sentiment — plus a plain-language summary of the regime. Read-only classifier, informational only. Use when an agent needs regime context before acting.",
+  "fee": "0.02",
+  "endpoint": "https://api.algovault.com/a2mcp/get_market_regime",
+  "reqType": "HTTP",
+  "method": "POST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "coin": {
+     "type": "string",
+     "maxLength": 20,
+     "description": "Asset symbol, e.g. BTC, ETH, SOL.",
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,31}$"
+    },
+    "timeframe": {
+     "type": "string",
+     "enum": [
+      "15m",
+      "1h",
+      "4h",
+      "1d"
+     ],
+     "default": "4h",
+     "description": "Candle timeframe for regime classification."
+    },
+    "exchange": {
+     "type": "string",
+     "enum": [
+      "HL",
+      "BINANCE",
+      "BYBIT",
+      "OKX",
+      "BITGET",
+      "ASTER",
+      "BINGX",
+      "GATE",
+      "HTX",
+      "KUCOIN",
+      "MEXC",
+      "PHEMEX",
+      "WHITEBIT",
+      "XT",
+      "WEEX"
+     ],
+     "default": "HL",
+     "description": "Derivatives venue to evaluate."
+    }
+   },
+   "required": [
+    "coin"
+   ],
+   "additionalProperties": false
+  },
+  "reqExample": "{\"coin\":\"BTC\",\"timeframe\":\"4h\",\"exchange\":\"BINANCE\"}"
+ },
+ {
+  "serviceType": "A2MCP",
+  "serviceName": "Multi-Asset Trade-Call Scan",
+  "serviceDescription": "Returns the actionable BUY / SELL trade calls across the top-N perpetual-futures markets by open interest on a venue — each with a 0–100 confidence and the current market regime — so an agent can scan the whole board in one call instead of polling symbols one-by-one. HOLD markets are excluded by default. Read-only market scan, informational only. Use when an agent wants the best setups across many markets at once.",
+  "fee": "0.02",
+  "endpoint": "https://api.algovault.com/a2mcp/scan_trade_calls",
+  "reqType": "HTTP",
+  "method": "POST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "topN": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100,
+     "default": 20,
+     "description": "How many top-open-interest markets to scan (1–100)."
+    },
+    "timeframe": {
+     "type": "string",
+     "enum": [
+      "1m",
+      "3m",
+      "5m",
+      "15m",
+      "30m",
+      "1h",
+      "2h",
+      "4h",
+      "8h",
+      "12h",
+      "1d"
+     ],
+     "default": "15m",
+     "description": "Candle timeframe for each verdict."
+    },
+    "exchange": {
+     "type": "string",
+     "enum": [
+      "HL",
+      "BINANCE",
+      "BYBIT",
+      "OKX",
+      "BITGET",
+      "ASTER",
+      "BINGX",
+      "GATE",
+      "HTX",
+      "KUCOIN",
+      "MEXC",
+      "PHEMEX",
+      "WHITEBIT",
+      "XT",
+      "WEEX"
+     ],
+     "default": "BINANCE",
+     "description": "Promoted derivatives venue to scan."
+    },
+    "minConfidence": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 100,
+     "description": "Drop non-HOLD calls below this confidence (0–100)."
+    },
+    "includeHolds": {
+     "type": "boolean",
+     "default": false,
+     "description": "Append HOLD markets after the actionable calls."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100,
+     "default": 10,
+     "description": "Maximum ranked calls to return (1–100)."
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "reqExample": "{\"topN\":25,\"timeframe\":\"1h\",\"exchange\":\"BINANCE\",\"limit\":10}"
+ },
+ {
+  "serviceType": "A2MCP",
+  "serviceName": "Funding-Rate Spread Scan",
+  "serviceDescription": "Returns a ranked list of cross-venue funding-rate arbitrage opportunities: in one call it scans hundreds of perpetual-futures pairs and surfaces those whose funding spread between venues exceeds a caller-set basis-point threshold. Each returns the per-venue funding rates, the best long/short venue pair, the spread in bps, the annualized capture, a conviction grade, and the next funding times. Read-only, informational only. Use when an agent is hunting market-neutral funding spreads.",
+  "fee": "0.01",
+  "endpoint": "https://api.algovault.com/a2mcp/scan_funding_arb",
+  "reqType": "HTTP",
+  "method": "POST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "minSpreadBps": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 10000,
+     "default": 5,
+     "description": "Minimum funding spread to report, in basis points (0–10000)."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 200,
+     "default": 10,
+     "description": "Maximum ranked opportunities to return (1–200)."
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "reqExample": "{\"minSpreadBps\":5,\"limit\":10}"
+ },
+ {
+  "serviceType": "A2MCP",
+  "serviceName": "Pre-Trade Check",
+  "serviceDescription": "Pre-trade check of a perpetual-futures order against the caller's own rules: each rule passes or fails with its numbers, then GO / CAUTION / WAIT with machine-readable reasons. Adds isolated liquidation distance per venue and whether it hits before the stop, fees, accuracy needed to break even over the hold, funding by venue and the market regime. Informational only: places no orders and holds no funds.",
+  "fee": "0.02",
+  "endpoint": "https://api.algovault.com/a2mcp/pre_trade_check",
+  "reqType": "HTTP",
+  "method": "POST",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "coin": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 20,
+     "description": "Asset symbol, e.g. BTC, ETH, SOL.",
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,31}$"
+    },
+    "side": {
+     "type": "string",
+     "enum": [
+      "long",
+      "short"
+     ],
+     "description": "Direction of the order you intend to place: long or short."
+    },
+    "sizeUsd": {
+     "type": "number",
+     "maximum": 100000000,
+     "exclusiveMinimum": 0,
+     "description": "Order notional in USD, e.g. 10000."
+    },
+    "holdHours": {
+     "type": "number",
+     "minimum": 0.25,
+     "maximum": 720,
+     "default": 8,
+     "description": "Expected holding time in hours (default 8); sets the funding cost window."
+    },
+    "timeframe": {
+     "type": "string",
+     "enum": [
+      "1h",
+      "4h",
+      "1d"
+     ],
+     "default": "4h",
+     "description": "Market-regime timeframe: 1h, 4h or 1d (default 4h)."
+    },
+    "exchanges": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "HL",
+       "BINANCE",
+       "BYBIT",
+       "OKX",
+       "BITGET",
+       "ASTER",
+       "BINGX",
+       "GATE",
+       "HTX",
+       "KUCOIN",
+       "MEXC",
+       "PHEMEX",
+       "WHITEBIT",
+       "XT",
+       "WEEX"
+      ]
+     },
+     "minItems": 1,
+     "maxItems": 15,
+     "uniqueItems": true,
+     "description": "Only compare these venues (default: every supported venue)."
+    },
+    "leverage": {
+     "type": "number",
+     "minimum": 1,
+     "maximum": 200,
+     "description": "Isolated leverage you will use, e.g. 10. Enables the liquidation checks."
+    },
+    "stopPct": {
+     "type": "number",
+     "minimum": 0.01,
+     "maximum": 50,
+     "description": "Stop-loss distance from entry in percent, e.g. 2."
+    },
+    "targetPct": {
+     "type": "number",
+     "minimum": 0.01,
+     "maximum": 1000,
+     "description": "Target distance from entry in percent, e.g. 4."
+    },
+    "equityUsd": {
+     "type": "number",
+     "maximum": 10000000000,
+     "exclusiveMinimum": 0,
+     "description": "Account equity in USD. Enables the percent-of-equity rules."
+    },
+    "orderType": {
+     "type": "string",
+     "enum": [
+      "market",
+      "limit"
+     ],
+     "default": "market",
+     "description": "market (taker entry) or limit (maker entry). Default market."
+    },
+    "rules": {
+     "type": "object",
+     "properties": {
+      "maxLeverage": {
+       "type": "number",
+       "minimum": 1,
+       "maximum": 200,
+       "description": "Highest leverage you allow."
+      },
+      "noLiqBeforeStop": {
+       "type": "boolean",
+       "description": "Fail if liquidation would come before your stop. Default on."
+      },
+      "minLiqDistanceSigma": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 50,
+       "description": "Liquidation at least this many hold-period volatilities away."
+      },
+      "maxLossAtStopPctEquity": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 100,
+       "description": "Most equity, in percent, you accept losing at your stop."
+      },
+      "maxDailyMovePctEquity": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 100,
+       "description": "Largest equity swing, in percent, from a one-sigma daily move."
+      },
+      "maxRoundTripBps": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1000,
+       "description": "Highest round trip in fees plus spread, in bps."
+      },
+      "maxAccuracyNeededPct": {
+       "type": "number",
+       "minimum": 50,
+       "maximum": 100,
+       "description": "Highest direction accuracy, in percent, needed to break even."
+      },
+      "maxFundingBps": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 10000,
+       "description": "Highest funding over the hold, in bps. Default 10."
+      },
+      "maxSizePctOf24hVolume": {
+       "type": "number",
+       "maximum": 100,
+       "exclusiveMinimum": 0,
+       "description": "Largest order as a percent of a venue's 24h volume. Default 0.1."
+      },
+      "regimeCheck": {
+       "type": "boolean",
+       "description": "Flag a regime against your side. Default on."
+      }
+     },
+     "additionalProperties": false,
+     "description": "Your rules, each key optional. Saved rules apply too; a failed one returns WAIT."
+    }
+   },
+   "required": [
+    "coin",
+    "side",
+    "sizeUsd"
+   ],
+   "additionalProperties": false
+  },
+  "reqExample": "{\"coin\":\"BTC\",\"side\":\"long\",\"sizeUsd\":10000,\"holdHours\":8}"
+ }
+]
