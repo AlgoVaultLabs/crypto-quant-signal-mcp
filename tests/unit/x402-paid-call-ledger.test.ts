@@ -108,6 +108,8 @@ interface Row {
 let dir = '';
 let server: Server | undefined;
 let errors: string[] = [];
+/** What was logged below `error`. */
+let logged: string[] = [];
 let nonceSeq = 0;
 const freshNonce = (): string => `0x${(++nonceSeq).toString(16).padStart(64, '0')}`;
 
@@ -121,8 +123,8 @@ beforeEach(() => {
   answers.okx = () => ({ success: true, status: 'success', transaction: TX_XLAYER, network: 'eip155:196' });
   answers.okxStatus = () => ({ success: false });
   errors = [];
-  vi.spyOn(console, 'log').mockImplementation(() => {});
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  logged = [];
+  for (const level of ['log', 'warn'] as const) vi.spyOn(console, level).mockImplementation((...a: unknown[]) => { logged.push(a.map(String).join(' ')); });
   vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errors.push(a.map(String).join(' ')); });
   // Only OKX's facilitator is answered here; the test's own requests go to the local server.
   vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -219,6 +221,10 @@ async function ledger(): Promise<Row[]> {
 
 const failedWrites = (): string[] => errors.filter((l) => l.includes('X402_LEDGER_WRITE_FAILED'));
 
+const UNNAMED = '[okx-a2mcp] settle success without a transaction — no ledger row:';
+/** The lines about successes that name no transaction. Compared whole, so a wallet, nonce or signature in one fails. */
+const unnamedSettles = (): string[] => [...logged, ...errors].filter((l) => l.startsWith(UNNAMED));
+
 /** One log line, naming the rail, the tool and the transaction the ledger is missing. */
 function expectOneFailedWrite(): void {
   expect(failedWrites()).toHaveLength(1);
@@ -306,7 +312,7 @@ describe('AC1.3 — what each settle answer writes', () => {
   const row = (state: string, ref: string | null = TX_XLAYER): Row => ({
     payer_wallet: OUTSIDE, rail: 'xlayer-usdt0', tool: 'scan_funding_arb', amount: '10000', settlement_state: state, settlement_ref: ref,
   });
-  const CASES: Array<[string, Record<string, unknown>, number, Row[]]> = [
+  const CASES: Array<[string, Record<string, unknown>, number, Row[], string?]> = [
     ['success', { success: true, status: 'success', transaction: TX_XLAYER }, 200, [row('SETTLED')]],
     ['success without a status', { success: true, transaction: TX_XLAYER }, 200, [row('SETTLED')]],
     ['pending', { success: true, status: 'pending', transaction: TX_XLAYER }, 200, [row('CLAIMED_PENDING')]],
@@ -316,14 +322,46 @@ describe('AC1.3 — what each settle answer writes', () => {
     ['failure', { success: false, errorReason: 'insufficient_funds', transaction: '' }, 402, []],
     ['sampling', { success: false, sampling: true, transaction: '' }, 200, []],
     ['sampling that names a transaction', { success: true, status: 'success', extensions: { sampling: true }, transaction: TX_XLAYER }, 200, []],
+    // OKX's own test calls of 2026-12-24 named no transaction. Each was a SETTLED row, and none is a payment on the chain.
+    ['success with an empty transaction', { success: true, status: 'success', transaction: '' }, 200, [], 'status=success sampling-in-payment=no; response keys: network,success,status,transaction'],
+    ['success with an empty transaction and no status', { success: true, transaction: '' }, 200, [], 'status=none sampling-in-payment=no; response keys: network,success,transaction'],
+    ['success without a transaction key', { success: true, status: 'success' }, 200, [], 'status=success sampling-in-payment=no; response keys: network,success,status'],
   ];
-  it.each(CASES)('%s', async (_name, answer, status, want) => {
+  it.each(CASES)('%s', async (_name, answer, status, want, unnamed) => {
     answers.okx = () => ({ network: 'eip155:196', ...answer });
     const { base } = await boot();
-    expect((await pay(`${base}${TOOL}`)).status).toBe(status);
+    const res = await pay(`${base}${TOOL}`);
+    expect(res.status).toBe(status);
+    if (status === 200) expect(await res.json()).toMatchObject({ opportunities: [] });
     await settled();
     expect(await ledger()).toEqual(want);
     expect(failedWrites()).toEqual([]);
+    expect(unnamedSettles()).toEqual(unnamed ? [`${UNNAMED} tool=scan_funding_arb ${unnamed}`] : []);
+  });
+
+  it("a success without a transaction is one line whatever OKX sends and whoever paid: the route's tool, no value, 20 keys at most, no refusal", async () => {
+    const { buildOkxHttpResourceServer, okxA2mcpTools } = await import('../../src/lib/okx-a2mcp.js');
+    const { _pendingRefusalsForTest } = await import('../../src/lib/refusal-counter.js');
+    const nonce = freshNonce();
+    const more = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, OUTSIDE]));
+    const facilitator = {
+      async getSupported() {
+        return { kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:196' }], extensions: [], signers: { 'eip155:196': [OUTSIDE] } };
+      },
+      async verify() { return { isValid: true, payer: OUTSIDE }; },
+      async settle() { return { success: true, status: OUTSIDE, transaction: ' ', payer: OUTSIDE, [OUTSIDE]: 1, [nonce]: 1, 'two\nlines': 1, ...more }; },
+    };
+    const http = buildOkxHttpResourceServer(facilitator as never, okxA2mcpTools(), OKX_ENV.OKX_A2MCP_PAYTO);
+    await http.initialize();
+    const requirements = { scheme: 'exact', network: 'eip155:196', asset: OUTSIDE, amount: '20000', payTo: OUTSIDE, maxTimeoutSeconds: 300, extra: { name: 'USD₮0' } };
+    const payload = { x402Version: 2, accepted: requirements, extensions: { sampling: false }, payload: { signature: '0x', authorization: { from: '0x1234', nonce } } };
+    for (const tool of ['get_trade_call', 'not_a_tool']) {
+      await http.processSettlement(payload as never, requirements as never, undefined, { request: { path: `/a2mcp/${tool}`, method: 'POST' } } as never);
+    }
+    await settled();
+    const keys = `success,status,transaction,payer,<other>,<other>,<other>,${Object.keys(more).slice(0, 13).join(',')},…`;
+    expect(unnamedSettles()).toEqual(['get_trade_call', '<other>'].map((tool) => `${UNNAMED} tool=${tool} status=<other> sampling-in-payment=yes; response keys: ${keys}`));
+    expect([await ledger(), failedWrites(), _pendingRefusalsForTest()]).toEqual([[], [], []]);
   });
 
   it('AC1.4 — timeout, then success on the next status read: the buyer is served; a later success promotes the same row', async () => {

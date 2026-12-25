@@ -27,9 +27,10 @@
  * call the tool (`paymentPage`). Both verbs can pay it, because OKX's tools call with GET when a listing names no method.
  * A GET sends its inputs in the query, a POST as JSON; `checkInputs` reads both, and refuses a paid GET that has a body.
  *
- * LEDGER (OPS-A2MCP-SETTLEMENT-RECORDING-W1): every payment this rail settles is one row in
+ * LEDGER (OPS-A2MCP-SETTLEMENT-RECORDING-W1): every payment this rail settles and names a transaction for is one row in
  * `processed_x402_payments`, rail `xlayer-usdt0`, written by the after-settle hook in
- * `buildOkxHttpResourceServer`. Stub mode settles nothing and writes no payment.
+ * `buildOkxHttpResourceServer`. A success that names no transaction, like OKX's own test calls of 2026-12-24, is no
+ * payment we can show: one log line and no row. Stub mode settles nothing and writes no payment.
  *
  * CHECK LOG (OPS-A2MCP-PRE-TRADE-CHECK-W1): a served `pre_trade_check` is one `pre_trade_checks` row, as on
  * Base, under the wallet whose payment OKX verified. It is written before the settle, so a settle that then
@@ -176,8 +177,9 @@ const OTHER_NAME = '<other>';
 const isMissing = ({ instancePath, keyword }: InputError): boolean => instancePath === '' && keyword === 'required';
 const inputName = ({ instancePath, params }: InputError): string =>
   instancePath.split('/')[1] ?? params.missingProperty ?? params.additionalProperty ?? '';
-const namesOf = (errors: InputError[]): string[] =>
-  [...new Set(errors.map(inputName).map((name) => (/^[\w.-]{1,32}$/.test(name) ? name : OTHER_NAME)))];
+/** A name somebody else chose, as it is when it is short and plain. A wallet, a nonce and a signature are too long. */
+const plainName = (name: string): string => (/^[\w.-]{1,32}$/.test(name) ? name : OTHER_NAME);
+const namesOf = (errors: InputError[]): string[] => [...new Set(errors.map(inputName).map(plainName))];
 /** A name as our own records keep it: an undeclared one is the caller's own text. */
 const declaredName = ({ listing }: SoldTool, name: string | undefined): string =>
   (name !== undefined && Object.hasOwn(listing.inputSchema.properties as object, name) ? name : OTHER_NAME);
@@ -525,6 +527,12 @@ function hasSamplingKey(payment: unknown): boolean {
   return false;
 }
 
+/** The names of an answer's keys for a log line, never a value, and `…` when there are more than fit. */
+function keyNames(answer: object): string {
+  const names = Object.keys(answer).map(plainName);
+  return names.length > 20 ? [...names.slice(0, 20), '…'].join(',') : names.join(',');
+}
+
 /**
  * One settled okx.ai payment → one row in `processed_x402_payments`. (OPS-A2MCP-SETTLEMENT-RECORDING-W1)
  *
@@ -532,6 +540,11 @@ function hasSamplingKey(payment: unknown): boolean {
  * `timeout` that names its transaction, are payments OKX has not confirmed: CLAIMED_PENDING, with the
  * reference that can confirm them. Sampling, a failure and a timeout without a transaction moved nothing
  * we can name, so they are not rows.
+ *
+ * A SUCCESS THAT NAMES NO TRANSACTION IS NOT A ROW EITHER, but one log line. (OPS-A2MCP-OKX-TEST-CALLS-W1) OKX's own
+ * test calls of 2026-12-24 ended that way, without the sampling flag where we look for it, and left five SETTLED rows
+ * that the chain knows nothing of. The line says what kind of answer it was. The transaction decides, never the wallet:
+ * should OKX settle real money and not name it, `x402-channel-record` finds that payment on the chain and says MISSING.
  *
  * NEVER REJECTS. The whole body is inside the `try`, because the SDK awaits its hooks inside the settle:
  * an error here would turn a paid call into a 402. A write that fails is one log line. The payment itself
@@ -543,12 +556,19 @@ async function recordOkxSettle(settle: SettleResultContext, sold: SoldTool[]): P
   try {
     const { paymentPayload, requirements, result, transportContext } = settle;
     const unconfirmed = result.status === 'pending' || (result.status === 'timeout' && !!result.transaction);
-    const moved = result.status === 'success' || (result.success === true && result.status !== 'timeout');
-    if (isSamplingSettle(result) || !(unconfirmed || moved)) return;
+    const succeeded = result.status === 'success' || (result.success === true && result.status !== 'timeout');
+    if (isSamplingSettle(result) || !(unconfirmed || succeeded)) return;
 
+    const paid = toolAt((transportContext as HTTPTransportContext | undefined)?.request?.path, sold);
+    // The SDK's type promises a transaction. OKX's answer need not have one.
+    if (!unconfirmed && !(typeof result.transaction === 'string' && result.transaction.trim())) {
+      const facts = `tool=${paid?.tool ?? OTHER_NAME} status=${result.status ? plainName(result.status) : 'none'} sampling-in-payment=${hasSamplingKey(paymentPayload) ? 'yes' : 'no'}`;
+      console.log(`[okx-a2mcp] settle success without a transaction — no ledger row: ${facts}; response keys: ${keyNames(result)}`);
+      return;
+    }
     rail = railForRequirement(requirements);
     // The name the Base route stores, read from the ROUTE that was paid.
-    tool = toolAt((transportContext as HTTPTransportContext | undefined)?.request?.path, sold)?.ht ?? TOOL_UNATTRIBUTED;
+    tool = paid?.ht ?? TOOL_UNATTRIBUTED;
     const nonce = extractPaymentNonce(paymentPayload);
     const payerWallet = extractPayerWallet(paymentPayload);
     if (!nonce || !payerWallet) throw new Error('the payment payload names no payer or no nonce');
@@ -693,7 +713,8 @@ function endOf(answer: SettleStatus | null | undefined): 'success' | 'failed' | 
  * counted. Every other failure stays a failure. Each sampling settle leaves one log line without a value of the payment or
  * the response; the first one also names the response's KEYS. A `sampling` key in the payment itself decides nothing:
  * the line only says that it was there.
- * LIVE-UNVERIFIED until OKX sends a real sampling call: the flag's location is taken from the UA.
+ * LIVE-UNVERIFIED: the flag's location is taken from the UA, and OKX's own test calls of 2026-12-24 did not have it there.
+ * They were successes that named no transaction, which `recordOkxSettle` keeps out of the ledger.
  */
 export class SamplingAwareFacilitator implements OkxFacilitatorLike {
   private samplingSettles = 0;
