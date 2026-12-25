@@ -17,13 +17,16 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock('../../src/lib/coin-name-store.js', () => store);
 
-import { _clearAssetClassCache, _loadVenueRecordsForTest, venueNativeName } from '../../src/lib/asset-class-detection.js';
+import {
+  _clearAssetClassCache, _loadVenueRecordsForTest, _setDetectorsForTest, venueNativeName, venueRecord, warmAssetClasses,
+} from '../../src/lib/asset-class-detection.js';
 import { _useCoinNamesForTest, coinNames } from '../../src/lib/coin-name-edge.js';
 import type { CoinNames } from '../../src/lib/coin-name-edge.js';
 import type { StoredName } from '../../src/lib/coin-name-store.js';
 import { nameContracts } from '../../src/lib/coin-names.js';
 import type { ContractFacts } from '../../src/lib/coin-names.js';
 import { COIN_RE } from '../../src/lib/coin-identity.js';
+import type { FieldVenue } from '../../src/lib/market-sessions-constants.js';
 import { OLD_COIN_NAMES } from '../../src/lib/old-coin-names.js';
 import type { ExchangeId } from '../../src/types.js';
 
@@ -207,6 +210,8 @@ describe('a call never joins a listed asset of the other side: a coin here, a st
   });
 
   it('so has a stock, a commodity or a currency beside a coin, by what its own exchange said it was', async () => {
+    // Only BB is really a coin on Gate.
+    _loadVenueRecordsForTest({ ...CENSUS, GATE: [['BB_USDT', ''], ['XAU_USDT', ''], ['EUR_USDT', '']] });
     const names = await view(...['BB', 'XAU', 'EUR'].map((key) => coin('GATE', key, key)), coin('BINANCE', '1000CAT', '1000CAT', LOT));
     expect(told(names, 'OKX', 'BB')).toEqual(['BBSTOCK', 'BBSTOCK']);
     expect(told(names, 'BINANCE', 'XAU')).toEqual(['XAUCOMMODITY', 'XAUCOMMODITY']);
@@ -239,6 +244,28 @@ describe('a call never joins a listed asset of the other side: a coin here, a st
     _clearAssetClassCache();
     const names = await view(row('MEXC', 'CMESTOCK', 'CME'), coin('GATE', 'CME', 'CME', { leftHour: 9 }));
     expect([told(names, 'MEXC', 'CME'), told(names, 'GATE', 'CME')]).toEqual([['CME', 'CME'], ['CME', 'CME']]);
+  });
+
+  // FLEX had left Bitget by 2026-12-25, and RGTI KuCoin. Of these calls only CME's were about something else than what is listed.
+  it.each<[string, readonly string[], string[]]>([
+    ['every list', [], ['FLEX', 'RGTI', 'PURR', 'CMECOIN', 'CMECOIN']],
+    ["every list but Bitget's", ['BITGET'], ['FLEX', 'RGTI', 'PURR', 'CMECOIN', 'CMECOIN']],
+    ["every list but Hyperliquid's", ['HL'], ['FLEX', 'RGTI', 'PURR', 'CMECOIN', 'CMECOIN']],
+    ['no list', Object.keys(CENSUS), ['FLEX', 'RGTI', 'PURR', 'CME', 'CME']],
+  ])('a start that loads %s takes no stock for a coin, nor a coin for a stock', async (_what, down, assets) => {
+    vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+    const gone = ['BITGET FLEXUSDT', 'KUCOIN RGTIUSDTM'];
+    _setDetectorsForTest(Object.fromEntries(Object.entries<[string, string][]>(CENSUS).map(([venue, list]) => [venue, async () => {
+      if (down.includes(venue)) throw new Error('down');
+      return list.filter(([symbol]) => !gone.includes(`${venue} ${symbol}`)).map(([symbol, tag]) => venueRecord(venue as FieldVenue, symbol, tag));
+    }])));
+    await warmAssetClasses();
+    const names = await view(
+      row('BINGX', 'NCSKFLEX2USD', 'FLEX'), row('GATE', 'FLEX', 'FLEX'), row('BINGX', 'NCSKRGTI2USD', 'RGTI'), row('BITGET', 'RGTI', 'RGTI'),
+      coin('HL', 'PURR', 'PURR'), row('BINGX', 'NCSKCME2USD', 'CME'), row('MEXC', 'CMESTOCK', 'CME'),
+    );
+    const calls: [ExchangeId, string][] = [['BITGET', 'FLEX'], ['KUCOIN', 'RGTI'], ['BINGX', 'PURR'], ['BINGX', 'CME'], ['MEXC', 'CME']];
+    expect(calls.map(([exchange, recorded]) => names.stored(exchange, recorded).asset)).toEqual(assets);
   });
 });
 

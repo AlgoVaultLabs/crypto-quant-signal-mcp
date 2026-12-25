@@ -21,7 +21,8 @@
  *
  * A CALL NEVER JOINS A LISTED ASSET OF THE OTHER SIDE: a coin on one, a stock, commodity or currency on the other. The coin
  * `CME` is gone, and CME Group's stock is called so today. The coin's calls are `CMECOIN`, with the ending by which the
- * hourly job tells two assets of one name apart. The class list says what such a call was about; without it nothing parts.
+ * hourly job tells two assets of one name apart. The class list says what such a call was about. A stock looks like a coin to
+ * it while an exchange's part is missing, so nothing parts unless it knows every listed contract of that name for what it is.
  *
  * WITHOUT NAMES EVERYTHING ANSWERS AS BEFORE: switched off, or no run of the job to read. This file reads the two tables
  * and the class list in memory, nothing else. It never asks an exchange and never writes.
@@ -163,6 +164,10 @@ const contractOf = (row: NameRow): Contract => ({
 const kindOfText = (exchange: ExchangeId, text: string): Kind =>
   classifyAsset(text, null, exchange) === 3 ? kindOf(getTradFiClass(text, exchange)) : 'coin';
 
+/** Whether the class list takes this contract for what its row says: a coin, or not. */
+const classListAgrees = ({ exchange, key, kind }: StoredName): boolean =>
+  (classifyAsset(key, null, exchange as ExchangeId) === 3) === (kind !== 'coin');
+
 /** How many texts without a name one view logs. */
 const MOST_LOGGED = 1000;
 
@@ -182,8 +187,8 @@ class RunNames implements CoinNames {
   private readonly bySymbol = new Map<string, StoredName>();
   /** A contract's name to its asset's; null when contracts of two assets have it. */
   private readonly assetNamed = new Map<string, string | null>();
-  /** What the listed assets of a name are. */
-  private readonly kindsNamed = new Map<string, Set<Kind>>();
+  /** The listed contracts of the assets of a name. */
+  private readonly contractsNamed = new Map<string, StoredName[]>();
   private readonly logged = new Set<string>();
   /** The rows of the two books. */
   private readonly here: readonly StoredName[];
@@ -203,7 +208,7 @@ class RunNames implements CoinNames {
       if (row.leftHour === null) this.fedAs.set(coin, this.fedAs.has(coin) ? null : row);
       this.bySymbol.set(`${row.exchange} ${row.symbol}`, row);
       const asset = row.assetName ?? row.name;
-      if (asset !== null && row.leftHour === null) this.kindsNamed.set(asset, (this.kindsNamed.get(asset) ?? new Set<Kind>()).add(row.kind as Kind));
+      if (asset !== null && row.leftHour === null) this.contractsNamed.set(asset, [...this.contractsNamed.get(asset) ?? [], row]);
       if (row.name === null) continue;
       const known = this.assetNamed.get(row.name);
       this.assetNamed.set(row.name, known === undefined || known === asset ? asset : null);
@@ -299,8 +304,9 @@ class RunNames implements CoinNames {
   /** These two names, or both with their ending when every listed asset of that name is of the other side. `?` is for a
    *  call whose asset we know by its contract or the old list: it stays with it. */
   private onItsSide(kind: Kind, name: string, asset: string): StoredCall {
-    const listed = [...this.kindsNamed.get(asset) ?? []];
-    const apart = listed.length > 0 && !listed.some((other) => sameSide(kind, other)) && assetClassProbedAt() !== null;
+    const listed = this.contractsNamed.get(asset) ?? [];
+    const apart = listed.length > 0 && assetClassProbedAt() !== null
+      && listed.every((row) => !sameSide(kind, row.kind as Kind) && classListAgrees(row));
     const ending = (apart && KIND_ENDING[kind]) || '';
     return { name: asCoinName(name + ending), asset: asCoinName(asset + ending) };
   }
