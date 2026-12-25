@@ -23,7 +23,8 @@
  *    That leaves room for two prices read moments apart, and keeps out another asset under the same ticker. Coin, stock,
  *    commodity and currency must agree, and an unknown kind agrees with all: MEXC's `CLSTOCK` is Colgate, not oil.
  *    - Nobody at that price? In a thin or closed market the last price is old, so a contract's own listed name counts up
- *      to 25 % off. Without a price, a name it was given before stands.
+ *      to 25 % off. Without a price, a name it was given before stands, and so does what the last run told apart: two
+ *      assets can have one name (`JPY` is dollars per yen on one exchange, yen per dollar on another).
  *    - Groups that end up with one name, one kind and prices within 25 % are one asset.
  * 2. By price, for assets whose names don't meet. Asked only when both or neither are coins, no exchange lists both, and
  *    two of their prices are within 0.5 %, because one asset has one price and a question costs a read of closes. They
@@ -400,13 +401,14 @@ const sameSide = (a: Kind, b: Kind): boolean => (a === 'coin') === (b === 'coin'
 // ── Steps 1 and 4: by name ──
 
 /** Whether another contract that carries the name counts, by the two prices per unit. */
-type PriceTest = (mine: number | null, theirs: number | null, other: Contract, name: string) => boolean;
+type PriceTest = (mine: number | null, theirs: number | null, other: Contract, name: string, contract: Contract) => boolean;
 
 const priceWithin = (ratio: number): PriceTest => (mine, theirs) => within(mine, theirs, ratio);
-const anyPrice: PriceTest = () => true;
-/** One of the two has no price, and the other contract wasn't given a different name before. */
-const priceMissing: PriceTest = (mine, theirs, other, name) =>
-  (mine === null || theirs === null) && (!other.held || other.held.name === name);
+const bothPriced: PriceTest = (mine, theirs) => mine !== null && theirs !== null;
+const toldApart = ({ previous: a }: Contract, { previous: b }: Contract): boolean => Boolean(a && b && a.asset !== b.asset);
+/** One of the two has no price, and the last run neither told them apart nor gave the other contract a different name. */
+const priceMissing: PriceTest = (mine, theirs, other, name, contract) =>
+  !bothPriced(mine, theirs, other, name, contract) && !toldApart(contract, other) && (!other.held || other.held.name === name);
 
 const exchangesOf = (contracts: readonly Contract[]): Set<string> => new Set(contracts.map(({ facts }) => facts.exchange));
 
@@ -440,7 +442,7 @@ class NameStep {
     return (this.carriers.get(label.name) ?? [])
       .filter(({ contract: other, unit }) => other.facts.exchange !== contract.facts.exchange
         && alike(contract.kind, other.kind)
-        && priceTest(mine, pricePerUnit(other, unit), other, label.name))
+        && priceTest(mine, pricePerUnit(other, unit), other, label.name, contract))
       .map(({ contract: other }) => other);
   }
 
@@ -482,7 +484,7 @@ class NameStep {
     const unpriced = this.carriersOf(contract, held, priceMissing);
     if (unpriced.length > 0) return this.settle(contract, held, unpriced); // nothing to check against: no miss
     if (contract.state === 'open') {
-      if (this.carriersOf(contract, held, anyPrice).length === 0) { // nobody else has the name any more: it stays
+      if (this.carriersOf(contract, held, bothPriced).length === 0) { // no price to check it against: it stays
         contract.state = 'settled';
         contract.label = held;
         return;

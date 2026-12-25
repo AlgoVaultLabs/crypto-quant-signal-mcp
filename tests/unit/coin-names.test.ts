@@ -4,7 +4,7 @@
  * THE ANSWERS ARE RECORDED, NOT TYPED. The reference (`rule.py`, vault `audits/ARC-COIN-NAMES/`) wrote them:
  *   contracts, closes   15 exchanges on 2026-12-23: 10,845 contracts, and 72 hours of closes for 5,664 of them
  *   expected            what the reference makes of that day, and of the same day with every BingX name hidden
- *   cases               115 small worlds of one to three runs that reach every bound from both sides
+ *   cases               119 small worlds of one to three runs that reach every bound from both sides
  * A red test means the rule changed. To change it on purpose, change the reference, record again, then the module.
  */
 import { readFileSync } from 'node:fs';
@@ -208,9 +208,9 @@ function lookUp(book: NameBook, [exchange, text]: LookUp): LookUp {
   return found.row ? [exchange, text, found.row.symbol, found.how] : [exchange, text, null, found.exchanges];
 }
 
-describe('115 small worlds, each run fed the rows of the run before (AC4)', () => {
+describe('119 small worlds, each run fed the rows of the run before (AC4)', () => {
   it('has them all', () => {
-    expect([WORLDS.length, WORLDS.flatMap((world) => world.steps).length]).toEqual([115, 190]);
+    expect([WORLDS.length, WORLDS.flatMap((world) => world.steps).length]).toEqual([119, 201]);
   });
 
   it.each(WORLDS.map((world) => [String(world.seed), world.steps] as const))('%s', (_seed, steps) => {
