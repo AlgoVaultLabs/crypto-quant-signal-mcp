@@ -42,11 +42,11 @@ import { OLD_COIN_NAMES } from './old-coin-names.js';
 // ── The switch ──
 
 /** What counts unless the environment says `COIN_NAMES=on` or `off`. */
-const SWITCH = 'off' as 'on' | 'off';
+const SWITCH = 'on' as 'on' | 'off';
 
-/** Since when our answers carry the usual name, in seconds since 1970; null before. What we answered earlier, and so what
- *  was stored from an answer, holds the text of its time. */
-export const COIN_NAMES_SINCE: number | null = null;
+/** Since when our answers carry the usual name, in seconds since 1970; null while they don't. What we answered earlier, and
+ *  so what was stored from an answer, holds the text of its time. */
+export const COIN_NAMES_SINCE: number | null = 1798263600; // 2026-12-26T05:40:00Z
 
 function switchedOn(): boolean {
   const said = process.env.COIN_NAMES;

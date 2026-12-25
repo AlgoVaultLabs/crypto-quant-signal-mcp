@@ -231,5 +231,7 @@
     },
     "registry": "ops/served-surface-values.json"
   },
-  "proven_able_to_fail": "The clean/violating pair above is executed by scripts/check-served-surface-values.mjs --self-test on every deploy. The mutations were observed producing violations before this file was committed; the clean body was observed producing none."
+  "proven_able_to_fail": "The clean/violating pair above is executed by scripts/check-served-surface-values.mjs --self-test on every deploy. The mutations were observed producing violations before this file was committed; the clean body was observed producing none.",
+  "superseded_by": "api-performance-public-shape-snapshot-2026-12-26.json",
+  "superseded_reason": "OPS-COIN-NAMES-W5 CH1. Superseded by audits/api-performance-public-shape-snapshot-2026-12-26.json: an asset has one row, whose `coins` hold the recorded names, and a recent call has its asset's usual `name`. Exactly two keys were appended here (superseded_by + superseded_reason) and nothing else was altered. The append is required: src/lib/knowledge-index.ts keys a shape by its endpoint and throws on two live files with the same one. This file stays on disk: a dated ledger states what was true when written."
 }

@@ -6,7 +6,7 @@
  * the data layer via explicit allow-list, mirrors LANDING-LIVE-CALL-TICKER-W1
  * pattern (formatRecentCallRow + tests/recent-calls-shape.test.ts).
  *
- * Snapshot artifact: audits/performance-public-shape-snapshot-2026-05-14.json
+ * Snapshot artifact: the `contract` of `api-performance-public` in ops/served-surface-values.json
  *
  * Test groups:
  *   (a) shape contract — every allowed key present + correct types
@@ -15,6 +15,7 @@
  *   (d) dashboard-compat — every field /track-record dashboard reads is present
  *   (e) pure-function invariants — no closure state, idempotent
  */
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { formatPublicRecentSignal } from '../../src/lib/performance-db.js';
 
@@ -94,6 +95,20 @@ describe('formatPublicRecentSignal — shape contract (allow-list)', () => {
     const out = formatPublicRecentSignal({ ...baseRow, created_at: 1778772142 });
     expect(out.created_at).toBe(1778772142);
     expect(Number.isInteger(out.created_at)).toBe(true);
+  });
+});
+
+describe("formatPublicRecentSignal — with the asset's usual name", () => {
+  const named = { ...baseRow, coin: 'NCCO1OILWTI2USD', exchange: 'BINGX', name: 'CL' };
+
+  it('gives `name` beside the recorded coin', () => {
+    expect(formatPublicRecentSignal(named)).toEqual(named);
+  });
+
+  it('has exactly the keys of the stored shape', () => {
+    const read = (path: string) => JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8'));
+    const { contract } = read('ops/served-surface-values.json').surfaces.find((s: { id: string }) => s.id === 'api-performance-public');
+    expect(Object.keys(formatPublicRecentSignal(named)).sort()).toEqual([...read(contract).recentSignals_value_keys].sort());
   });
 });
 

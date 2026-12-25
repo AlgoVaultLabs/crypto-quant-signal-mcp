@@ -72,7 +72,7 @@
       "href": "https://algovault.com/api/performance-public",
       "id": "api-performance-public",
       "coverage": "live_only",
-      "contract": "audits/api-performance-public-shape-snapshot-2026-09-10.json",
+      "contract": "audits/api-performance-public-shape-snapshot-2026-12-26.json",
       "coverage_reason": "Served from algovault.com, not this Express app, and this repo exports no pure builder for it — grep for `export function build*Body` in src/ returns buildPublicPlansBody alone. Offline assertion against a produced object is therefore impossible without inventing a second derivation of a body this repo does not construct, so coverage stays live_only. IT IS NO LONGER UNCOVERED: the contract above is attached and reached by --live, which is now genuinely scheduled (ops/cron/served-surface-values-canary.sh, crontab 47 7 * * * on signal-1, alert SERVED_SURFACE_VALUE_DRIFT). The previous wording ended \"Reachable by --live once a contract is written for it\", which stopped being true the moment this row gained one. The contract additionally ships a clean/violating PROOF PAIR that runs OFFLINE in --self-test, so a live_only surface is not an unproven one."
     },
     {

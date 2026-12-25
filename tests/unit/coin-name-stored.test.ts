@@ -278,8 +278,8 @@ describe('without names a call is what it was recorded as (AC 1.4)', () => {
     expect(told(names, 'BINANCE', 'CAT')).toEqual(['CAT', 'CAT']);
   };
 
-  it.each([['off'], [undefined]])('COIN_NAMES=%s reads nothing', async (value) => {
-    vi.stubEnv('COIN_NAMES', value);
+  it('COIN_NAMES=off reads nothing', async () => {
+    vi.stubEnv('COIN_NAMES', 'off');
     await asRecorded();
     expect([store.lastRunAt, store.loadNames].map((read) => read.mock.calls.length)).toEqual([0, 0]);
   });

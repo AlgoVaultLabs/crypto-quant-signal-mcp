@@ -1,0 +1,151 @@
+{
+  "wave": "OPS-COIN-NAMES-W5",
+  "chapter": "CH1",
+  "endpoint": "GET /api/verify-signal?hash=<signal_hash>",
+  "snapshot_date": "2026-12-26",
+  "captured_at_utc": "2026-12-25T11:14Z",
+  "source": "The server built from this commit, with the usual names on, over a copy of production's newest calls and of its table of names (2026-12-25T10:53Z): 53 verified calls and a pending one by hash, 56 and one by id, unknown and malformed ones.",
+  "change_class": "ONE KEY MORE: `name` in the signal block of a verified and of a pending call.",
+  "change_note": "`coin` is the name the call was recorded with, and the hash covers it. `name` is the asset's usual name.",
+  "supersedes": "audits/verify-hash-shape-snapshot-2026-05-29.json, kept on disk. It gained exactly two keys, superseded_by and superseded_reason, which keep it out of the public knowledge bundle.",
+  "surface": "GET /api/verify-signal?hash=<signal_hash> (the form baked into every webhook verify_url) — dual with the existing ?signalId=<int>",
+  "serving": "Caddy proxies /api/verify-signal → app:3000. The /verify landing page (static, Caddy file_server) reads ?hash= and calls this endpoint.",
+  "naming_law": "public response uses calls-language; verdict surfaced as both `call` (NAMING-LAW) and `direction` (existing render-compat); price as both `price_at_call` and `price`. `signal_hash` kept (existing identifier).",
+  "request": {
+    "params": [
+      "hash (0x + 64 hex)",
+      "OR signalId (int), see `existing_path_invariant`"
+    ]
+  },
+  "responses": {
+    "verified_200": {
+      "allowed_keys": {
+        "top": [
+          "verified",
+          "signal",
+          "batch",
+          "proof",
+          "contractAddress",
+          "howToVerify"
+        ],
+        "signal": [
+          "id",
+          "coin",
+          "name",
+          "call",
+          "direction",
+          "confidence",
+          "timeframe",
+          "exchange",
+          "regime",
+          "price_at_call",
+          "price",
+          "timestamp",
+          "hash"
+        ],
+        "batch": [
+          "id",
+          "root",
+          "signalCount",
+          "txHash",
+          "blockNumber",
+          "publishedAt",
+          "basescanUrl"
+        ]
+      }
+    },
+    "pending_200": {
+      "when": "call recorded but not yet in a Merkle batch",
+      "allowed_keys": {
+        "top": [
+          "verified",
+          "reason",
+          "signal"
+        ],
+        "signal": [
+          "id",
+          "coin",
+          "name",
+          "call",
+          "direction",
+          "confidence",
+          "timeframe",
+          "exchange",
+          "regime"
+        ]
+      }
+    },
+    "not_found_404": {
+      "allowed_keys": {
+        "top": [
+          "error",
+          "hash",
+          "hint"
+        ]
+      }
+    },
+    "bad_hash_400": {
+      "allowed_keys": {
+        "top": [
+          "error"
+        ]
+      },
+      "when": "hash not /^0x[0-9a-fA-F]{64}$/"
+    }
+  },
+  "forbidden_keys": [
+    "outcome_return_pct",
+    "outcome_price",
+    "return_pct_15m",
+    "return_pct_1h",
+    "return_pct_4h",
+    "return_pct_24h",
+    "pfe_return_pct",
+    "pfe_price",
+    "pfe_candles",
+    "mae_return_pct",
+    "mae_price",
+    "price_after_15m",
+    "price_after_1h",
+    "price_after_4h",
+    "price_after_24h"
+  ],
+  "forbidden_key_rationale": "Phase-E internal outcome metrics (Data Integrity LAW). getSignalByHash's SELECT is the allow-list — it never projects these even when the underlying signals row has them populated (asserted by tests/verify-hash.test.ts).",
+  "existing_path_invariant": "GET /api/verify-signal?signalId=<int> has `name` too (signal:{id,coin,name,direction,confidence,timeframe,price,timestamp,hash}); only the ?hash= branch has call/exchange/regime/price_at_call.",
+  "consumers": [
+    "every webhook payload data.verify_url = https://algovault.com/verify?hash=<signal_hash>",
+    "landing/verify.html (reads ?hash=, calls this endpoint)"
+  ],
+  "drift_check_command": "BAD=$(curl -s -o /dev/null -w '%{http_code}' 'https://algovault.com/api/verify-signal?hash=nothex'); test \"$BAD\" = 400 || { echo \"MALFORMED_NOT_400: $BAD\"; exit 1; }; UNK=\"0x$(printf 'f%.0s' $(seq 1 64))\"; test \"$(curl -s -o /dev/null -w '%{http_code}' \"https://algovault.com/api/verify-signal?hash=$UNK\")\" = 404 || { echo 'UNKNOWN_NOT_404'; exit 1; }; curl -s \"https://algovault.com/api/verify-signal?hash=$UNK\" | jq -e '[paths(scalars)|map(tostring)|join(\".\")]|map(select(test(\"outcome_|pfe_|mae_|return_pct_|price_after_\")))|length==0' >/dev/null || { echo 'INTERNAL_FIELD_LEAKED_IN_ERROR_BODY'; exit 1; }; echo SHAPE_OK",
+  "drift_check_note": "It asserts what holds for any hash: malformed 400, unknown 404, and no internal field anywhere in the error body. The verified_200 shape was measured, see `source`.",
+  "allowed_keys": [
+    "basescanUrl",
+    "batch",
+    "blockNumber",
+    "call",
+    "coin",
+    "confidence",
+    "contractAddress",
+    "direction",
+    "error",
+    "exchange",
+    "hash",
+    "hint",
+    "howToVerify",
+    "id",
+    "name",
+    "price",
+    "price_at_call",
+    "proof",
+    "publishedAt",
+    "reason",
+    "regime",
+    "root",
+    "signal",
+    "signalCount",
+    "timeframe",
+    "timestamp",
+    "txHash",
+    "verified"
+  ]
+}

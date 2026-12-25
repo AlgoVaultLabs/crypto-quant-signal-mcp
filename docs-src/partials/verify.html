@@ -28,7 +28,7 @@
       <div class="code-block bg-well border border-line rounded-xl p-5 mb-4">
         <button class="copy-btn" onclick="navigator.clipboard.writeText('GET /api/verify-signal?signalId=<ID>');this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1500)">Copy</button>
         <pre><code class="text-sm text-gray-300">GET /api/verify-signal?signalId=&lt;ID&gt;</code></pre>
-        <p class="text-gray-500 text-xs mt-2">Returns: call details, hash, Merkle proof, batch info, Basescan tx link, and a boolean <code class="text-xs bg-navy-800 px-1 rounded">verified</code> field.</p>
+        <p class="text-gray-500 text-xs mt-2">Returns: call details, hash, Merkle proof, batch info, Basescan tx link, and a boolean <code class="text-xs bg-navy-800 px-1 rounded">verified</code> field. <code class="text-xs bg-navy-800 px-1 rounded">coin</code> is the name the call was recorded with, and the hash covers it. <code class="text-xs bg-navy-800 px-1 rounded">name</code> is the asset's usual name.</p>
       </div>
       <div class="code-block bg-well border border-line rounded-xl p-5 mb-6">
         <button class="copy-btn" onclick="navigator.clipboard.writeText('GET /api/merkle-batches');this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1500)">Copy</button>

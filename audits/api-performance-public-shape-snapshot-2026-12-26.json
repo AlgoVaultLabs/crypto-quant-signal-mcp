@@ -1,0 +1,255 @@
+{
+  "wave": "OPS-COIN-NAMES-W5",
+  "chapter": "CH1",
+  "endpoint": "/api/performance-public",
+  "snapshot_date": "2026-12-26",
+  "captured_at_utc": "2026-12-25T11:14Z",
+  "source": "The server built from this commit, with the usual names on, over a copy of production's newest calls and of its table of names (2026-12-25T10:53Z). byAsset and asset_count: the same builder over all of production's call groups of that minute.",
+  "change_class": "NO TOP-LEVEL KEY CHANGE: the 19 allowed_keys are those of 2026-09-10. Two nested rows gain one key each, byAsset `coins` and recentSignals `name`.",
+  "change_note": "An asset has one row, under its usual name, whatever names exchanges list it by. `coins` holds the names its calls were recorded under, most calls first. A recent call keeps its recorded `coin`, which its hash holds, and has the usual name beside it. asset_count counts assets, no longer recorded names.",
+  "supersedes": "audits/api-performance-public-shape-snapshot-2026-09-10.json, kept on disk. It gained exactly two keys, superseded_by and superseded_reason, which keep it out of the public knowledge bundle.",
+  "allowed_keys": [
+    "_algovault",
+    "asset_count",
+    "byAsset",
+    "byCallType",
+    "byExchange",
+    "byTier",
+    "byTimeframe",
+    "exchange_count",
+    "funding_venue_count",
+    "hold_rate",
+    "holdsByTier",
+    "methodology",
+    "overall",
+    "period",
+    "recentSignals",
+    "shadow_venue_count",
+    "timeframe_count",
+    "totalCalls",
+    "totalHolds"
+  ],
+  "forbidden_keys": [
+    "outcome_return_pct",
+    "outcome_price",
+    "outcome_won",
+    "call",
+    "confidence",
+    "signal_hash",
+    "merkle_root",
+    "merkle_proof",
+    "pfe_return_pct",
+    "mae_return_pct"
+  ],
+  "byAsset_value_keys": [
+    "count",
+    "tier",
+    "pfeWinRate",
+    "coins"
+  ],
+  "byAsset_value_keys_note": "`coins` is absent when the calls of a row were recorded under its own name alone.",
+  "byTier_value_keys": [
+    "tier",
+    "name",
+    "label",
+    "color",
+    "count",
+    "evaluated",
+    "pfeWinRate",
+    "assets"
+  ],
+  "recentSignals_value_keys": [
+    "id",
+    "coin",
+    "name",
+    "timeframe",
+    "tier",
+    "created_at",
+    "exchange"
+  ],
+  "recentSignals_value_keys_note": "`name` is absent only while the server has no table of names to read.",
+  "error_contract": {
+    "description": "Unchanged from 2026-07-15, restated as an OBJECT rather than a string. That is a FIX, not a reformat: scripts/build-knowledge-json.mjs only projects error_contract when typeof === object, so the previous string was published into the public knowledge bundle as {} — a contract that said nothing.",
+    "behaviour": "Fail-open per-venue detector: byExchange degrades to empty, never 5xx. funding_venue_count is a compile-time constant (|FUNDING_VENUE_META|) and cannot fail at request time."
+  },
+  "cache_contract": {
+    "description": "MEASURED 2026-09-10: NO cache-control header on this response (bucket-keyed rolling aggregate, in-process). The 2026-07-15 snapshot did not state the header either way.",
+    "ttl_seconds": null,
+    "staleness_signal": "NONE. Do not key a freshness alarm on this body — CLAUDE.md: freshness alarms measure PRODUCERS, never rendered artifacts."
+  },
+  "public_text_note": "forbidden_keys, error_contract, cache_contract and consumers are those of 2026-09-10, word for word: the public knowledge bundle is built from them, and this wave changes no public text but the approved one.",
+  "measured_again": "On 2026-12-25 the live response still had no cache-control header.",
+  "consumers": [
+    "LANDING /track-record leaderboard (renderLeaderboard reads byExchange/byAsset/byTimeframe/byTier)",
+    "track-record-proxy (now also hydrates data-tr-field=\"funding_venue_count\")",
+    "scripts/snapshot-landing-data.mjs (deploy-time injector: dtrf-funding-venue-count + jsonld venue-count rows)",
+    "ops/monitoring/website-drift-canary.py"
+  ],
+  "anchors_at_capture": {
+    "top_level_keys": 19,
+    "totalCalls": 1886587,
+    "exchange_count": 15,
+    "asset_count": 2062,
+    "timeframe_count": 11,
+    "funding_venue_count": 8,
+    "shadow_venue_count": 0,
+    "hold_rate": 98.4,
+    "note": "The live answer of 2026-12-25T10:57Z, except asset_count: its 3047 recorded names are 2062 assets. Anchors, deliberately NOT a full captured_body, which is 860 KB. The clean/violating PROOF PAIR below is the reviewable fixture; the REAL body is asserted by --live, which is the non-hermetic half."
+  },
+  "forbidden_values": {
+    "_doc": "Assertions are STRUCTURAL (path + predicate) or VALUE-REGEX over the stringified body, never a bare string ban. The absence rows use body_regex because this body nests over 2100 distinct keys (byAsset alone contributes 2062 asset names), so a per-path enumeration would be unreviewable and would go stale the moment a venue is added. The positive rows use path + predicate, because THE OTHER DIRECTION is not optional: a contract that only forbids is satisfied by an endpoint that nulls every number.",
+    "enforced_by": "scripts/check-served-surface-values.mjs (SERVED_SURFACE_VALUES_VERDICT). live_only — reached by --live, scheduled as ops/cron/served-surface-values-canary.sh on signal-1. The clean/violating proof pair below runs OFFLINE in --self-test, which deploy.yml runs fail-closed.",
+    "assertions": [
+      {
+        "id": "internal-outcome-fields-absent",
+        "body_regex": "\"(outcome_return_pct|outcome_price|outcome_won)\"\\s*:",
+        "must": "absent",
+        "reason": "CLAUDE.md Data Integrity LAW: outcome WR is INTERNAL ONLY — outcome_return_pct / Phase E WR must NEVER be exposed via MCP/API/landing/README. Public is aggregated PFE WR only. This is that LAW as an executable assertion on the surface that actually carries performance data."
+      },
+      {
+        "id": "per-signal-verdict-fields-absent",
+        "body_regex": "\"(call|confidence|signal_hash|merkle_root|merkle_proof)\"\\s*:",
+        "must": "absent",
+        "reason": "The 2026-07-15 forbidden_keys list, now enforced instead of documented. recentSignals is a teaser: id/coin/name/timeframe/tier/created_at/exchange. Publishing the verdict or its confidence here would give away the paid product, and signal_hash/merkle_root belong to the verify surface."
+      },
+      {
+        "id": "internal-excursion-fields-absent",
+        "body_regex": "\"(pfe_return_pct|mae_return_pct)\"\\s*:",
+        "must": "absent",
+        "reason": "Per-signal excursion magnitudes are internal. The PUBLIC figure is the aggregated rate (overall.pfeWinRate), never the per-row return that produced it."
+      },
+      {
+        "id": "pfe-win-rate-still-published",
+        "path": "overall.pfeWinRate",
+        "predicate": "is_number",
+        "reason": "THE OTHER DIRECTION. Without it every absence row above is satisfied by an endpoint that returns {}. This is the headline the landing page and every data-tr-field consumer hydrate from."
+      },
+      {
+        "id": "totals-still-published",
+        "path": "totalCalls, overall.totalCalls, overall.totalEvaluated",
+        "predicate": "is_number",
+        "reason": "The denominator behind the rate. A rate with no denominator is uncheckable, and the on-chain equality canary compares totalCalls against /api/merkle-batches total_signals."
+      },
+      {
+        "id": "coverage-counters-still-published",
+        "path": "exchange_count, asset_count, timeframe_count, funding_venue_count",
+        "predicate": "is_number",
+        "reason": "Every one of these is a live data-tr-field target and a snapshot-landing-data.mjs injector source. Nulling one silently blanks a public number rather than failing loudly."
+      },
+      {
+        "id": "methodology-still-disclosed",
+        "path": "methodology.pfeWinRate",
+        "predicate": "is_string",
+        "reason": "A published win rate with no methodology is a numerical-citation violation. The disclosure must travel with the number, on the same surface."
+      }
+    ],
+    "proof": {
+      "_doc": "R3.4 — a gate never observed catching the defect it was built for is not evidence. Both directions: the CLEAN body must produce ZERO violations, and the clean body with `mutations` APPLIED must be caught. Without the clean leg the proof is satisfied by a contract that fails on everything.\n🛑 THE VIOLATING BODY IS DESCRIBED, NEVER STORED, AND THAT IS NOT A STYLE CHOICE. Writing it out would put a literal `\"outcome_return_pct\": <number>` value binding into a tracked file in a PUBLIC repo — the exact shape the PII/secret-leak pre-push gate bans and the knowledge bundle's PII guard throws on. Measured: the first cut of the 2026-09-10 file was REFUSED by that gate, correctly. A mutation spec carries the key as a bare path element, so the banned shape is never written at all. --self-test applies these to a deep copy at runtime.",
+      "clean": {
+        "totalCalls": 1886587,
+        "period": {
+          "from": "2026-04-10",
+          "to": "2026-12-25"
+        },
+        "overall": {
+          "totalCalls": 1886587,
+          "totalEvaluated": 1797026,
+          "pfeWinRate": 0.9043425081217523
+        },
+        "byAsset": {
+          "CL": {
+            "count": 28567,
+            "tier": 3,
+            "pfeWinRate": 0.9216329699022617,
+            "coins": [
+              "CL",
+              "USOIL",
+              "NCCO1OILWTI2USD",
+              "XTI"
+            ]
+          }
+        },
+        "byTier": {
+          "tier1": {
+            "tier": 1,
+            "name": "Blue Chip",
+            "label": "Tier 1",
+            "color": "#58a6ff",
+            "count": 76475,
+            "evaluated": 73498,
+            "pfeWinRate": 0.9120928460638384,
+            "assets": [
+              "BTC",
+              "ETH"
+            ]
+          }
+        },
+        "recentSignals": [
+          {
+            "id": 1892649,
+            "coin": "JTO",
+            "name": "JTO",
+            "timeframe": "30m",
+            "tier": 4,
+            "created_at": 1798196140,
+            "exchange": "BINGX"
+          }
+        ],
+        "methodology": {
+          "pfeWinRate": "Peak Favorable Excursion win rate. Did price move in the signal direction at any point during the evaluation window?"
+        },
+        "hold_rate": 98.4,
+        "asset_count": 2062,
+        "exchange_count": 15,
+        "timeframe_count": 11,
+        "shadow_venue_count": 0,
+        "funding_venue_count": 8,
+        "totalHolds": 117120135
+      },
+      "mutations": [
+        {
+          "path": [
+            "recentSignals",
+            0,
+            "outcome_return_pct"
+          ],
+          "value": -3.2,
+          "why": "the Data Integrity LAW: an internal realised return on a public surface"
+        },
+        {
+          "path": [
+            "recentSignals",
+            0,
+            "call"
+          ],
+          "value": "BUY",
+          "why": "per-signal verdict leak — the paid product"
+        },
+        {
+          "path": [
+            "overall",
+            "pfeWinRate"
+          ],
+          "value": null,
+          "why": "THE OTHER DIRECTION: the surface nulls its own headline"
+        }
+      ]
+    }
+  },
+  "drift_check": {
+    "_doc": "NOT a drift_check_command shell string. That form was measured to have never run once — it was in no script, no workflow and no cron. This names an executable script and its verdict token.",
+    "script": "scripts/check-served-surface-values.mjs",
+    "verdict_token": "SERVED_SURFACE_VALUES_VERDICT",
+    "exit_codes": {
+      "0": "PASS",
+      "1": "FAIL",
+      "3": "INDETERMINATE"
+    },
+    "modes": {
+      "offline": "NOT APPLICABLE to this surface. It is served from algovault.com and this repo exports no pure builder for it (measured: `export function build*Body` in src/ returns buildPublicPlansBody alone), so coverage is live_only. The clean/violating proof pair IS the offline leg.",
+      "live": "--live [baseUrl]. Fetches the deployed surface, cache-busted, and asserts these rules. SCHEDULED as ops/cron/served-surface-values-canary.sh, crontab 47 7 * * * on signal-1, alert SERVED_SURFACE_VALUE_DRIFT. A transport failure is INDETERMINATE, never FAIL."
+    },
+    "registry": "ops/served-surface-values.json"
+  },
+  "proven_able_to_fail": "The clean/violating pair above is executed by scripts/check-served-surface-values.mjs --self-test on every deploy. The mutations were observed producing violations before this file was committed; the clean body was observed producing none."
+}

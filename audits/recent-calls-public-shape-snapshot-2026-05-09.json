@@ -152,5 +152,7 @@
     "slug",
     "timeframe"
   ],
-  "allowed_keys_source": "OPS-SHAPE-SNAPSHOT-INTEGRITY-W1 \u2014 derived from the PUBLIC surface, never an internal type/DB row/pre-formatter object: live public response, GET /api/recent-calls?limit=1 (2026-08-03). Cross-checked both directions against that response."
+  "allowed_keys_source": "OPS-SHAPE-SNAPSHOT-INTEGRITY-W1 \u2014 derived from the PUBLIC surface, never an internal type/DB row/pre-formatter object: live public response, GET /api/recent-calls?limit=1 (2026-08-03). Cross-checked both directions against that response.",
+  "superseded_by": "recent-calls-public-shape-snapshot-2026-12-26.json",
+  "superseded_reason": "OPS-COIN-NAMES-W5 CH1. Superseded by audits/recent-calls-public-shape-snapshot-2026-12-26.json: `slug` is the asset's usual name. Exactly two keys were appended here (superseded_by + superseded_reason) and nothing else was altered. The append is required: src/lib/knowledge-index.ts keys a shape by its endpoint and throws on two live files with the same one. This file stays on disk: a dated ledger states what was true when written."
 }

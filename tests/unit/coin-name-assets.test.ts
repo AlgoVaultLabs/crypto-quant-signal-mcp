@@ -248,7 +248,7 @@ describe('nothing else moves', () => {
   });
 
   it('switched off, the answer is the one without names, byte for byte (AC 2.5)', async () => {
-    vi.stubEnv('COIN_NAMES', '');
+    vi.stubEnv('COIN_NAMES', 'off');
     const off = await view(...DAY);
     expect(off.on).toBe(false);
     for (const [i, stats] of both(CALLS, off).entries()) {

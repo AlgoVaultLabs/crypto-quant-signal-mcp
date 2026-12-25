@@ -127,5 +127,7 @@
     "bytes_measured_note": "Measured on the LIVE tool post-deploy 2026-08-29, not estimated. The pre-deploy figure written here was 18000 for the default response and was WRONG by ~2x: byTier carries a full `assets[]` ticker array per tier, which the compact head keeps. The ratio that justifies `include` is unchanged and is the point — 36 KB default vs 1.09 MB fully included, ~30x.",
     "field_identity_paths_verified": 41843,
     "field_identity_note": "Live post-deploy: the fully-included tool response minus `_algovault` is field-identical to `performance://signal-performance` across 41,843 JSON paths, zero differences. Scalar VALUES drift by the signals recorded between the two calls (measured: totalCalls 521694 vs 521693) — identity is asserted on the path set, never on values across two points in a live stream."
-  }
+  },
+  "superseded_by": "get-track-record-shape-snapshot-2026-12-26.json",
+  "superseded_reason": "OPS-COIN-NAMES-W5 CH1. Superseded by audits/get-track-record-shape-snapshot-2026-12-26.json: an asset has one row, whose `coins` hold the recorded names, and a recent call has its asset's usual `name`. Exactly two keys were appended here (superseded_by + superseded_reason) and nothing else was altered. The append is required: src/lib/knowledge-index.ts keys a shape by its endpoint and throws on two live files with the same one. This file stays on disk: a dated ledger states what was true when written."
 }

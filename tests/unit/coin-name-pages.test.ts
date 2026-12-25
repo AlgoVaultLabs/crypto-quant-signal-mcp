@@ -129,7 +129,7 @@ const readsRecentCalls = (): void => {
 };
 
 const WITHOUT: Array<[string, () => void]> = [
-  ['switched off', () => { vi.stubEnv('COIN_NAMES', ''); }],
+  ['switched off', () => { vi.stubEnv('COIN_NAMES', 'off'); }],
   ['without a run to read', () => {
     _useCoinNamesForTest(null);
     store.lastRunAt.mockRejectedValue(new Error('no such table: coin_name_runs'));

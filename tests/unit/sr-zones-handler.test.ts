@@ -21,6 +21,7 @@ import { runGetSrZones, DEFAULT_SR_ZONES_DEPS, type SrZonesDeps, type GetSrZones
 import { checkQuota, trackCall, _resetCallTrackersForTest, resetLicenseCache } from '../../src/lib/license.js';
 import { FREE_DAILY_CALLS } from '../../src/lib/plans.js';
 import { intervalMsFor } from '../../src/lib/candle-guard.js';
+import { _useCoinNamesForTest } from '../../src/lib/coin-name-edge.js';
 import { StaleUpstreamWindowError, UpstreamRateLimitError } from '../../src/lib/errors.js';
 import { computeSrZones, type SrZone } from '../../src/lib/sr-zones/zones.js';
 import { priceLevelStep } from '../../src/lib/sr-zones/rounding.js';
@@ -136,10 +137,12 @@ const refusalOf = (o: GetSrZonesOutcome) => {
 beforeEach(() => {
   _resetCallTrackersForTest();
   resetLicenseCache();
+  _useCoinNamesForTest([]); // names at hand, as on the server: nothing awaits them
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(NOW));
 });
 afterEach(() => {
+  _useCoinNamesForTest(null);
   vi.useRealTimers();
 });
 

@@ -275,11 +275,19 @@ describe('switched off, and without names (AC 1.3)', () => {
   };
   const lines = () => vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-  it.each([['off'], [undefined], ['yes']])('COIN_NAMES=%s reads nothing and answers as today', async (value) => {
-    vi.stubEnv('COIN_NAMES', value);
+  it('COIN_NAMES=off reads nothing and answers as before', async () => {
+    vi.stubEnv('COIN_NAMES', 'off');
     const warn = lines();
     await asToday();
     expect([store.lastRunAt, store.loadNames, warn].map((fn) => fn.mock.calls.length)).toEqual([0, 0, 0]);
+  });
+
+  it.each([[undefined], ['yes'], ['on']])('COIN_NAMES=%s answers with the usual name', async (value) => {
+    vi.stubEnv('COIN_NAMES', value);
+    store.lastRunAt.mockResolvedValue(1);
+    store.loadNames.mockResolvedValue([row('BINGX', 'NCCO1OILWTI2USD-USDT', 'NCCO1OILWTI2USD', 'CL')]);
+    const names = await coinNames();
+    expect([names.nameOf('BINGX', 'NCCO1OILWTI2USD'), names.find('BINGX', 'CL').key]).toEqual(['CL', 'NCCO1OILWTI2USD']);
   });
 
   it('the switch and its date go together: a row from before the date holds the text of its time', async () => {
