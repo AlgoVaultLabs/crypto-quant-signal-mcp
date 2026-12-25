@@ -18,12 +18,20 @@ const store = vi.hoisted(() => {
 });
 vi.mock('../../src/lib/coin-name-store.js', () => store);
 /** The recorded count was made before the list was checked against prices: with the 26 names that didn't pass, and
- *  `BIANRENSHENG` where production says `BNLIFE`. */
+ *  `BIANRENSHENG` where production says `BNLIFE`. The day's lists lack 61 stocks that production has a row of. */
 vi.mock('../../src/lib/old-coin-names.js', async (original) => {
-  const { OLD_COIN_NAMES } = await original<typeof import('../../src/lib/old-coin-names.js')>();
+  const real = await original<typeof import('../../src/lib/old-coin-names.js')>();
   const dropped = ['ADM', 'AFRM', 'APO', 'BNTX', 'CHYM', 'DOCU', 'DTE', 'ENPH', 'EXPE', 'FIG', 'FTAI', 'GPN', 'GRAB', 'HAL', 'HBM',
     'HUBS', 'IBIDEN', 'MTZ', 'MXL', 'QXO', 'RCL', 'RRC', 'SCCO', 'TECK', 'UMC', 'WPM'];
-  return { OLD_COIN_NAMES: new Map([...OLD_COIN_NAMES, ...dropped.map((name) => [`MEXC ${name}STOCK`, name] as const), ['HTX 币安人生', 'BIANRENSHENG']]) };
+  const names = new Map([...real.OLD_COIN_NAMES, ...dropped.map((name) => [`MEXC ${name}STOCK`, name] as const), ['HTX 币安人生', 'BIANRENSHENG']]);
+  const stocks = {
+    XT: 'ABBV ADI ADVANTEST AEHR AMGN AMKR ASX BA BKNG BMNR CGNX COP CRDO ETN EWZS FISV FTNT GE GGLL GLW HLT HPE INFQ ISRG IWM ' +
+      'JIO JNJ KORU LMT LUNR MEDIATEK MELI MPWR MSTU NU OKTA OUST PBR PEP PG RDW SHEIN SMIC SOXX SSPC TLT TSEM TWLO UMC USDEX ' +
+      'USO VOO VRT XIAOMI XLV XP',
+    BYBIT: 'DANGOTE MOONSHOT OPENAI OURA POLYMARKET',
+  };
+  const kinds = Object.entries(stocks).flatMap(([exchange, texts]) => texts.split(' ').map((text) => [`${exchange} ${text}`, 'stock'] as const));
+  return { OLD_COIN_NAMES: names, OLD_KINDS: new Map([...real.OLD_KINDS, ...kinds]) };
 });
 
 import { _clearAssetClassCache, _loadVenueRecordsForTest, buildAssetClassSnapshot, venueNativeName, venueRecord } from '../../src/lib/asset-class-detection.js';
@@ -33,6 +41,7 @@ import type { CoinNames } from '../../src/lib/coin-name-edge.js';
 import type { StoredName } from '../../src/lib/coin-name-store.js';
 import { nameContracts } from '../../src/lib/coin-names.js';
 import type { ContractFacts } from '../../src/lib/coin-names.js';
+import { OLD_KINDS } from '../../src/lib/old-coin-names.js';
 import type { FieldVenue } from '../../src/lib/market-sessions-constants.js';
 import {
   _clearPerformanceStatsCache, _computeStatsOracle, aggregateRowsInJs, canonicalizeForCompare, dbRun, getPerformanceStatsAsync, recordSignal, rollupStats,
@@ -105,10 +114,10 @@ beforeAll(() => {
     .flatMap(([exchange, { byAsset }]) => Object.entries(byAsset).map(([coin, r], i) => group(exchange, coin, r.count, r, 9_000 - i)));
   const seen = new Map<string, number>();
   for (const { coin, cnt } of RECORD) seen.set(coin, (seen.get(coin) ?? 0) + cnt);
-  // Calls on an exchange the answer doesn't list. EdgeX is one, and the job names none of its contracts.
+  // Calls on an exchange the answer doesn't list: BitMart or EdgeX. The job names no contract of theirs, the old kinds say whose stock it was.
   for (const [coin, r] of Object.entries(record.byAsset)) {
     const rest = r.count - (seen.get(coin) ?? 0);
-    if (rest > 0) RECORD.push(group('EDGEX', coin, rest, r, 0));
+    if (rest > 0) RECORD.push(group(OLD_KINDS.has(`BITMART ${coin}`) ? 'BITMART' : 'EDGEX', coin, rest, r, 0));
   }
 });
 beforeEach(() => {
