@@ -46,7 +46,7 @@
  * subtraction. Measured today both legs yield the same 14 ids, so behaviour is unchanged;
  * the intersection is what keeps the guarantee under a partial outage.
  */
-import type { PerformanceStats } from '../types.js';
+import type { AssetRow, PerformanceStats } from '../types.js';
 
 /**
  * Shadow-mode timeframes, stripped from `byTimeframe` unless explicitly revealed.
@@ -187,7 +187,6 @@ export function isPublicVenue(exchange: string | null | undefined, allow: Public
 }
 
 type TfAgg = { count: number; evaluated: number; pfeWinRate: number | null };
-type AssetAgg = { count: number; tier: number; pfeWinRate: number | null };
 
 /** The public track-record shape. Optional members are the `include`-gated sections. */
 export interface PublicPerformance {
@@ -196,7 +195,8 @@ export interface PublicPerformance {
   overall: { totalCalls: number; totalEvaluated: number; pfeWinRate: number | null };
   byCallType: Record<string, TfAgg>;
   byTimeframe: Record<string, TfAgg>;
-  byAsset?: Record<string, AssetAgg>;
+  /** One row per recorded name; while usual names are on, one per asset. `byExchange[].byAsset` and `byTier[].assets` too. */
+  byAsset?: Record<string, AssetRow>;
   byExchange?: PerformanceStats['byExchange'];
   byTier: PerformanceStats['byTier'];
   recentSignals?: PerformanceStats['recentSignals'];
@@ -204,7 +204,7 @@ export interface PublicPerformance {
 }
 
 const pickTfAgg = (a: TfAgg): TfAgg => ({ count: a.count, evaluated: a.evaluated, pfeWinRate: a.pfeWinRate });
-const pickAssetAgg = (a: AssetAgg): AssetAgg => ({ count: a.count, tier: a.tier, pfeWinRate: a.pfeWinRate });
+const pickAssetRow = (a: AssetRow): AssetRow => ({ count: a.count, tier: a.tier, pfeWinRate: a.pfeWinRate, ...(a.coins && { coins: a.coins }) });
 
 function pickTfMap(m: Record<string, TfAgg> | undefined, allow?: PublicPerformanceAllowList): Record<string, TfAgg> {
   const out: Record<string, TfAgg> = {};
@@ -215,9 +215,9 @@ function pickTfMap(m: Record<string, TfAgg> | undefined, allow?: PublicPerforman
   return out;
 }
 
-function pickAssetMap(m: Record<string, AssetAgg> | undefined): Record<string, AssetAgg> {
-  const out: Record<string, AssetAgg> = {};
-  for (const [k, v] of Object.entries(m ?? {})) out[k] = pickAssetAgg(v);
+function pickAssetMap(m: Record<string, AssetRow> | undefined): Record<string, AssetRow> {
+  const out: Record<string, AssetRow> = {};
+  for (const [k, v] of Object.entries(m ?? {})) out[k] = pickAssetRow(v);
   return out;
 }
 
@@ -252,7 +252,7 @@ export function formatPublicPerformance(
     byTimeframe: pickTfMap(stats.byTimeframe, allow),
   } as PublicPerformance;
 
-  if (wants('byAsset')) out.byAsset = pickAssetMap(stats.byAsset);
+  if (wants('byAsset')) out.byAsset = pickAssetMap(stats.joined?.byAsset ?? stats.byAsset);
 
   if (wants('byExchange')) {
     const byExchange: PerformanceStats['byExchange'] = {};
@@ -266,7 +266,7 @@ export function formatPublicPerformance(
         byTimeframe: pickTfMap(agg.byTimeframe, allow),
         byTier: pickTfMap(agg.byTier),
         byCallType: pickTfMap(agg.byCallType),
-        byAsset: pickAssetMap(agg.byAsset),
+        byAsset: pickAssetMap(stats.joined?.byExchange[ex] ?? agg.byAsset),
       };
     }
     out.byExchange = byExchange;
@@ -276,7 +276,7 @@ export function formatPublicPerformance(
   for (const [k, t] of Object.entries(stats.byTier ?? {})) {
     byTier[k] = {
       tier: t.tier, name: t.name, label: t.label, color: t.color,
-      count: t.count, evaluated: t.evaluated, pfeWinRate: t.pfeWinRate, assets: t.assets,
+      count: t.count, evaluated: t.evaluated, pfeWinRate: t.pfeWinRate, assets: stats.joined?.byTier[k] ?? t.assets,
     };
   }
   out.byTier = byTier;

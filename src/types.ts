@@ -697,6 +697,15 @@ export interface SignalRecord {
   exchange?: string;
 }
 
+/** A row of the asset list. */
+export interface AssetRow {
+  count: number;
+  tier: number;
+  pfeWinRate: number | null;
+  /** The names its calls were recorded under, most calls first. Absent when that is only the row's own. */
+  coins?: string[];
+}
+
 export interface PerformanceStats {
   /** v1.10.0 canonical key. Was `totalSignals` pre-1.10. */
   totalCalls: number;
@@ -716,11 +725,7 @@ export interface PerformanceStats {
   /** v1.10.0 canonical breakdown by trade-call type (BUY/SELL/HOLD). Was `bySignalType` pre-1.10. */
   byCallType: Record<string, { count: number; evaluated: number; pfeWinRate: number | null }>;
   byTimeframe: Record<string, { count: number; evaluated: number; pfeWinRate: number | null }>;
-  byAsset: Record<string, {
-    count: number;
-    tier: number;
-    pfeWinRate: number | null;
-  }>;
+  byAsset: Record<string, AssetRow>;
   /** Per-exchange aggregates for dashboard filtering without client-side recomputation. */
   byExchange: Record<string, {
     exchange: string;
@@ -730,7 +735,7 @@ export interface PerformanceStats {
     byTimeframe: Record<string, { count: number; evaluated: number; pfeWinRate: number | null }>;
     byTier: Record<string, { count: number; evaluated: number; pfeWinRate: number | null }>;
     byCallType: Record<string, { count: number; evaluated: number; pfeWinRate: number | null }>;
-    byAsset: Record<string, { count: number; tier: number; pfeWinRate: number | null }>;
+    byAsset: Record<string, AssetRow>;
   }>;
   byTier: Record<string, {
     tier: number;
@@ -742,6 +747,15 @@ export interface PerformanceStats {
     pfeWinRate: number | null;
     assets: string[];
   }>;
+  /** The asset lists again with one row per asset, under its usual name. Only while names are on. The lists above go by
+   *  recorded name, for the code that looks recorded names up. */
+  joined?: {
+    byAsset: Record<string, AssetRow>;
+    /** Per exchange. */
+    byExchange: Record<string, Record<string, AssetRow>>;
+    /** The assets of each tier. */
+    byTier: Record<string, string[]>;
+  };
   /**
    * PERFORMANCE-PUBLIC-SANITIZE-W1 (2026-05-15): public-shape contract per
    * `audits/performance-public-shape-snapshot-2026-05-14.json`. `.call`

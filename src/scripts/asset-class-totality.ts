@@ -68,7 +68,8 @@ const EXIT: Record<TotalityVerdict, number> = { PASS: 0, FAIL: 1, INDETERMINATE:
 export const DEFAULT_CENSUS_PATH = path.resolve(__dirname, '..', '..', 'tests', 'fixtures', 'asset-class-census.json');
 const PERFORMANCE_PUBLIC_URL = 'https://algovault.com/api/performance-public';
 
-export interface TierView { tier?: number; count?: number }
+/** `coins`: the names its calls were recorded under, where that is not only the row's own. A class goes by those. */
+export interface TierView { tier?: number; count?: number; coins?: string[] }
 /** The slice of `/api/performance-public` the tier check reads. */
 export interface PerformancePublicTiers {
   byAsset?: Record<string, TierView>;
@@ -283,21 +284,24 @@ function tierFindings(snap: AssetClassSnapshot, perf: PerformancePublicTiers): F
     return record?.flag ? cls : null;
   };
   for (const [on, { byAsset }] of Object.entries(byExchange)) {
-    for (const [coin, { tier, count }] of Object.entries(byAsset ?? {})) {
+    for (const [asset, { tier, count, coins = [asset] }] of Object.entries(byAsset ?? {})) {
       if (tier !== 2 && tier !== 4) continue;
-      const cls = classOf(coin, on);
-      if (sideOf(cls) !== 'TRADFI') continue;
-      out.push({
-        kind: 'tier', on, key: [on, coin], facts: `tier=${tier} class=${cls} calls=${count ?? 0}`,
-        sees: `${coin} on ${on} counts as a coin (tier ${tier}) in the public totals, though our calls there answer ${cls}`,
-        decide: `is ${coin} on ${on} ${cls}, or a coin of that name?`,
-      });
+      for (const coin of coins) {
+        const cls = classOf(coin, on);
+        if (sideOf(cls) !== 'TRADFI') continue;
+        out.push({
+          kind: 'tier', on, key: [on, coin], facts: `tier=${tier} class=${cls} calls=${count ?? 0}`,
+          sees: `${coin} on ${on} counts as a coin (tier ${tier}) in the public totals, though our calls there answer ${cls}`,
+          decide: `is ${coin} on ${on} ${cls}, or a coin of that name?`,
+        });
+      }
     }
   }
   for (const [coin, { tier, count }] of Object.entries(perf.byAsset ?? {})) {
     if (tier !== 3) continue;
     const on = Object.keys(byExchange).filter((exchange) => byExchange[exchange].byAsset?.[coin]);
-    if (on.length === 0 || !on.every((exchange) => classOf(coin, exchange) === 'CRYPTO')) continue;
+    const isCoin = (exchange: string) => (byExchange[exchange].byAsset![coin].coins ?? [coin]).every((c) => classOf(c, exchange) === 'CRYPTO');
+    if (on.length === 0 || !on.every(isCoin)) continue;
     out.push({
       kind: 'tier', on: 'ALL', key: [coin, 'crypto'], facts: `tier=3 class=CRYPTO calls=${count ?? 0}`,
       sees: `${coin} counts as TradFi (tier 3) in the public totals, though our calls on ${named(on)} answer crypto`,

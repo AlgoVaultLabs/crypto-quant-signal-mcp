@@ -154,7 +154,7 @@ export async function getAssetCount(): Promise<number> {
   try {
     const { getSignalPerformance } = await import('../resources/signal-performance.js');
     const stats = await getSignalPerformance();
-    const count = stats?.byAsset ? Object.keys(stats.byAsset).length : 0;
+    const count = Object.keys(stats?.joined?.byAsset ?? stats?.byAsset ?? {}).length;
     _assetCountCache = { value: count, fetchedAt: Date.now() };
     return count;
   } catch {

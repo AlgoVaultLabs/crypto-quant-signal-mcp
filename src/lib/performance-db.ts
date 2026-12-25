@@ -5,7 +5,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import type { SignalRecord, SignalVerdict, PerformanceStats, ExchangeId } from '../types.js';
+import type { SignalRecord, SignalVerdict, PerformanceStats, AssetRow, ExchangeId } from '../types.js';
+import type { CoinNames } from './coin-name-edge.js';
 import { classifyAsset, majorityTier, TIER_DEFINITIONS, getTop20ByOI, type AssetTier } from './asset-tiers.js';
 import { assetClassProbedAt, warmAssetClasses } from './asset-class-detection.js';
 import { isShortLivedScript } from './runtime.js';
@@ -3675,7 +3676,7 @@ export function getPerformanceStats(): PerformanceStats {
   // `emptyStats()` outright under PG, so prod never reaches here — and the venue allow-list
   // resolves from an async DB read that a sync function cannot await. Documented rather than
   // faked: a SQLite deployment serving this path would not have the row filter.
-  const stats = computeStats(all, null, null);
+  const stats = computeStats(all, null, null, null);
   perfStatsCache.set(bucket, { stats, computedAt: Date.now() });
   console.debug(`[perf-stats] cache miss bucket=${bucket} rows=${all.length} elapsedMs=${Date.now() - t0}`);
   return stats;
@@ -3706,15 +3707,18 @@ async function computePerformanceStatsAsync(): Promise<PerformanceStats> {
   // governs aggregates and rows alike.
   const { resolvePublicPerformanceAllowList } = await import('./public-performance-formatter.js');
   const recentVenues = (await resolvePublicPerformanceAllowList()).venues;
+  // Imported here because the names are read through this module.
+  const { coinNames } = await import('./coin-name-edge.js');
+  const names = await coinNames();
   let stats: PerformanceStats;
   let rows: number;
   if (useSql) {
     const { groups, period, recentRows } = await aggregateSignalsSql(recentVenues);
-    stats = rollupStats(groups, period, top20, recentRows, recentVenues);
+    stats = rollupStats(groups, period, top20, recentRows, recentVenues, names);
     rows = period.total;
   } else {
     const all = await loadSignalsForStats();
-    stats = computeStats(all, top20, recentVenues);
+    stats = computeStats(all, top20, recentVenues, names);
     rows = all.length;
   }
   // The line keeps its pre-W1 shape ("cache miss" = one compute ran); `bucket` is now informational.
@@ -3893,7 +3897,7 @@ function admitRecent(rows: SignalRecord[], scope: RecentVenueScope): SignalRecor
   return rows.filter(r => scope.has(r.exchange || 'HL'));
 }
 
-function computeStats(rows: SignalRecord[], top20ByOI: Set<string> | null, recentVenues: RecentVenueScope): PerformanceStats {
+function computeStats(rows: SignalRecord[], top20ByOI: Set<string> | null, recentVenues: RecentVenueScope, names: StatsNames): PerformanceStats {
   // OPS-SIGNAL-PERSISTENCE-BAND-CAPTURE-W1 R1 — the published population, stated ONCE.
   //
   // Applied here rather than at each cohort deliberately: this function derives ~11 separate
@@ -3975,7 +3979,7 @@ function computeStats(rows: SignalRecord[], top20ByOI: Set<string> | null, recen
 
     byAsset[coin] = {
       count: group.length,
-      tier: headlineTier(tierOf, coin, group.map(s => ({ venue: s.exchange || 'HL', n: 1 }))),
+      tier: headlineTier(tierOf, group.map(s => ({ coin, venue: s.exchange || 'HL', n: 1 }))),
       pfeWinRate: pfeGroup.length > 0 ? pfeWinsGroup.length / pfeGroup.length : null,
     };
   }
@@ -4086,6 +4090,7 @@ function computeStats(rows: SignalRecord[], top20ByOI: Set<string> | null, recen
     byAsset,
     byExchange,
     byTier,
+    ...(names?.on && { joined: joinAssets(aggregateRowsInJs(all).groups, tierOf, names) }),
     // PERFORMANCE-PUBLIC-SANITIZE-W1 (2026-05-15): Data Integrity LAW enforced
     // at the generator. `.call` (BUY/SELL/HOLD direction) + `.confidence`
     // (0-100 score) DROPPED from public response shape — they are the core
@@ -4243,19 +4248,61 @@ const _byTf = (gs: StatGroupRow[]) => ({ count: _sumEval(gs), evaluated: _sumEva
  */
 type TierOf = (coin: string, venue: string) => AssetTier;
 function makeTierOf(top20ByOI: Set<string> | null): TierOf {
-  const memo = new Map<string, AssetTier>();
+  return _perStoredName((coin, venue) => classifyAsset(coin, top20ByOI, venue));
+}
+/** `find`, asked once per recorded name and exchange. */
+function _perStoredName<T>(find: (coin: string, venue: ExchangeId) => T): (coin: string, venue: string) => T {
+  const memo = new Map<string, T>();
   return (coin, venue) => {
     const k = `${venue}${STAT_GROUP_KEY_SEP}${coin}`;
     let t = memo.get(k);
-    if (t === undefined) memo.set(k, (t = classifyAsset(coin, top20ByOI, venue as ExchangeId)));
+    if (t === undefined) memo.set(k, (t = find(coin, venue as ExchangeId)));
     return t;
   };
 }
-function headlineTier(tierOf: TierOf, coin: string, calls: Iterable<{ venue: string; n: number }>): AssetTier {
+function headlineTier(tierOf: TierOf, calls: Iterable<{ coin: string; venue: string; n: number }>): AssetTier {
   const w = new Map<AssetTier, number>();
-  let venue = 'HL';
-  for (const c of calls) { const t = tierOf(coin, c.venue); w.set(t, (w.get(t) ?? 0) + c.n); venue = c.venue; }
-  return majorityTier(w) ?? tierOf(coin, venue);
+  let t: AssetTier = 4;
+  for (const c of calls) { t = tierOf(c.coin, c.venue); w.set(t, (w.get(t) ?? 0) + c.n); }
+  return majorityTier(w) ?? t;
+}
+
+/**
+ * The usual names the asset lists are joined by, `null` for the recorded names alone. Required, like `RecentVenueScope`,
+ * so that neither builder can be left without them unseen: production runs `rollupStats`, a test database `computeStats`.
+ */
+export type StatsNames = CoinNames | null;
+
+/**
+ * The asset lists with one row per asset: calls recorded under several names join when they were about the same asset. A
+ * recorded name says which only together with its exchange. A row counts, scores and stands as a recorded one does, and has
+ * the tier that most of its calls count at.
+ */
+function joinAssets(groups: StatGroupRow[], tierOf: TierOf, names: CoinNames): NonNullable<PerformanceStats['joined']> {
+  const assetOf = _perStoredName((coin, venue): string => names.stored(venue, coin).asset);
+  const nameOf = (g: StatGroupRow): string => assetOf(g.coin, g.exchange);
+  const rows = (gs: StatGroupRow[]): Record<string, AssetRow> => {
+    const groupsByAsset = _bucketBy(gs, nameOf);
+    return Object.fromEntries(_orderByRecency(nameOf, gs).map((asset) => {
+      const all = groupsByAsset.get(asset) ?? [];
+      const calls = new Map<string, number>();
+      for (const g of all) calls.set(g.coin, (calls.get(g.coin) ?? 0) + g.cnt);
+      const coins = [...calls.keys()].sort((a, b) => calls.get(b)! - calls.get(a)! || (a < b ? -1 : 1));
+      return [asset, {
+        count: _sumCnt(all),
+        tier: headlineTier(tierOf, all.map(g => ({ coin: g.coin, venue: g.exchange, n: g.cnt }))),
+        pfeWinRate: _wr(all.filter(g => g.signal !== 'HOLD')),
+        ...((coins.length > 1 || coins[0] !== asset) && { coins }),
+      }];
+    }));
+  };
+  const groupsByTier = _bucketBy(groups.filter(g => g.signal !== 'HOLD'), g => `tier${tierOf(g.coin, g.exchange)}`);
+  return {
+    byAsset: rows(groups),
+    byExchange: Object.fromEntries([..._bucketBy(groups, g => g.exchange)].map(([exchange, gs]) => [exchange, rows(gs)])),
+    byTier: Object.fromEntries(TIER_DEFINITIONS.map(td => `tier${td.tier}`)
+      .map(tier => [tier, [...new Set((groupsByTier.get(tier) ?? []).map(nameOf))].sort()])),
+  };
 }
 
 /**
@@ -4270,6 +4317,7 @@ export function rollupStats(
   top20ByOI: Set<string> | null,
   recentRows: SignalRecord[],
   recentVenues: RecentVenueScope,
+  names: StatsNames,
 ): PerformanceStats {
   if (period.total === 0) return emptyStats();
   const nonHold = groups.filter(g => g.signal !== 'HOLD');
@@ -4295,7 +4343,7 @@ export function rollupStats(
   const groupsByCoin = _bucketBy(groups, g => g.coin);
   for (const coin of _orderByRecency(g => g.coin, groups)) {
     const all = groupsByCoin.get(coin) ?? [];
-    byAsset[coin] = { count: _sumCnt(all), tier: headlineTier(tierOf, coin, all.map(g => ({ venue: g.exchange, n: g.cnt }))), pfeWinRate: _wr(all.filter(g => g.signal !== 'HOLD')) };
+    byAsset[coin] = { count: _sumCnt(all), tier: headlineTier(tierOf, all.map(g => ({ coin, venue: g.exchange, n: g.cnt }))), pfeWinRate: _wr(all.filter(g => g.signal !== 'HOLD')) };
   }
 
   // byTier — FIXED TIER_DEFINITIONS order (Q3); nonHold; assets = sorted distinct nonHold coins∈tier
@@ -4335,6 +4383,7 @@ export function rollupStats(
     byAsset,
     byExchange,
     byTier,
+    ...(names?.on && { joined: joinAssets(groups, tierOf, names) }),
     // OPS-RECENT-SIGNALS-VENUE-FILTER-W1: on THIS branch the venue predicate is already in the
     // SQL (`recentSql`), because `LIMIT 20` runs in the database — a JS filter here could never
     // see a 21st row to backfill with. `admitRecent` is applied anyway so the two branches are
@@ -4359,8 +4408,8 @@ export function canonicalizeForCompare(v: unknown): unknown {
 }
 
 /** Test-seam: invoke the FROZEN oracle without exporting/altering computeStats itself. */
-export function _computeStatsOracle(rows: SignalRecord[], top20ByOI: Set<string> | null, recentVenues: RecentVenueScope): PerformanceStats {
-  return computeStats(rows, top20ByOI, recentVenues);
+export function _computeStatsOracle(rows: SignalRecord[], top20ByOI: Set<string> | null, recentVenues: RecentVenueScope, names: StatsNames): PerformanceStats {
+  return computeStats(rows, top20ByOI, recentVenues, names);
 }
 
 // ── OPS-PERFSTATS-SQL-PUSHDOWN-W1 (CH2) — SQL pushdown (PG only, dark behind a flag) ──
@@ -4462,11 +4511,11 @@ export async function aggregateSignalsSql(recentVenues: RecentVenueScope): Promi
 // Probe seams (underscore-prefixed) for the live byte-equivalence gate (audits/perfstats-equivalence-probe.js).
 export async function _perfStatsOldPath(top20: Set<string> | null, recentVenues: RecentVenueScope = null): Promise<{ stats: PerformanceStats; total: number }> {
   const all = await loadSignalsForStats();
-  return { stats: computeStats(all, top20, recentVenues), total: all.length };
+  return { stats: computeStats(all, top20, recentVenues, null), total: all.length };
 }
 export async function _perfStatsNewPath(top20: Set<string> | null, recentVenues: RecentVenueScope = null): Promise<{ stats: PerformanceStats; total: number }> {
   const { groups, period, recentRows } = await aggregateSignalsSql(recentVenues);
-  return { stats: rollupStats(groups, period, top20, recentRows, recentVenues), total: period.total };
+  return { stats: rollupStats(groups, period, top20, recentRows, recentVenues, null), total: period.total };
 }
 
 // ── Public recent signals (for /api/performance-public.recentSignals[] + /track-record dashboard) ──
