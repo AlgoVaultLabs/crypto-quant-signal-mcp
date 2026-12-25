@@ -47,7 +47,7 @@ import {
   ADMIN_UNAUTHORIZED_PAGE,
   ADMIN_UNAUTHORIZED_API,
 } from './lib/admin-auth.js';
-import { closeDb, getConfidenceBands, getBandSignalCounts, getHoldStats, getRecentMerkleBatches, MERKLE_BATCHES_PAGE_SIZE, getMerkleBatchSummary, getSignalWithBatch, getSignalByHash, dbQuery, isPgBackend, upsertAgentSession, getSampleSignalsFromLatestBatch, getRecentCallsAsync, type RecentCall } from './lib/performance-db.js';
+import { closeDb, getConfidenceBands, getBandSignalCounts, getHoldStats, getRecentMerkleBatches, MERKLE_BATCHES_PAGE_SIZE, getMerkleBatchSummary, getSignalWithBatch, getSignalByHash, dbQuery, isPgBackend, upsertAgentSession, getSampleSignalsFromLatestBatch, getRecentCallsAsync, coinAndName, type RecentCall, type VerifySampleResult } from './lib/performance-db.js';
 import { registerWebhookRoutes, resolveOwner, authRequired, refuseOwner } from './lib/webhook-api.js';
 import { registerPreTradeRulesRoutes } from './lib/pre-trade-rules-api.js';
 import { formatShadowVenuePublic, formatVenueForResource } from './lib/venue-public-formatter.js';
@@ -101,6 +101,7 @@ import { getSkillsAnalytics } from './resources/skills-analytics.js';
 import { generateFunnelSnapshot } from './lib/funnel-snapshot.js';
 import { recordFunnelEvent, startPerfStatsWarmer } from './lib/performance-db.js';
 import { startVenueListingWarmer } from './lib/venue-listing.js';
+import { coinNames } from './lib/coin-name-edge.js';
 import { startCoinNameJob } from './lib/coin-name-job.js';
 import { classifyCtaEventType } from './lib/cta-attribution.js';
 import { recordFirstNonHoldVerdict, shouldShowAhaReferral, ahaReferralAlreadyShown } from './lib/aha-event.js';
@@ -547,6 +548,119 @@ export async function verifyCheckLookup(rawId: string): Promise<{ http: 200 | 40
 export async function verifyCheckHttpHandler(req: import('express').Request, res: import('express').Response): Promise<void> {
   const r = await verifyCheckLookup(typeof req.query.id === 'string' ? req.query.id : '');
   res.status(r.http).json(r.body);
+}
+
+/** `GET /api/verify-signal`. `coin` is the recorded name, which the hash holds. */
+export async function verifySignalLookup(
+  query: { hash?: unknown; signalId?: unknown }, contractAddress: string,
+): Promise<{ http: 200 | 400 | 404 | 500; body: Record<string, unknown> }> {
+  const names = await coinNames();
+  // WEBHOOK-HARDENING-W1 C3: dual lookup — `?hash=<signal_hash>` (the form
+  // baked into every webhook verify_url) OR the existing `?signalId=<int>`.
+  const hashParam = typeof query.hash === 'string' ? query.hash.trim() : '';
+  if (hashParam) {
+    if (!/^0x[0-9a-fA-F]{64}$/.test(hashParam)) {
+      return { http: 400, body: { error: 'invalid hash (expected 0x + 64 hex chars)' } };
+    }
+    try {
+      const s = await getSignalByHash(hashParam);
+      if (!s) {
+        return { http: 404, body: { error: 'Signal not found', hash: hashParam, hint: 'No trade call matches this hash. Check the value from your webhook payload.' } };
+      }
+      if (!s.signal_hash || !s.merkle_batch_id) {
+        return { http: 200, body: {
+          verified: false,
+          reason: 'Trade call recorded, awaiting next daily Merkle batch (00:05 UTC)',
+          // PUBLIC allow-list only (no Phase-E keys). Calls-not-signals public names + existing render-compat names.
+          signal: { id: s.id, ...coinAndName(names, s.coin, s.exchange), call: s.signal, direction: s.signal, confidence: s.confidence, timeframe: s.timeframe, exchange: s.exchange, regime: s.regime },
+        } };
+      }
+      const proof = typeof s.merkle_proof === 'string' ? JSON.parse(s.merkle_proof) : s.merkle_proof;
+      const isValid = verifyProof(s.signal_hash as `0x${string}`, proof, s.merkle_root as `0x${string}`);
+      return { http: 200, body: {
+        verified: isValid,
+        signal: {
+          id: s.id, ...coinAndName(names, s.coin, s.exchange), call: s.signal, direction: s.signal, confidence: s.confidence,
+          timeframe: s.timeframe, exchange: s.exchange, regime: s.regime,
+          price_at_call: s.price_at_signal, price: s.price_at_signal, timestamp: s.created_at, hash: s.signal_hash,
+        },
+        batch: {
+          id: s.merkle_batch_id, root: s.merkle_root, signalCount: s.signal_count,
+          txHash: s.tx_hash, blockNumber: s.block_number, publishedAt: s.published_at,
+          basescanUrl: `https://basescan.org/tx/${s.tx_hash}`,
+        },
+        proof,
+        contractAddress,
+        howToVerify: 'Check the Merkle root on-chain at the contract address on Base. The call hash + proof should reconstruct the published root.',
+      } };
+    } catch {
+      return { http: 500, body: { error: 'Verification failed' } };
+    }
+  }
+
+  const signalId = parseInt(query.signalId as string);
+  if (!signalId || isNaN(signalId)) {
+    return { http: 400, body: { error: 'signalId required (integer)' } };
+  }
+  try {
+    const s = await getSignalWithBatch(signalId);
+    if (!s) return { http: 404, body: { error: 'Signal not found' } };
+
+    if (!s.signal_hash || !s.merkle_batch_id) {
+      return { http: 200, body: {
+        verified: false,
+        reason: 'Signal not yet included in a Merkle batch',
+        signal: { id: s.id, ...coinAndName(names, s.coin, s.exchange), direction: s.signal, confidence: s.confidence },
+      } };
+    }
+
+    const proof = typeof s.merkle_proof === 'string' ? JSON.parse(s.merkle_proof) : s.merkle_proof;
+    const isValid = verifyProof(s.signal_hash as `0x${string}`, proof, s.merkle_root as `0x${string}`);
+
+    return { http: 200, body: {
+      verified: isValid,
+      signal: {
+        id: s.id, ...coinAndName(names, s.coin, s.exchange), direction: s.signal, confidence: s.confidence,
+        timeframe: s.timeframe, price: s.price_at_signal, timestamp: s.created_at, hash: s.signal_hash,
+      },
+      batch: {
+        id: s.merkle_batch_id, root: s.merkle_root, signalCount: s.signal_count,
+        txHash: s.tx_hash, blockNumber: s.block_number, publishedAt: s.published_at,
+        basescanUrl: `https://basescan.org/tx/${s.tx_hash}`,
+      },
+      proof,
+      contractAddress,
+      howToVerify: 'Check the Merkle root on-chain at the contract address on Base. The signal hash + proof should reconstruct the published root.',
+    } };
+  } catch {
+    return { http: 500, body: { error: 'Verification failed' } };
+  }
+}
+
+let verifySampleCache: VerifySampleResult = { batchId: -1, publishedAt: null, signals: [] };
+
+/**
+ * `GET /api/verify-sample-ids`: five calls of the latest batch, each of another name. The calls stay until a new batch lands;
+ * their names are those of the moment.
+ */
+export async function verifySamples(): Promise<{ batchId: number | null; publishedAt: number | null; signals: object[] }> {
+  const names = await coinNames();
+  const latest = await getSampleSignalsFromLatestBatch();
+  if (latest.batchId !== verifySampleCache.batchId) verifySampleCache = latest;
+  const { batchId, publishedAt, signals } = verifySampleCache;
+  const byName = new Map<string, object>();
+  for (const { id, coin, exchange, signal, timeframe, confidence } of signals) {
+    const called = coinAndName(names, coin, exchange);
+    const name = called.name ?? coin;
+    if (!byName.has(name)) byName.set(name, { id, ...called, signal, timeframe, confidence });
+  }
+  return { batchId, publishedAt, signals: [...byName.values()].slice(0, 5) };
+}
+
+/** `GET /api/recent-calls`: the newest calls, each under its contract's usual name. */
+export async function namedRecentCalls(limit: number): Promise<RecentCall[]> {
+  const names = await coinNames();
+  return (await getRecentCallsAsync(limit)).map((call) => ({ ...call, slug: names.stored(call.exchange as ExchangeId, call.slug).name }));
 }
 
 function createServer(): McpServer {
@@ -3084,87 +3198,8 @@ async function startHttp() {
   const MERKLE_CONTRACT_ADDR = process.env.MERKLE_CONTRACT_ADDRESS || '';
 
   app.get('/api/verify-signal', async (req, res) => {
-    // WEBHOOK-HARDENING-W1 C3: dual lookup — `?hash=<signal_hash>` (the form
-    // baked into every webhook verify_url) OR the existing `?signalId=<int>`.
-    // The signalId path below is byte-for-byte unchanged.
-    const hashParam = typeof req.query.hash === 'string' ? req.query.hash.trim() : '';
-    if (hashParam) {
-      if (!/^0x[0-9a-fA-F]{64}$/.test(hashParam)) {
-        return res.status(400).json({ error: 'invalid hash (expected 0x + 64 hex chars)' });
-      }
-      try {
-        const s = await getSignalByHash(hashParam);
-        if (!s) {
-          return res.status(404).json({ error: 'Signal not found', hash: hashParam, hint: 'No trade call matches this hash. Check the value from your webhook payload.' });
-        }
-        if (!s.signal_hash || !s.merkle_batch_id) {
-          return res.json({
-            verified: false,
-            reason: 'Trade call recorded, awaiting next daily Merkle batch (00:05 UTC)',
-            // PUBLIC allow-list only (no Phase-E keys). Calls-not-signals public names + existing render-compat names.
-            signal: { id: s.id, coin: s.coin, call: s.signal, direction: s.signal, confidence: s.confidence, timeframe: s.timeframe, exchange: s.exchange, regime: s.regime },
-          });
-        }
-        const proof = typeof s.merkle_proof === 'string' ? JSON.parse(s.merkle_proof) : s.merkle_proof;
-        const isValid = verifyProof(s.signal_hash as `0x${string}`, proof, s.merkle_root as `0x${string}`);
-        return res.json({
-          verified: isValid,
-          signal: {
-            id: s.id, coin: s.coin, call: s.signal, direction: s.signal, confidence: s.confidence,
-            timeframe: s.timeframe, exchange: s.exchange, regime: s.regime,
-            price_at_call: s.price_at_signal, price: s.price_at_signal, timestamp: s.created_at, hash: s.signal_hash,
-          },
-          batch: {
-            id: s.merkle_batch_id, root: s.merkle_root, signalCount: s.signal_count,
-            txHash: s.tx_hash, blockNumber: s.block_number, publishedAt: s.published_at,
-            basescanUrl: `https://basescan.org/tx/${s.tx_hash}`,
-          },
-          proof,
-          contractAddress: MERKLE_CONTRACT_ADDR,
-          howToVerify: 'Check the Merkle root on-chain at the contract address on Base. The call hash + proof should reconstruct the published root.',
-        });
-      } catch {
-        return res.status(500).json({ error: 'Verification failed' });
-      }
-    }
-
-    const signalId = parseInt(req.query.signalId as string);
-    if (!signalId || isNaN(signalId)) {
-      return res.status(400).json({ error: 'signalId required (integer)' });
-    }
-    try {
-      const s = await getSignalWithBatch(signalId);
-      if (!s) return res.status(404).json({ error: 'Signal not found' });
-
-      if (!s.signal_hash || !s.merkle_batch_id) {
-        return res.json({
-          verified: false,
-          reason: 'Signal not yet included in a Merkle batch',
-          signal: { id: s.id, coin: s.coin, direction: s.signal, confidence: s.confidence },
-        });
-      }
-
-      const proof = typeof s.merkle_proof === 'string' ? JSON.parse(s.merkle_proof) : s.merkle_proof;
-      const isValid = verifyProof(s.signal_hash as `0x${string}`, proof, s.merkle_root as `0x${string}`);
-
-      res.json({
-        verified: isValid,
-        signal: {
-          id: s.id, coin: s.coin, direction: s.signal, confidence: s.confidence,
-          timeframe: s.timeframe, price: s.price_at_signal, timestamp: s.created_at, hash: s.signal_hash,
-        },
-        batch: {
-          id: s.merkle_batch_id, root: s.merkle_root, signalCount: s.signal_count,
-          txHash: s.tx_hash, blockNumber: s.block_number, publishedAt: s.published_at,
-          basescanUrl: `https://basescan.org/tx/${s.tx_hash}`,
-        },
-        proof,
-        contractAddress: MERKLE_CONTRACT_ADDR,
-        howToVerify: 'Check the Merkle root on-chain at the contract address on Base. The signal hash + proof should reconstruct the published root.',
-      });
-    } catch {
-      res.status(500).json({ error: 'Verification failed' });
-    }
+    const r = await verifySignalLookup(req.query, MERKLE_CONTRACT_ADDR);
+    res.status(r.http).json(r.body);
   });
 
   // DECISION-CALL-V2-W5 CH3 — a pre_trade_check receipt (public, no auth): verifyCheckLookup's body, the one
@@ -3209,15 +3244,9 @@ async function startHttp() {
   });
 
   // Verify sample IDs — 5 signals from the latest Merkle batch for the /verify Try-It pills
-  let verifySampleCache: { batchId: number | null; data: unknown } = { batchId: -1, data: null };
   app.get('/api/verify-sample-ids', async (_req, res) => {
     try {
-      const result = await getSampleSignalsFromLatestBatch(5);
-      // Cache by batchId — only recompute when a new batch lands
-      if (result.batchId !== verifySampleCache.batchId) {
-        verifySampleCache = { batchId: result.batchId, data: result };
-      }
-      res.json(verifySampleCache.data);
+      res.json(await verifySamples());
     } catch {
       res.status(500).json({ error: 'Failed to load verify samples' });
     }
@@ -3244,7 +3273,7 @@ async function startHttp() {
       if (cached && cached.expiresAt > now) {
         return res.json(cached.value);
       }
-      const value = await getRecentCallsAsync(parsed);
+      const value = await namedRecentCalls(parsed);
       recentCallsCache.set(parsed, { value, expiresAt: now + RECENT_CALLS_TTL_MS });
       res.json(value);
     } catch {
@@ -5346,7 +5375,7 @@ function lbRows() {
   } else if (LB_DIM === 'asset') {
     var ba = d.byAsset || {};
     Object.keys(ba).forEach(function(sym){ var a = ba[sym];
-      rows.push({ label: sym, wr: a.pfeWinRate, n: a.count || 0, tier: a.tier }); });
+      rows.push({ label: sym, coins: a.coins, wr: a.pfeWinRate, n: a.count || 0, tier: a.tier }); });
   }
   return rows;
 }
@@ -5378,7 +5407,7 @@ function renderLeaderboard() {
         + '<td style="text-align:left">'
         + (r.color ? '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + escapeHtml(r.color) + ';margin-right:8px;vertical-align:middle"></span>' : '')
         + (r.tier ? tierBadge(r.tier) + ' ' : '')
-        + '<strong>' + escapeHtml(r.label) + '</strong>'
+        + '<strong' + (r.coins ? ' title="Recorded as ' + escapeHtml(r.coins.join(', ')) + '"' : '') + '>' + escapeHtml(r.label) + '</strong>'
         + (small ? ' <span class="lb-small-sample">small sample</span>' : '') + '</td>'
         + '<td style="text-align:left"><div style="display:flex;align-items:center;gap:10px"><div class="tf-bar-track" style="flex:1;max-width:170px"><div class="tf-bar-fill" style="width:' + (r.wr != null ? Number(r.wr * 100).toFixed(1) : 0) + '%"></div></div><span style="min-width:54px;font-weight:600;color:var(--fg)">' + (r.wr != null ? Number(r.wr * 100).toFixed(1) + '%' : '—') + '</span></div></td>'
         + '<td style="text-align:right;font-variant-numeric:tabular-nums">' + Number(r.n || 0).toLocaleString() + '</td>'
@@ -5464,7 +5493,7 @@ function renderAll() {
     var recent = getFilteredRecent().slice(0,20);
     if (recent.length) {
       // DESIGN-W11-FF3 (2026-05-14): Call + Confidence <td> cells REMOVED per Mr.1 Data Integrity directive. 6-col row: ID / Time / Tier / Asset / Timeframe / Exchange.
-      recentEl.innerHTML = recent.map(function(s){return '<tr><td><a href="/verify?signalId='+encodeURIComponent(s.id)+'" class="id-link">#'+escapeHtml(s.id)+'</a></td><td class="muted">'+timeAgo(s.created_at)+'</td><td>'+tierBadge(s.tier)+'</td><td><strong>'+escapeHtml(s.coin)+'</strong></td><td class="num">'+escapeHtml(s.timeframe)+'</td><td class="muted">'+escapeHtml(s.exchange||'HL')+'</td></tr>';}).join('');
+      recentEl.innerHTML = recent.map(function(s){return '<tr><td><a href="/verify?signalId='+encodeURIComponent(s.id)+'" class="id-link">#'+escapeHtml(s.id)+'</a></td><td class="muted">'+timeAgo(s.created_at)+'</td><td>'+tierBadge(s.tier)+'</td><td><strong>'+escapeHtml(s.name||s.coin)+'</strong>'+(s.name&&s.name!==s.coin?' <span class="muted" style="font-size:11px" title="Recorded as '+escapeHtml(s.coin)+'">'+escapeHtml(s.coin)+'</span>':'')+'</td><td class="num">'+escapeHtml(s.timeframe)+'</td><td class="muted">'+escapeHtml(s.exchange||'HL')+'</td></tr>';}).join('');
     } else { recentEl.innerHTML='<tr><td colspan="6" class="empty">No trade calls'+(activeTfFilter!=='all'?' for '+escapeHtml(activeTfFilter):'')+' yet.</td></tr>'; }
   }
 }

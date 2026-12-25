@@ -219,9 +219,9 @@ describe('nothing else moves', () => {
 
   it('every total stays, and the rows add up to the same calls (AC 2.3)', async () => {
     const totals = (stats: PerformanceStats) => {
-      const { byAsset, byExchange, byTier, ...rest } = formatPublicPerformance(stats, everywhere);
+      const { byAsset, byExchange, byTier, recentSignals, ...rest } = formatPublicPerformance(stats, everywhere);
       return {
-        ...rest, calls: add(byAsset!),
+        ...rest, calls: add(byAsset!), recent: recentSignals.map(({ name: _, ...call }) => call),
         byTier: Object.entries(byTier).map(([tier, { assets: _, ...t }]) => [tier, t]),
         byExchange: Object.entries(byExchange!).map(([exchange, { byAsset: rows, ...e }]) => [exchange, e, add(rows)]),
       };

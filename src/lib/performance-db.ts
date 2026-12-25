@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import type { SignalRecord, SignalVerdict, PerformanceStats, AssetRow, ExchangeId } from '../types.js';
 import type { CoinNames } from './coin-name-edge.js';
+import type { CoinName } from './coin-names.js';
 import { classifyAsset, majorityTier, TIER_DEFINITIONS, getTop20ByOI, type AssetTier } from './asset-tiers.js';
 import { assetClassProbedAt, warmAssetClasses } from './asset-class-detection.js';
 import { isShortLivedScript } from './runtime.js';
@@ -2845,7 +2846,7 @@ export async function getSignalWithBatch(signalId: number): Promise<any | null> 
   const b = getBackend();
   const sql = `
     SELECT s.id, s.coin, s.signal, s.confidence, s.timeframe, s.price_at_signal,
-           s.created_at, s.signal_hash, s.merkle_batch_id, s.merkle_proof,
+           s.created_at, s.signal_hash, s.merkle_batch_id, s.merkle_proof, s.exchange,
            mb.merkle_root, mb.tx_hash, mb.block_number, mb.signal_count, mb.published_at
     FROM signals s
     LEFT JOIN merkle_batches mb ON s.merkle_batch_id = mb.batch_id
@@ -4104,7 +4105,7 @@ function computeStats(rows: SignalRecord[], top20ByOI: Set<string> | null, recen
     // dropped; filtering the pool keeps the window at the 20 most recent PROMOTED rows.
     recentSignals: admitRecent(all, recentVenues).slice(0, 20).map(s => formatPublicRecentSignal({
       id: s.id!,
-      coin: s.coin,
+      ...coinAndName(names, s.coin, s.exchange),
       timeframe: s.timeframe,
       tier: tierOf(s.coin, s.exchange || 'HL'),
       created_at: s.created_at,
@@ -4274,6 +4275,13 @@ function headlineTier(tierOf: TierOf, calls: Iterable<{ coin: string; venue: str
 export type StatsNames = CoinNames | null;
 
 /**
+ * The coin of a stored call as an answer gives it: the recorded name, which the call's hash holds, and while names are on
+ * its contract's usual name beside it.
+ */
+export const coinAndName = (names: StatsNames, coin: string, exchange: string | null | undefined): { coin: string; name?: CoinName } =>
+  ({ coin, ...(names?.on && { name: names.stored((exchange || 'HL') as ExchangeId, coin).name }) });
+
+/**
  * The asset lists with one row per asset: calls recorded under several names join when they were about the same asset. A
  * recorded name says which only together with its exchange. A row counts, scores and stands as a recorded one does, and has
  * the tier that most of its calls count at.
@@ -4390,7 +4398,7 @@ export function rollupStats(
     // byte-identical for a caller that hands this function an unfiltered `recentRows` (the
     // equivalence oracle does exactly that), and so the guarantee does not rest on the SQL alone.
     recentSignals: admitRecent(recentRows, recentVenues).slice(0, 20).map(s => formatPublicRecentSignal({
-      id: s.id!, coin: s.coin, timeframe: s.timeframe, tier: tierOf(s.coin, s.exchange || 'HL'), created_at: s.created_at, exchange: s.exchange || 'HL',
+      id: s.id!, ...coinAndName(names, s.coin, s.exchange), timeframe: s.timeframe, tier: tierOf(s.coin, s.exchange || 'HL'), created_at: s.created_at, exchange: s.exchange || 'HL',
     })),
     methodology: METHODOLOGY,
   };
@@ -4537,6 +4545,7 @@ export async function _perfStatsNewPath(top20: Set<string> | null, recentVenues:
 export interface PublicRecentSignal {
   id: number;
   coin: string;
+  name?: CoinName;
   tier: number;
   timeframe: string;
   exchange: string;
@@ -4546,6 +4555,7 @@ export interface PublicRecentSignal {
 export interface PublicRecentSignalInput {
   id: number;
   coin: string;
+  name?: CoinName;
   tier: number;
   timeframe: string;
   exchange: string;
@@ -4558,13 +4568,14 @@ export interface PublicRecentSignalInput {
 //
 // SECURITY-CRITICAL: this function is the ONLY place that determines what
 // keys appear in /api/performance-public.recentSignals[]. Allow-list pattern:
-// only the 6 enumerated keys ship to clients. Any future caller passing a
-// row with `.call` / `.confidence` / `.outcome_*` / etc. — those fields are
-// IGNORED by this formatter regardless of input shape.
+// only the 6 enumerated keys ship to clients, and `name` while names are on.
+// Any future caller passing a row with `.call` / `.confidence` / `.outcome_*`
+// / etc. — those fields are IGNORED by this formatter regardless of input shape.
 export function formatPublicRecentSignal(row: PublicRecentSignalInput): PublicRecentSignal {
   return {
     id: row.id,
     coin: row.coin,
+    ...(row.name !== undefined && { name: row.name }),
     tier: row.tier,
     timeframe: row.timeframe,
     exchange: row.exchange,
@@ -4641,6 +4652,7 @@ export async function getRecentCallsAsync(limit: number): Promise<RecentCall[]> 
 export interface VerifySample {
   id: number;
   coin: string;
+  exchange: string;
   signal: string;
   timeframe: string;
   confidence: number;
@@ -4653,10 +4665,10 @@ export interface VerifySampleResult {
 }
 
 /**
- * Returns up to `limit` signal IDs from the most recent published Merkle batch,
- * deduplicated by coin for variety. Used by the /verify page's "Try it" pills.
+ * Returns up to `limit` random calls of the most recent published Merkle batch, for the /verify page's "Try it" pills.
+ * The answer picks among them, each of another name.
  */
-export async function getSampleSignalsFromLatestBatch(limit = 5): Promise<VerifySampleResult> {
+export async function getSampleSignalsFromLatestBatch(limit = 20): Promise<VerifySampleResult> {
   const b = getBackend();
   const empty: VerifySampleResult = { batchId: null, publishedAt: null, signals: [] };
 
@@ -4671,32 +4683,21 @@ export async function getSampleSignalsFromLatestBatch(limit = 5): Promise<Verify
       ? batchRows[0].published_at
       : new Date(batchRows[0].published_at as string).getTime();
 
-    // Fetch limit*4 random signals from this batch for coin-dedup headroom.
     // The population is the published one (SQL_PUBLISHED_POPULATION — the recording gate,
     // MIN_TRACKABLE_CONFIDENCE), the same predicate the Merkle selector anchors, so every
     // sample is a row the batch actually covers. OPS-RECORDING-GATE-TRUTH-W1 retired the
     // literal `>= 60` that sat here.
-    const rows = await dbQuery<{ id: number; coin: string; signal: string; timeframe: string; confidence: number }>(
-      `SELECT id, coin, signal, timeframe, confidence
+    const rows = await dbQuery<VerifySample>(
+      `SELECT id, coin, exchange, signal, timeframe, confidence
        FROM signals
        WHERE merkle_batch_id = ?
          AND ${SQL_PUBLISHED_POPULATION}
        ORDER BY RANDOM()
        LIMIT ?`,
-      [batchId, limit * 4]
+      [batchId, limit]
     );
 
-    // Dedupe by coin in JS (SQLite and PG both support ORDER BY RANDOM())
-    const seen = new Set<string>();
-    const signals: VerifySample[] = [];
-    for (const r of rows) {
-      if (seen.has(r.coin)) continue;
-      seen.add(r.coin);
-      signals.push({ id: Number(r.id), coin: r.coin, signal: r.signal, timeframe: r.timeframe, confidence: Number(r.confidence) });
-      if (signals.length >= limit) break;
-    }
-
-    return { batchId, publishedAt, signals };
+    return { batchId, publishedAt, signals: rows.map((r) => ({ ...r, id: Number(r.id), confidence: Number(r.confidence) })) };
   } catch (err) {
     console.debug('getSampleSignalsFromLatestBatch failed:', err instanceof Error ? err.message : err);
     return empty;

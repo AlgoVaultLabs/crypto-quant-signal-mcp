@@ -1041,6 +1041,27 @@ function fmtDate(d) {
          dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hour12: false }) + ' UTC';
 }
 
+// OPS-AUDIT-REMEDIATION-CRITICAL-W1 (SEC-01): every value interpolated into the innerHTML
+// strings below goes through escapeHtml. The \`id\` echo was a reflected DOM XSS — ?signalId=
+// auto-invokes verifySignal() on load and the raw param was concatenated into the NOT FOUND
+// template. Identical helper to landing/index.html:338 — single pattern, not a new one.
+function escapeHtml(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c] || c;
+  });
+}
+// href values get scheme-validated on top of escaping — an attribute-safe string can still be
+// \`javascript:…\`. Anything not http(s) collapses to '#'.
+function safeUrl(u){
+  var v = String(u == null ? '' : u);
+  return /^https?:\\/\\//i.test(v) ? escapeHtml(v) : '#';
+}
+
+// \`coin\` is the name a call was recorded under, the one its hash holds; \`name\` is the usual one.
+function recordedAs(s) {
+  return s.name && s.name !== s.coin ? 'Recorded as ' + s.coin : '';
+}
+
 // DESIGN-W9 dual-render adapter: keep desktop+mobile signal-id inputs synced so verifySignal()
 // always sees the typed value regardless of which artboard is visible at the user's viewport.
 document.addEventListener('input', function(e) {
@@ -1073,13 +1094,15 @@ async function verifySignal() {
   if (btn) { btn.textContent = 'Checking...'; btn.disabled = true; }
   function setAll(content) { mounts.forEach(function(m){ m.innerHTML = content; }); }
   try {
-    var res = await fetch(API_BASE + '/api/verify-signal?signalId=' + id);
+    // WEBHOOK-HARDENING-W1 C3: 0x… input → ?hash= lookup (webhook verify_url form); else ?signalId=.
+    var qp = /^0x[0-9a-fA-F]{1,64}$/.test(id) ? 'hash=' + encodeURIComponent(id) : 'signalId=' + encodeURIComponent(id);
+    var res = await fetch(API_BASE + '/api/verify-signal?' + qp);
     var data = await res.json();
     if (data.error === 'Signal not found') {
       setAll(
         '<div style="padding:20px 0">' +
           '<div style="display:inline-flex;align-items:center;gap:8px;margin-bottom:10px"><span style="width:7px;height:7px;border-radius:50%;background:oklch(0.7 0.18 25)"></span><span style="font-family:var(--font-mono);font-size:11px;color:oklch(0.7 0.18 25);letter-spacing:0.14em;font-weight:700">NOT FOUND</span></div>' +
-          '<p style="font-size:14px;color:var(--fg-3);margin:0">No call with ID ' + id + ' exists.</p>' +
+          '<p style="font-size:14px;color:var(--fg-3);margin:0">No call with ID ' + escapeHtml(id) + ' exists.</p>' +
         '</div>'
       );
       return;
@@ -1089,7 +1112,8 @@ async function verifySignal() {
         '<div style="padding:20px 0">' +
           '<div style="display:inline-flex;align-items:center;gap:8px;margin-bottom:10px"><span style="width:7px;height:7px;border-radius:50%;background:oklch(0.78 0.13 220)"></span><span style="font-family:var(--font-mono);font-size:11px;color:oklch(0.78 0.13 220);letter-spacing:0.14em;font-weight:700">PENDING</span></div>' +
           '<p style="font-size:14px;color:var(--fg-3);margin:0 0 8px">Call recorded, awaiting next daily batch (00:05 UTC).</p>' +
-          '<div style="font-family:var(--font-mono);font-size:11.5px;color:var(--fg-4)">' + data.signal.coin + ' &middot; ' + data.signal.direction + ' &middot; ' + data.signal.confidence + '% confidence</div>' +
+          '<div style="font-family:var(--font-mono);font-size:11.5px;color:var(--fg-4)">' + escapeHtml(data.signal.name || data.signal.coin) + ' &middot; ' + escapeHtml(data.signal.direction) + ' &middot; ' + escapeHtml(data.signal.confidence) + '% confidence' +
+            (recordedAs(data.signal) ? '<span style="display:block;margin-top:4px;font-size:11.5px;color:var(--fg-4)">' + escapeHtml(recordedAs(data.signal)) + '</span>' : '') + '</div>' +
         '</div>'
       );
       return;
@@ -1105,20 +1129,21 @@ async function verifySignal() {
         '<span style="width:7px;height:7px;border-radius:50%;background:var(--accent, var(--mint));box-shadow:0 0 8px var(--accent, var(--mint))"></span>' +
         '<span style="font-family:var(--font-mono);font-size:11px;color:var(--accent, var(--mint));letter-spacing:0.14em;font-weight:700">VERIFIED ON-CHAIN</span>' +
       '</div>' +
-      '<div style="font-family:var(--font-display);font-size:22px;font-weight:600;letter-spacing:-0.018em;color:var(--fg);margin-bottom:6px">Call #' + s.id + '</div>' +
-      '<p style="font-family:var(--font-mono);font-size:12.5px;color:var(--fg-3);margin:0 0 22px">' + s.coin + ' &middot; ' + s.direction + ' &middot; ' + s.confidence + '% confidence' + (s.timeframe ? ' &middot; ' + s.timeframe : '') + '</p>' +
+      '<div style="font-family:var(--font-display);font-size:22px;font-weight:600;letter-spacing:-0.018em;color:var(--fg);margin-bottom:6px">Call #' + escapeHtml(s.id) + '</div>' +
+      '<p style="font-family:var(--font-mono);font-size:12.5px;color:var(--fg-3);margin:0 0 22px">' + escapeHtml(s.name || s.coin) + ' &middot; ' + escapeHtml(s.direction) + ' &middot; ' + escapeHtml(s.confidence) + '% confidence' + (s.timeframe ? ' &middot; ' + escapeHtml(s.timeframe) : '') +
+        (recordedAs(s) ? '<span style="display:block;margin-top:4px;font-size:11.5px;color:var(--fg-4)">' + escapeHtml(recordedAs(s)) + '</span>' : '') + '</p>' +
       // 2-col stats row
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">' +
         '<div><div style="' + labelStyle + ';margin-bottom:5px">Price at Call</div><div style="font-family:var(--font-mono);font-size:13.5px;color:var(--fg)">$' + Number(s.price).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 6}) + '</div></div>' +
-        '<div><div style="' + labelStyle + ';margin-bottom:5px">Timestamp</div><div style="font-family:var(--font-mono);font-size:13.5px;color:var(--fg)">' + fmtDate(s.timestamp) + '</div></div>' +
-        '<div><div style="' + labelStyle + ';margin-bottom:5px">Batch</div><div style="font-family:var(--font-mono);font-size:13.5px;color:var(--fg)">#' + b.id + ' &middot; ' + b.signalCount + ' calls</div></div>' +
-        '<div><div style="' + labelStyle + ';margin-bottom:5px">Published</div><div style="font-family:var(--font-mono);font-size:13.5px;color:var(--fg)">' + fmtDate(b.publishedAt) + '</div></div>' +
+        '<div><div style="' + labelStyle + ';margin-bottom:5px">Timestamp</div><div style="font-family:var(--font-mono);font-size:13.5px;color:var(--fg)">' + escapeHtml(fmtDate(s.timestamp)) + '</div></div>' +
+        '<div><div style="' + labelStyle + ';margin-bottom:5px">Batch</div><div style="font-family:var(--font-mono);font-size:13.5px;color:var(--fg)">#' + escapeHtml(b.id) + ' &middot; ' + escapeHtml(b.signalCount) + ' calls</div></div>' +
+        '<div><div style="' + labelStyle + ';margin-bottom:5px">Published</div><div style="font-family:var(--font-mono);font-size:13.5px;color:var(--fg)">' + escapeHtml(fmtDate(b.publishedAt)) + '</div></div>' +
       '</div>' +
       // Hashes + tx
-      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Call Hash</span><span style="' + valueStyle + '">' + s.hash + '</span></div>' +
-      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Merkle Root</span><span style="' + valueStyle + '">' + b.root + '</span></div>' +
-      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Tx Hash</span><span style="' + valueStyle + '">' + truncHash(b.txHash) + ' <a href="' + b.basescanUrl + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent, var(--mint));text-decoration:none;margin-left:6px">View on Basescan &rarr;</a></span></div>' +
-      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Contract</span><span style="' + valueStyle + '">' + truncHash(data.contractAddress) + ' <a href="https://basescan.org/address/' + data.contractAddress + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent, var(--mint));text-decoration:none;margin-left:6px">View on Basescan &rarr;</a></span></div>' +
+      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Call Hash</span><span style="' + valueStyle + '">' + escapeHtml(s.hash) + '</span></div>' +
+      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Merkle Root</span><span style="' + valueStyle + '">' + escapeHtml(b.root) + '</span></div>' +
+      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Tx Hash</span><span style="' + valueStyle + '">' + escapeHtml(truncHash(b.txHash)) + ' <a href="' + safeUrl(b.basescanUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent, var(--mint));text-decoration:none;margin-left:6px">View on Basescan &rarr;</a></span></div>' +
+      '<div style="' + rowStyle + '"><span style="' + labelStyle + '">Contract</span><span style="' + valueStyle + '">' + escapeHtml(truncHash(data.contractAddress)) + ' <a href="https://basescan.org/address/' + encodeURIComponent(String(data.contractAddress == null ? '' : data.contractAddress)) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent, var(--mint));text-decoration:none;margin-left:6px">View on Basescan &rarr;</a></span></div>' +
       '<div style="' + rowStyle + ';border-bottom:none"><span style="' + labelStyle + '">Chain</span><span style="' + valueStyle + '">Base (8453)</span></div>'
     );
   } catch (err) {
@@ -1147,7 +1172,7 @@ document.querySelectorAll('.signal-id-input').forEach(function(el) {
 // Verify on-chain → button OR navigates with ?id=<hex> deep-link.
 (function() {
   var params = new URLSearchParams(window.location.search);
-  var id = params.get('signalId') || params.get('id');
+  var id = params.get('signalId') || params.get('id') || params.get('hash');
   if (id) {
     document.querySelectorAll('.signal-id-input').forEach(function(el) { el.value = id; });
     verifySignal();
@@ -1172,7 +1197,7 @@ document.querySelectorAll('.signal-id-input').forEach(function(el) {
         btn.className = 'pill';
         btn.dataset.id = s.id;
         btn.textContent = '#' + s.id;
-        btn.title = s.coin + ' ' + s.signal + ' \\u2022 ' + s.timeframe + ' \\u2022 ' + s.confidence + '%';
+        btn.title = (s.name || s.coin) + ' ' + s.signal + ' \\u2022 ' + s.timeframe + ' \\u2022 ' + s.confidence + '%' + (recordedAs(s) ? ' \\u2022 ' + recordedAs(s) : '');
         btn.style.cssText = 'background:oklch(0.18 0.014 265 / 0.55);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--accent, var(--mint));cursor:pointer;font-family:var(--font-mono);font-size:11px;font-weight:500;transition:background 0.2s';
         btn.onmouseenter = function() { this.style.background = 'oklch(0.32 0.08 170 / 0.32)'; };
         btn.onmouseleave = function() { this.style.background = 'oklch(0.18 0.014 265 / 0.55)'; };
@@ -1190,7 +1215,7 @@ document.querySelectorAll('.signal-id-input').forEach(function(el) {
 // wrapper toggle — verifySignal() also reveals on user call, this handles the case where the page
 // loads with ?id= present but verifySignal hasn't yet completed).
 document.addEventListener('DOMContentLoaded', function() {
-  if (new URLSearchParams(location.search).has('id') || new URLSearchParams(location.search).has('signalId')) {
+  if (new URLSearchParams(location.search).has('id') || new URLSearchParams(location.search).has('signalId') || new URLSearchParams(location.search).has('hash')) {
     document.querySelectorAll('.verify-result-wrapper').forEach(function(w){ w.style.display = 'block'; });
   }
 });

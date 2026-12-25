@@ -769,6 +769,8 @@ export interface PerformanceStats {
   recentSignals: Array<{
     id: number;
     coin: string;
+    /** The usual name of the contract it was recorded on, while names are on. */
+    name?: CoinName;
     timeframe: string;
     tier: number;
     created_at: number;

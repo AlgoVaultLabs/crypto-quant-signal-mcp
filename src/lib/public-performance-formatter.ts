@@ -283,7 +283,7 @@ export function formatPublicPerformance(
 
   if (wants('recentSignals')) {
     out.recentSignals = (stats.recentSignals ?? []).map((s) => ({
-      id: s.id, coin: s.coin, timeframe: s.timeframe, tier: s.tier,
+      id: s.id, coin: s.coin, ...(s.name !== undefined && { name: s.name }), timeframe: s.timeframe, tier: s.tier,
       created_at: s.created_at, exchange: s.exchange,
     }));
   }
