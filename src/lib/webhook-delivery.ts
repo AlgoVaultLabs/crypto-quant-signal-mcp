@@ -21,6 +21,7 @@ import { PKG_VERSION } from './pkg-version.js';
 import { utcDayResetAtMs } from './utc-day.js';
 import { consumeEntitlement, readEntitlement } from './entitlement.js';
 import { resolveAndAssertEgress, egressPost, EgressBlockedError, type ResolveEgressOpts, type PinnedAddress } from './webhook-ssrf.js';
+import { asCoinName, type CoinName } from './coin-names.js';
 import type { LicenseTier } from '../types.js';
 import type { ScanCallItem } from './trade-call-scanner.js';
 import {
@@ -142,7 +143,7 @@ const WEBHOOK_DOCS_URL = 'https://github.com/AlgoVaultLabs/crypto-quant-signal-m
 
 export interface WebhookPayloadData {
   type: 'trade_call' | 'regime_shift';
-  coin: string;
+  coin: CoinName;
   timeframe: string;
   exchange: string;
   call: string | null;
@@ -214,7 +215,7 @@ export function buildPayload(event: WebhookEventData, deliveryId: string | numbe
   }
   const data: WebhookPayloadData = {
     type: event.type,
-    coin: event.name ?? event.coin,
+    coin: event.name ?? asCoinName(event.coin),
     timeframe: event.timeframe,
     exchange: event.exchange,
     call: event.call ?? null,

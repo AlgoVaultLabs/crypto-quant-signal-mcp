@@ -15,6 +15,10 @@
  * the rule leaves nameless, and one that its own key doesn't reach (BINANCE `CATUSDT` is Caterpillar, but the adapter
  * asks for the coin's `1000CATUSDT`: a usual name there would show the coin's price).
  *
+ * A STORED CALL IS NAMED BY WHAT IT WAS ABOUT. Its key is asked for the way the adapter asked for the price then, so an
+ * old call recorded as BINANCE `CAT` is the coin's. `stored` answers for every call we ever made, also about a contract
+ * that is gone, and gives two names: a page about one call shows the contract's, a list of assets the asset's.
+ *
  * WITHOUT NAMES EVERYTHING ANSWERS AS BEFORE: switched off, or no run of the job to read. This file reads the two tables
  * and nothing else. It never asks an exchange and never writes.
  *
@@ -22,11 +26,12 @@
  * usual name of a text, and the text behind a word, in the `tables` of one view.
  */
 import type { ExchangeId } from '../types.js';
-import { venueNativeName } from './asset-class-detection.js';
+import { isFieldVenue, venueNativeName } from './asset-class-detection.js';
 import { lastRunAt, loadNames } from './coin-name-store.js';
 import type { StoredName } from './coin-name-store.js';
 import { asCoinName, NameBook } from './coin-names.js';
 import type { CoinName, NameRow } from './coin-names.js';
+import { OLD_COIN_NAMES } from './old-coin-names.js';
 
 // ── The switch ──
 
@@ -72,6 +77,14 @@ export interface Asset {
   on(exchange: ExchangeId): Contract | null;
 }
 
+/** What a stored call was about. */
+export interface StoredCall {
+  /** Its contract's usual name: `1000PEPE`. */
+  name: CoinName;
+  /** Its asset's: `PEPE`. */
+  asset: CoinName;
+}
+
 export interface CoinNames {
   /** False in the view without names, where every text is its own name. */
   readonly on: boolean;
@@ -91,6 +104,8 @@ export interface CoinNames {
   nameOf(exchange: ExchangeId, key: string): CoinName | null;
   /** Its asset, or null when it has no name or has left its exchange. */
   assetOf(exchange: ExchangeId, key: string): Asset | null;
+  /** What a call recorded as `coin` was about. The recorded text where nobody knows more. */
+  stored(exchange: ExchangeId, coin: string): StoredCall;
   /** What the Telegram bot reads instead of asking, as JSON: `{"on":false}`, or `NameTables`. */
   tables(): string;
 }
@@ -124,6 +139,7 @@ const AS_BEFORE: CoinNames = {
   fed: (exchange, coin) => asTyped(exchange, coin, true),
   nameOf: (_exchange, key) => asCoinName(key),
   assetOf: (_exchange, key) => assetAsTyped(key, true),
+  stored: (_exchange, coin) => ({ name: asCoinName(coin), asset: asCoinName(coin) }),
   tables: () => '{"on":false}',
 };
 
@@ -153,6 +169,10 @@ class RunNames implements CoinNames {
   private readonly gone: NameBook;
   /** What the funding feeds call each listed contract; null when they call two of an exchange's by one text. */
   private readonly fedAs = new Map<string, StoredName | null>();
+  /** Every contract by its symbol, listed or not, reached by its key or not. */
+  private readonly bySymbol = new Map<string, StoredName>();
+  /** A contract's name to its asset's; null when contracts of two assets have it. */
+  private readonly assetNamed = new Map<string, string | null>();
   private readonly logged = new Set<string>();
   /** The rows of the two books. */
   private readonly here: readonly StoredName[];
@@ -166,10 +186,14 @@ class RunNames implements CoinNames {
     this.left = reached.filter((row) => row.leftHour !== null);
     this.listed = new NameBook(this.here);
     this.gone = new NameBook(this.left);
-    // Every contract counts here, reached by its key or not: a feed carries them all.
+    // Every contract counts here, reached by its key or not: a feed carries them all, and an old call can be about any.
     for (const row of rows) {
       const coin = `${row.exchange} ${row.call}`;
       if (row.leftHour === null) this.fedAs.set(coin, this.fedAs.has(coin) ? null : row);
+      this.bySymbol.set(`${row.exchange} ${row.symbol}`, row);
+      if (row.name === null) continue;
+      const [asset, known] = [row.assetName ?? row.name, this.assetNamed.get(row.name)];
+      this.assetNamed.set(row.name, known === undefined || known === asset ? asset : null);
     }
   }
 
@@ -207,6 +231,17 @@ class RunNames implements CoinNames {
   assetOf(exchange: ExchangeId, key: string): Asset | null {
     const row = this.listed.rowOf(exchange, key);
     return row?.name ? this.assetBy(row.asset) : null;
+  }
+
+  stored(exchange: ExchangeId, coin: string): StoredCall {
+    const asked = isFieldVenue(exchange) && venueNativeName(exchange, coin);
+    const row = (asked && this.bySymbol.get(`${exchange} ${asked}`)) || this.rowOf(exchange, coin);
+    if (row) {
+      const asset = row.assetName ?? row.name ?? coin;
+      return { name: asCoinName(row.name ?? asset), asset: asCoinName(asset) };
+    }
+    const name = OLD_COIN_NAMES.get(`${exchange} ${coin}`) ?? coin;
+    return { name: asCoinName(name), asset: asCoinName(this.assetNamed.get(name) ?? name) };
   }
 
   tables(): string {

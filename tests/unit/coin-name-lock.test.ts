@@ -32,6 +32,7 @@ const ANSWERS: Record<string, string> = {
   EnrichedScanCall: './lib/scan-digest.js',
   ScanCallItem: './lib/trade-call-scanner.js',
   RegimeScanRow: './lib/market-regime-scanner.js',
+  WebhookPayloadData: './lib/webhook-delivery.js',
 };
 
 /** What tsc says about a file of `lines` in src/: the error codes, by line. */
@@ -57,7 +58,7 @@ function diagnose(lines: string[]): Record<number, number[]> {
   return found;
 }
 
-describe('the ten answers (AC 4.1)', () => {
+describe('the eleven answers (AC 4.1)', () => {
   it('take a CoinName and refuse a plain string', () => {
     const types = Object.keys(ANSWERS);
     const imports = types.map((type) => `import type { ${type} } from '${ANSWERS[type]}';`);
@@ -91,6 +92,7 @@ describe('the ten answers (AC 4.1)', () => {
     expect([...new Set(makers)]).toEqual([
       'src/lib/coin-name-edge.ts',
       'src/lib/market-regime-scanner.ts', 'src/lib/scan-digest.ts', 'src/lib/trade-call-scanner.ts', // a row built by a test without a name
+      'src/lib/webhook-delivery.ts', // an event queued without names
       'src/scripts/agent-forum-post.ts', // a name read back from our own answer
       'src/tools/get-sr-zones.ts', // an exchange the tool doesn't serve: the caller's own text
     ]);

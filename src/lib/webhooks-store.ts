@@ -19,6 +19,7 @@
  */
 import crypto from 'crypto';
 import { dbQuery } from './performance-db.js';
+import type { CoinName } from './coin-names.js';
 import type { ScanCallItem } from './trade-call-scanner.js';
 
 const isPg = (): boolean => !!process.env.DATABASE_URL;
@@ -68,7 +69,7 @@ export function isActiveState(state: DeliveryState): boolean {
 export interface SignalWebhookEventData {
   type: 'trade_call' | 'regime_shift';
   coin: string;                  // the contract's key, for good: ids and the cool-down hold it too
-  name?: string;                 // its usual name when the delivery was queued; absent without names
+  name?: CoinName;               // its usual name when the delivery was queued; absent without names
   timeframe: string;
   exchange: string;
   call?: string | null;          // BUY | SELL | HOLD — verdict for trade_call
