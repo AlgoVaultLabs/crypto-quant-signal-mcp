@@ -91,20 +91,35 @@ beforeEach(() => {
 });
 afterEach(() => {
   _useCoinNamesForTest(null);
+  db._setPerformanceStatsComputeForTest(null);
+  db._clearPerformanceStatsCache();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
 const verify = (query: { hash?: string; signalId?: string }) => idx.verifySignalLookup(query, CONTRACT);
 const signalOf = async (query: { hash?: string; signalId?: string }) => (await verify(query)).body.signal as Record<string, string & number>;
-/** What `/api/performance-public` says about the calls in the database, from either builder. */
-async function records() {
+/** The stats of the calls in the database, from either builder. */
+async function built() {
   const rows = await dbQuery<SignalRecord>('SELECT * FROM signals ORDER BY created_at DESC, id DESC');
   const names = await coinNames();
   const { groups, period } = db.aggregateRowsInJs(rows);
-  const everywhere = { venues: new Set(rows.map((r) => r.exchange!)), revealedShadowTimeframes: new Set<string>(), degraded: false };
-  return [db._computeStatsOracle(rows, null, null, names), db.rollupStats(groups, period, null, rows, null, names)]
-    .map((stats) => formatPublicPerformance(stats, everywhere));
+  return [db._computeStatsOracle(rows, null, null, names), db.rollupStats(groups, period, null, rows, null, names)];
+}
+/** What `/api/performance-public` says about them. */
+async function records() {
+  const everywhere = { venues: new Set(NAMES.map((r) => r.exchange as string)), revealedShadowTimeframes: new Set<string>(), degraded: false };
+  return (await built()).map((stats) => formatPublicPerformance(stats, everywhere));
+}
+/** What the team's `/performance` says about them. */
+async function teamRecords() {
+  const answers = [];
+  for (const stats of await built()) {
+    db._clearPerformanceStatsCache();
+    db._setPerformanceStatsComputeForTest(async () => stats);
+    answers.push(await idx.teamPerformance());
+  }
+  return answers;
 }
 
 /** SQLite refuses the `LIMIT $1` of `getRecentCallsAsync`: the same rows through the same formatter, at the time 0. */
@@ -257,6 +272,17 @@ describe('the newest calls', () => {
     }
   });
 
+  it("the team's answer has the public one's lists, and looks its holds up by recorded name", async () => {
+    await anchored(...calls);
+    const holds = vi.spyOn(db, 'getHoldStats');
+    const [team, rolled] = await teamRecords();
+    const [{ byAsset, byExchange, byTier, recentSignals }] = await records();
+    expect(team).toEqual(rolled);
+    expect(team).toMatchObject({ byAsset, byExchange, byTier, recentSignals, totalHolds: 0 });
+    expect(team).not.toHaveProperty('joined');
+    expect(holds.mock.calls.map(([recorded]) => Object.keys(recorded).sort())).toEqual(Array(2).fill(['1000PEPE', 'CAT', 'NCCO1OILWTI2USD']));
+  });
+
   it.each(WITHOUT)('%s answers as before the names, byte for byte (AC 3.3)', async (_what, arrange) => {
     arrange();
     const [oil] = await anchored(['MEXC', 'USOIL']);
@@ -267,6 +293,8 @@ describe('the newest calls', () => {
       expect(JSON.stringify(recentSignals)).toBe(JSON.stringify([{ id: oil.id, coin: 'USOIL', timeframe: '1h', tier: 4, created_at: oil.at, exchange: 'MEXC' }]));
       expect(recentSignals![0]).not.toHaveProperty('name');
     }
+    expect((await teamRecords()).map((team) => JSON.stringify(team)))
+      .toEqual((await built()).map((stats) => JSON.stringify({ ...stats, totalHolds: 0, holdsByTier: {} })));
   });
 });
 
@@ -274,8 +302,9 @@ it('the routes send these answers', () => {
   const source = file('src/index.ts');
   for (const [route, answer] of [
     ['/api/verify-signal', 'verifySignalLookup(req.query, MERKLE_CONTRACT_ADDR)'], ['/api/verify-sample-ids', 'verifySamples()'], ['/api/recent-calls', 'namedRecentCalls(parsed)'],
+    ['/performance', 'teamPerformance()'],
   ]) {
-    const [handler] = new RegExp(`app\\.get\\('${route}'[\\s\\S]*?\\n  }\\);`).exec(source)!;
+    const [handler] = new RegExp(`app\\.get\\('${route}'[\\s\\S]*?\\n(  ){1,2}}\\);`).exec(source)!;
     expect(handler).toContain(answer);
   }
 });
@@ -319,10 +348,10 @@ async function proofPage(answer: unknown, samples: unknown[] = []) {
   return { ...page, line, titles: [...page.doc.querySelectorAll<HTMLElement>('.sample-ids-row')].map((pills) => [...pills.children].map((pill) => (pill as HTMLElement).title))[0] };
 }
 
-/** /track-record on this public record, its leaderboard on assets. */
-async function trackRecord(publicRecord: object): Promise<Page & { recent: HTMLElement; board: HTMLElement }> {
-  const page = open(idx.getPerformanceDashboardHtml({ isPublic: true }), '/track-record', {
-    '/api/performance-public': { ...publicRecord, asset_count: 3 },
+/** /track-record on this public record, or the team's page on theirs, its leaderboard on assets. */
+async function trackRecord(record: object, isPublic = true): Promise<Page & { recent: HTMLElement; board: HTMLElement }> {
+  const page = open(idx.getPerformanceDashboardHtml({ isPublic }), '/track-record', {
+    [isPublic ? '/api/performance-public' : '/performance']: { ...record, asset_count: 3 },
     '/api/merkle-batches': { batches: [{ batch_id: 1, published_at: '2026-12-24T00:05:00Z' }], batch_count: 1, total_signals: 3, latest_batch_id: 1, contractAddress: CONTRACT },
   });
   await vi.waitFor(() => expect(read(page.doc.getElementById('merkle-stats'))).toContain('On-Chain Proof'));
@@ -416,12 +445,15 @@ describe('every answer and page', () => {
     expect(codesIn(proofs.map(({ body }) => body))).toEqual(['coin', 'coin', 'coin', 'coin']);
     expect(codesIn(signals)).toEqual(['coin']);
     expect(codesIn(await idx.namedRecentCalls(10))).toEqual([]);
-    for (const answer of [publicRecord, rolled]) expect([...new Set(codesIn(answer))].sort()).toEqual(['coin', 'coins']);
+    const team = await teamRecords();
+    for (const answer of [publicRecord, rolled, ...team]) expect([...new Set(codesIn(answer))].sort()).toEqual(['coin', 'coins']);
 
     for (const { body } of proofs) {
       expect(printed(await proofPage(body, signals))).toEqual([' > Recorded as NCCO1OILWTI2USD', 'title: CL SELL • 1h • 82% • Recorded as NCCO1OILWTI2USD']);
     }
-    expect(printed(await trackRecord(publicRecord))).toEqual(['Recorded as NCCO1OILWTI2USD > NCCO1OILWTI2USD', 'title: Recorded as NCCO1OILWTI2USD']);
+    for (const page of [trackRecord(publicRecord), trackRecord(team[0], false)]) {
+      expect(printed(await page)).toEqual(['Recorded as NCCO1OILWTI2USD > NCCO1OILWTI2USD', 'title: Recorded as NCCO1OILWTI2USD']);
+    }
   });
 
   it('show markup in a name as text (AC 3.4)', async () => {

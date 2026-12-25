@@ -221,6 +221,14 @@ function pickAssetMap(m: Record<string, AssetRow> | undefined): Record<string, A
   return out;
 }
 
+/** The stats as people read them: while usual names are on, the joined asset lists in the place of the recorded ones. */
+export function shownLists({ joined, ...stats }: PerformanceStats): PerformanceStats {
+  if (!joined) return stats;
+  const byExchange = Object.fromEntries(Object.entries(stats.byExchange).map(([ex, agg]) => [ex, { ...agg, byAsset: joined.byExchange[ex] }]));
+  const byTier = Object.fromEntries(Object.entries(stats.byTier).map(([k, t]) => [k, { ...t, assets: joined.byTier[k] }]));
+  return { ...stats, byAsset: joined.byAsset, byExchange, byTier };
+}
+
 /**
  * The single public projection of `PerformanceStats`.
  *
@@ -233,10 +241,11 @@ function pickAssetMap(m: Record<string, AssetRow> | undefined): Record<string, A
  * includes every section serialises byte-identically to the pre-extraction handler.
  */
 export function formatPublicPerformance(
-  stats: PerformanceStats,
+  built: PerformanceStats,
   allow: PublicPerformanceAllowList,
   opts: { include?: readonly PublicPerfSection[] } = {},
 ): PublicPerformance {
+  const stats = shownLists(built);
   const include = opts.include ?? PUBLIC_PERF_SECTIONS;
   const wants = (s: PublicPerfSection): boolean => include.includes(s);
 
@@ -252,7 +261,7 @@ export function formatPublicPerformance(
     byTimeframe: pickTfMap(stats.byTimeframe, allow),
   } as PublicPerformance;
 
-  if (wants('byAsset')) out.byAsset = pickAssetMap(stats.joined?.byAsset ?? stats.byAsset);
+  if (wants('byAsset')) out.byAsset = pickAssetMap(stats.byAsset);
 
   if (wants('byExchange')) {
     const byExchange: PerformanceStats['byExchange'] = {};
@@ -266,7 +275,7 @@ export function formatPublicPerformance(
         byTimeframe: pickTfMap(agg.byTimeframe, allow),
         byTier: pickTfMap(agg.byTier),
         byCallType: pickTfMap(agg.byCallType),
-        byAsset: pickAssetMap(stats.joined?.byExchange[ex] ?? agg.byAsset),
+        byAsset: pickAssetMap(agg.byAsset),
       };
     }
     out.byExchange = byExchange;
@@ -276,7 +285,7 @@ export function formatPublicPerformance(
   for (const [k, t] of Object.entries(stats.byTier ?? {})) {
     byTier[k] = {
       tier: t.tier, name: t.name, label: t.label, color: t.color,
-      count: t.count, evaluated: t.evaluated, pfeWinRate: t.pfeWinRate, assets: stats.joined?.byTier[k] ?? t.assets,
+      count: t.count, evaluated: t.evaluated, pfeWinRate: t.pfeWinRate, assets: t.assets,
     };
   }
   out.byTier = byTier;

@@ -38,7 +38,7 @@ import { getSignalPerformance, runBackfill } from './resources/signal-performanc
 // DEV-TRACK-RECORD-TOOL-PARITY-W1 CH2: the ONE public allow-list projection of the track
 // record. Consumed here by BOTH `performance://signal-performance` and
 // `GET /api/performance-public`, and by `src/tools/get-track-record.ts`. Single derivation.
-import { formatPublicPerformance, resolvePublicPerformanceAllowList } from './lib/public-performance-formatter.js';
+import { formatPublicPerformance, resolvePublicPerformanceAllowList, shownLists } from './lib/public-performance-formatter.js';
 import { refreshGridIfStale } from './lib/cross-asset-grid.js';
 import { renderBrandFooter, renderConversionBand } from './lib/footer-content.js';
 import {
@@ -661,6 +661,13 @@ export async function verifySamples(): Promise<{ batchId: number | null; publish
 export async function namedRecentCalls(limit: number): Promise<RecentCall[]> {
   const names = await coinNames();
   return (await getRecentCallsAsync(limit)).map((call) => ({ ...call, slug: names.stored(call.exchange as ExchangeId, call.slug).name }));
+}
+
+/** `GET /performance`, which feeds the team's own page. */
+export async function teamPerformance(): Promise<object> {
+  const stats = await getSignalPerformance();
+  const holdStats = await getHoldStats(stats.byAsset); // holds take the coin's headline tier, under its recorded name
+  return { ...shownLists(stats), ...holdStats };
 }
 
 function createServer(): McpServer {
@@ -2573,9 +2580,7 @@ async function startHttp() {
         return res.status(401).json({ error: 'Unauthorized' });
       }
       try {
-        const stats = await getSignalPerformance();
-        const holdStats = await getHoldStats(stats.byAsset); // holds take the coin's headline tier
-        res.json({ ...stats, ...holdStats });
+        res.json(await teamPerformance());
       } catch (err) {
         res.status(500).json({ error: 'Failed to fetch performance stats' });
       }
