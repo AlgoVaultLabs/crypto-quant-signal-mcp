@@ -147,10 +147,10 @@ const EXCHANGE_ORDER: readonly string[] = [
   'BINANCE', 'BYBIT', 'OKX', 'BITGET', 'GATE', 'MEXC', 'HL', 'KUCOIN', 'HTX', 'ASTER', 'WEEX', 'XT', 'PHEMEX', 'WHITEBIT', 'BINGX',
 ] satisfies ExchangeId[];
 
-type Kind = 'coin' | 'stock' | 'commodity' | 'currency' | '?';
+export type Kind = 'coin' | 'stock' | 'commodity' | 'currency' | '?';
 
 /** What an asset adds to its name when another kind of asset keeps it. */
-const KIND_ENDING: Record<Kind, string | null> = { coin: 'COIN', stock: 'STOCK', commodity: 'COMMODITY', currency: 'FX', '?': null };
+export const KIND_ENDING: Record<Kind, string | null> = { coin: 'COIN', stock: 'STOCK', commodity: 'COMMODITY', currency: 'FX', '?': null };
 
 // ── Order: the same everywhere, by code point ──
 
@@ -285,7 +285,7 @@ function uniqueLabels(labels: readonly Label[]): Label[] {
   return [...seen.values()];
 }
 
-function kindOf(assetClass: AssetClassAnswer): Kind {
+export function kindOf(assetClass: AssetClassAnswer): Kind {
   if (!assetClass || assetClass === 'UNKNOWN') return '?';
   if (assetClass === 'CRYPTO') return 'coin';
   if (assetClass === 'COMMODITY') return 'commodity';
@@ -396,7 +396,7 @@ const unitPrices = (contracts: readonly Contract[]): number[] => contracts.map(u
 const sameKind = (a: Kind, b: Kind): boolean => a === b || a === '?' || b === '?';
 
 /** Both coins, or neither. */
-const sameSide = (a: Kind, b: Kind): boolean => (a === 'coin') === (b === 'coin') || a === '?' || b === '?';
+export const sameSide = (a: Kind, b: Kind): boolean => (a === 'coin') === (b === 'coin') || a === '?' || b === '?';
 
 // ── Steps 1 and 4: by name ──
 

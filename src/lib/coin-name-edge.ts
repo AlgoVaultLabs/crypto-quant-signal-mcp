@@ -19,18 +19,23 @@
  * old call recorded as BINANCE `CAT` is the coin's. `stored` answers for every call we ever made, also about a contract
  * that is gone, and gives two names: a page about one call shows the contract's, a list of assets the asset's.
  *
+ * A CALL NEVER JOINS A LISTED ASSET OF THE OTHER SIDE: a coin on one, a stock, commodity or currency on the other. The coin
+ * `CME` is gone, and CME Group's stock is called so today. The coin's calls are `CMECOIN`, with the ending by which the
+ * hourly job tells two assets of one name apart. The class list says what such a call was about; without it nothing parts.
+ *
  * WITHOUT NAMES EVERYTHING ANSWERS AS BEFORE: switched off, or no run of the job to read. This file reads the two tables
- * and nothing else. It never asks an exchange and never writes.
+ * and the class list in memory, nothing else. It never asks an exchange and never writes.
  *
  * THE TELEGRAM BOT HAS NO LOOK-UP OF ITS OWN. It stores the text of a direct call, as before the names, and reads the
  * usual name of a text, and the text behind a word, in the `tables` of one view.
  */
 import type { ExchangeId } from '../types.js';
-import { isFieldVenue, venueNativeName } from './asset-class-detection.js';
+import { assetClassProbedAt, getTradFiClass, isFieldVenue, venueNativeName } from './asset-class-detection.js';
+import { classifyAsset } from './asset-tiers.js';
 import { lastRunAt, loadNames } from './coin-name-store.js';
 import type { StoredName } from './coin-name-store.js';
-import { asCoinName, NameBook } from './coin-names.js';
-import type { CoinName, NameRow } from './coin-names.js';
+import { asCoinName, KIND_ENDING, kindOf, NameBook, sameSide } from './coin-names.js';
+import type { CoinName, Kind, NameRow } from './coin-names.js';
 import { OLD_COIN_NAMES } from './old-coin-names.js';
 
 // ── The switch ──
@@ -154,6 +159,10 @@ const contractOf = (row: NameRow): Contract => ({
   name: asCoinName(row.name ?? row.key), named: row.name !== null,
 });
 
+/** What a call was about whose contract nobody knows: a coin, unless its exchange's calls of that text count as TradFi. */
+const kindOfText = (exchange: ExchangeId, text: string): Kind =>
+  classifyAsset(text, null, exchange) === 3 ? kindOf(getTradFiClass(text, exchange)) : 'coin';
+
 /** How many texts without a name one view logs. */
 const MOST_LOGGED = 1000;
 
@@ -173,6 +182,8 @@ class RunNames implements CoinNames {
   private readonly bySymbol = new Map<string, StoredName>();
   /** A contract's name to its asset's; null when contracts of two assets have it. */
   private readonly assetNamed = new Map<string, string | null>();
+  /** What the listed assets of a name are. */
+  private readonly kindsNamed = new Map<string, Set<Kind>>();
   private readonly logged = new Set<string>();
   /** The rows of the two books. */
   private readonly here: readonly StoredName[];
@@ -191,8 +202,10 @@ class RunNames implements CoinNames {
       const coin = `${row.exchange} ${row.call}`;
       if (row.leftHour === null) this.fedAs.set(coin, this.fedAs.has(coin) ? null : row);
       this.bySymbol.set(`${row.exchange} ${row.symbol}`, row);
+      const asset = row.assetName ?? row.name;
+      if (asset !== null && row.leftHour === null) this.kindsNamed.set(asset, (this.kindsNamed.get(asset) ?? new Set<Kind>()).add(row.kind as Kind));
       if (row.name === null) continue;
-      const [asset, known] = [row.assetName ?? row.name, this.assetNamed.get(row.name)];
+      const known = this.assetNamed.get(row.name);
       this.assetNamed.set(row.name, known === undefined || known === asset ? asset : null);
     }
   }
@@ -238,10 +251,11 @@ class RunNames implements CoinNames {
     const row = (asked && this.bySymbol.get(`${exchange} ${asked}`)) || this.rowOf(exchange, coin);
     if (row) {
       const asset = row.assetName ?? row.name ?? coin;
-      return { name: asCoinName(row.name ?? asset), asset: asCoinName(asset) };
+      return this.onItsSide(row.leftHour === null ? '?' : row.kind as Kind, row.name ?? asset, asset);
     }
-    const name = OLD_COIN_NAMES.get(`${exchange} ${coin}`) ?? coin;
-    return { name: asCoinName(name), asset: asCoinName(this.assetNamed.get(name) ?? name) };
+    const old = OLD_COIN_NAMES.get(`${exchange} ${coin}`);
+    const name = old ?? coin;
+    return this.onItsSide(old === undefined ? kindOfText(exchange, coin) : '?', name, this.assetNamed.get(name) ?? name);
   }
 
   tables(): string {
@@ -282,8 +296,18 @@ class RunNames implements CoinNames {
     return { on: true, hour, list: [...usual].sort(), names, texts };
   }
 
-  private rowOf(exchange: ExchangeId, key: string): NameRow | undefined {
-    return this.listed.rowOf(exchange, key) ?? this.gone.rowOf(exchange, key);
+  /** These two names, or both with their ending when every listed asset of that name is of the other side. `?` is for a
+   *  call whose asset we know by its contract or the old list: it stays with it. */
+  private onItsSide(kind: Kind, name: string, asset: string): StoredCall {
+    const listed = [...this.kindsNamed.get(asset) ?? []];
+    const apart = listed.length > 0 && !listed.some((other) => sameSide(kind, other)) && assetClassProbedAt() !== null;
+    const ending = (apart && KIND_ENDING[kind]) || '';
+    return { name: asCoinName(name + ending), asset: asCoinName(asset + ending) };
+  }
+
+  /** Both books hold the rows of `coin_names`. */
+  private rowOf(exchange: ExchangeId, key: string): StoredName | undefined {
+    return (this.listed.rowOf(exchange, key) ?? this.gone.rowOf(exchange, key)) as StoredName | undefined;
   }
 
   private assetMeant(typed: string, exchanges: readonly ExchangeId[]): string | undefined {

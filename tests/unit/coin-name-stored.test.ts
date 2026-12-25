@@ -17,7 +17,7 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock('../../src/lib/coin-name-store.js', () => store);
 
-import { venueNativeName } from '../../src/lib/asset-class-detection.js';
+import { _clearAssetClassCache, _loadVenueRecordsForTest, venueNativeName } from '../../src/lib/asset-class-detection.js';
 import { _useCoinNamesForTest, coinNames } from '../../src/lib/coin-name-edge.js';
 import type { CoinNames } from '../../src/lib/coin-name-edge.js';
 import type { StoredName } from '../../src/lib/coin-name-store.js';
@@ -64,6 +64,8 @@ const told = (names: CoinNames, exchange: ExchangeId, coin: string): string[] =>
 };
 
 const CODE = /^NC(CO|SK|SI|FX)/;
+/** What each exchange says its contracts are, as recorded: `BB` is a stock on OKX, a coin on Binance. */
+const { venues: CENSUS } = JSON.parse(readFileSync(path.join(ROOT, 'tests/fixtures/asset-class-census.json'), 'utf8'));
 
 let DAY: StoredName[];
 beforeAll(() => { DAY = recordedNames(); });
@@ -187,6 +189,56 @@ describe('the asset of a call without a row', () => {
     }
     expect(told(await view(pepe, third), 'EDGEX', '1000PEPE')).toEqual(['1000PEPE', 'PEPE']); // two contracts of one asset
     expect(told(await view(pepe), 'EDGEX', '10000PEPE')).toEqual(['10000PEPE', '10000PEPE']);
+  });
+});
+
+describe('a call never joins a listed asset of the other side: a coin here, a stock, commodity or currency there', () => {
+  beforeEach(() => _loadVenueRecordsForTest(CENSUS));
+  afterEach(() => _clearAssetClassCache());
+  const coin = (exchange: ExchangeId, key: string, name: string | null, more: Partial<StoredName> = {}): StoredName =>
+    row(exchange, key, name, { kind: 'coin', ...more });
+  const LOT = { assetName: 'CAT', unit: 1000 };
+
+  it('a coin that is gone has a name of its own beside the stock that is called so today', async () => {
+    // On 2026-12-25 two exchanges list CME Group, and both once listed a coin CME.
+    const names = await view(row('MEXC', 'CMESTOCK', 'CME'), row('BINGX', 'NCSKCME2USD', 'CME'));
+    expect([told(names, 'MEXC', 'CME'), told(names, 'BINGX', 'CME')]).toEqual([['CMECOIN', 'CMECOIN'], ['CMECOIN', 'CMECOIN']]);
+    expect([told(names, 'MEXC', 'CMESTOCK'), told(names, 'BINGX', 'NCSKCME2USD')]).toEqual([['CME', 'CME'], ['CME', 'CME']]);
+  });
+
+  it('so has a stock, a commodity or a currency beside a coin, by what its own exchange said it was', async () => {
+    const names = await view(...['BB', 'XAU', 'EUR'].map((key) => coin('GATE', key, key)), coin('BINANCE', '1000CAT', '1000CAT', LOT));
+    expect(told(names, 'OKX', 'BB')).toEqual(['BBSTOCK', 'BBSTOCK']);
+    expect(told(names, 'BINANCE', 'XAU')).toEqual(['XAUCOMMODITY', 'XAUCOMMODITY']);
+    expect(told(names, 'MEXC', 'EUR')).toEqual(['EURFX', 'EURFX']);
+    expect(told(names, 'BITGET', 'CAT')).toEqual(['CATSTOCK', 'CATSTOCK']); // the coin is traded in lots of 1,000 only
+    expect(told(names, 'BINANCE', 'BB')).toEqual(['BB', 'BB']); // a coin there
+  });
+
+  it('so has a contract that left, by what it was itself; its lot stays in its name', async () => {
+    const names = await view(
+      row('BITGET', 'CAT', 'CAT'), coin('BINANCE', '1000CAT', '1000CAT', { ...LOT, leftHour: 9 }), coin('GATE', 'BB', 'BB'), row('BINANCE', 'BB', 'BB', { leftHour: 9 }),
+    );
+    expect(told(names, 'BINANCE', 'CAT')).toEqual(['1000CATCOIN', 'CATCOIN']);
+    expect(told(names, 'BINANCE', 'BB')).toEqual(['BBSTOCK', 'BBSTOCK']);
+  });
+
+  it.each<[string, StoredName[], string, string]>([
+    ['an asset of its own side', [coin('GATE', 'PEPE', 'PEPE')], 'PEPE', 'PEPE'],
+    ['an asset of its own side, though one of the other has the name too', [coin('GATE', 'CME', 'CME'), row('WEEX', 'CME', 'CME')], 'CME', 'CME'],
+    ['an asset nobody knows the kind of', [row('GATE', 'CME', 'CME', { kind: '?' })], 'CME', 'CME'],
+    ['a contract that left and nobody knew the kind of', [row('GATE', 'CME', 'CME'), row('MEXC', 'CME', 'CME', { kind: '?', leftHour: 9 })], 'CME', 'CME'],
+    ['a contract of the old list, whatever its text looks like', [row('GATE', 'GLXY', 'GLXY')], 'GLXYSTOCK', 'GLXY'],
+    ['a listed contract without a name', [row('GATE', 'CME', 'CME'), coin('MEXC', 'CME', null)], 'CME', 'CME'],
+    ['an asset that nobody lists any more', [row('GATE', 'CME', 'CME', { leftHour: 9 })], 'CME', 'CME'],
+  ])('as before: %s', async (_what, rows, recorded, name) => {
+    expect(told(await view(...rows), 'MEXC', recorded)).toEqual([name, name]);
+  });
+
+  it('nothing parts while no class list is loaded, because a stock would then look like a coin', async () => {
+    _clearAssetClassCache();
+    const names = await view(row('MEXC', 'CMESTOCK', 'CME'), coin('GATE', 'CME', 'CME', { leftHour: 9 }));
+    expect([told(names, 'MEXC', 'CME'), told(names, 'GATE', 'CME')]).toEqual([['CME', 'CME'], ['CME', 'CME']]);
   });
 });
 

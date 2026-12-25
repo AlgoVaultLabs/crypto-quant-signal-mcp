@@ -84,6 +84,10 @@ const calls = (exchange: string, coin: string, cnt: number, more: { signal?: 'BU
 const statsOf = (groups: StatGroupRow[], names: CoinNames | null): PerformanceStats =>
   rollupStats(groups, { min_created_at: 1_780_000_000, max_created_at: 1_780_086_400, total: groups.length }, null, [], null, names);
 
+/** Production on 2026-12-25: two exchanges list CME Group, and both once listed a coin CME. */
+const CME_LISTED = [['MEXC', 'CMESTOCK'], ['BINGX', 'NCSKCME2USD']].map(([exchange, key]) => ({ ...row(exchange as ExchangeId, key, 'CME'), kind: 'stock' }));
+const CME_CALLS = [calls('MEXC', 'CMESTOCK', 113), calls('BINGX', 'NCSKCME2USD', 15), calls('MEXC', 'CME', 13), calls('BINGX', 'CME', 16)];
+
 const CENSUS = json<{ venues: Partial<Record<FieldVenue, Array<[string, string]>>> }>('tests/fixtures/asset-class-census.json').venues;
 const CODE = /^NC(CO|SK|SI|FX)/;
 const add = (rows: Record<string, { count: number }>): number => Object.values(rows).reduce((sum, { count }) => sum + count, 0);
@@ -163,6 +167,17 @@ describe('a row of the asset list', () => {
     const { byAsset, joined } = statsOf([calls('BITGET', 'CAT', 3), calls('KUCOIN', 'CAT', 1)], names);
     expect(add(byAsset)).toBe(4);
     expect(joined!.byAsset).toMatchObject({ CATSTOCK: { count: 3, coins: ['CAT'] }, CAT: { count: 1 } });
+  });
+
+  it('never holds a coin that is gone together with the stock that is called so today', async () => {
+    const { joined } = statsOf(CME_CALLS, await view(...CME_LISTED));
+    const [CME, CMECOIN] = [{ tier: 3, pfeWinRate: 0 }, { tier: 4, pfeWinRate: 0, coins: ['CME'] }];
+    expect(joined!.byAsset).toEqual({ CME: { ...CME, count: 128, coins: ['CMESTOCK', 'NCSKCME2USD'] }, CMECOIN: { ...CMECOIN, count: 29 } });
+    expect(joined!.byExchange).toEqual({
+      MEXC: { CME: { ...CME, count: 113, coins: ['CMESTOCK'] }, CMECOIN: { ...CMECOIN, count: 13 } },
+      BINGX: { CME: { ...CME, count: 15, coins: ['NCSKCME2USD'] }, CMECOIN: { ...CMECOIN, count: 16 } },
+    });
+    expect(joined!.byTier).toEqual({ tier1: [], tier2: [], tier3: ['CME'], tier4: ['CMECOIN'] });
   });
 
   it('has the tier that most of its calls count at, and at a draw the lower one', async () => {
@@ -318,6 +333,12 @@ describe('who reads the joined rows', () => {
     it('and passes on the joined rows of the recorded day', async () => {
       const { joined } = statsOf(RECORD, await view(...DAY));
       expect(findings(joined!.byExchange, joined!.byAsset)).toEqual([]);
+    });
+
+    it('and on the rows of a coin and a stock of one name, but not on one row for both', async () => {
+      const { joined } = statsOf(CME_CALLS, await view(...CME_LISTED));
+      expect(findings(joined!.byExchange, joined!.byAsset)).toEqual([]);
+      expect(findings({ BINGX: { CME: { tier: 4, count: 31, coins: ['CME', 'NCSKCME2USD'] } } })).toEqual(['key=tier:BINGX:NCSKCME2USD']);
     });
 
     it('so it judges the names in `coins`, not the one that is shown', () => {
