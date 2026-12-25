@@ -470,7 +470,7 @@ export async function recordSettlementOutcome(
 }
 
 /** What one payment on a rail tells the ledger. */
-export interface RailPayment {
+export type RailPayment = {
   nonce: string;
   /** `extractPayerWallet(payload)`; '' when the rail named no payer. */
   payerWallet: string;
@@ -479,13 +479,14 @@ export interface RailPayment {
   /** Atomic units. */
   amount: string;
   rail: string;
-  /** SETTLED / OPERATOR: money moved. CLAIMED_PENDING: the rail has not confirmed it yet. */
-  state: 'SETTLED' | 'OPERATOR' | 'CLAIMED_PENDING';
-  /** The rail's own reference for the settlement. Blank ⇒ NULL, as in `recordSettlementOutcome`. */
-  settlementRef?: string;
   /** When it was paid. Absent ⇒ now. */
   paidAt?: Date;
-}
+} & (
+  /** Money moved, and this is the rail's own reference for the settlement. */
+  | { state: 'SETTLED' | 'OPERATOR'; settlementRef: string }
+  /** The rail has not confirmed it yet, and may not have named it. Blank ⇒ NULL, as in `recordSettlementOutcome`. */
+  | { state: 'CLAIMED_PENDING'; settlementRef?: string }
+);
 
 /**
  * RECORD A PAYMENT A RAIL REPORTS — for every rail that takes no claim before it serves.
@@ -499,11 +500,17 @@ export interface RailPayment {
  * When the row is already there, money that moved promotes it through `recordSettlementOutcome`, which
  * keeps its one-way rule; an unconfirmed report leaves it alone.
  *
+ * NO REFERENCE, NO SALE. (OPS-A2MCP-OKX-TEST-CALLS-W1) SETTLED and OPERATOR say that money moved, so they are refused
+ * without the rail's own reference, before any SQL. The type says so too, but a caller hands on what a facilitator sent.
+ *
  * REJECTS WHEN THE DATABASE FAILS, unlike the functions around it: the caller owns the failure line, and
  * must not let this call delay or fail a paid answer.
  */
 export async function recordRailPayment(p: RailPayment): Promise<'INSERTED' | 'PROMOTED' | 'UNCHANGED'> {
   if (!p.nonce) throw new Error('a payment without a nonce has no ledger key');
+  if (p.state !== 'CLAIMED_PENDING' && !(typeof p.settlementRef === 'string' && p.settlementRef.trim())) {
+    throw new Error(`a ${p.state} payment on ${p.rail} names no transaction`);
+  }
   ensureProcessedX402PaymentsSchema();
   const isPg = !!process.env.DATABASE_URL;
   const columns = '(nonce, tool, amount, payer_wallet, settlement_state, rail, settlement_ref, created_at)';

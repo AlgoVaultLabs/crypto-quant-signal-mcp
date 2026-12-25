@@ -31,9 +31,10 @@ export type SettlementClass = 'SETTLED' | 'CLAIMED_PENDING' | 'CLAIMED_UNSETTLED
   // `CLAIMED_PENDING` means "nothing has looked yet", and the only thing that ever looked
   // was the live settle callback — which cannot re-run for a week-old attempt. So an
   // abandoned authorization stayed pending forever and revenue-meter (c) grew with
-  // FAILURES instead of measuring unsettled REVENUE. `CLAIMED_EXPIRED` is written ONLY by
-  // ops/monitoring/x402-settlement-reconciler.py, and only after reading on chain that the
-  // EIP-3009 authorization was never consumed — i.e. no transfer ever happened.
+  // FAILURES instead of measuring unsettled REVENUE. `CLAIMED_EXPIRED` is written ONLY after
+  // reading on chain that the EIP-3009 authorization was never consumed — i.e. no transfer ever
+  // happened: by ops/monitoring/x402-settlement-reconciler.py, or by a correction made by hand
+  // with that same proof (OPS-A2MCP-OKX-TEST-CALLS-W1).
   | 'CLAIMED_EXPIRED'
   // DECISION-CALL-V1-W3. Claimed, then deliberately NOT settled because the call was not served (a
   // refusal or a throw after the claim). Written ONLY by `recordUnservedClaim` (x402-idempotency-store.ts),

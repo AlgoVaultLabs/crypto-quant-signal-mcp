@@ -369,3 +369,45 @@ describe('🛑 settlement promotion — which FROM states are legal', () => {
     expect(rows[0]?.settlement_ref).toBeNull();
   });
 });
+
+/**
+ * OPS-A2MCP-OKX-TEST-CALLS-W1 — a row that says money moved names the transaction that moved it.
+ *
+ * Five rows once said SETTLED and named none, because OKX's own test calls came back as successes. The store used to
+ * take them; now the caller has to say what it can prove, or say CLAIMED_PENDING.
+ */
+describe('recordRailPayment — SETTLED and OPERATOR need the rail\'s own reference', () => {
+  const PAYMENT = {
+    nonce: `0x${'e1'.repeat(32)}`, payerWallet: `0x${'a1'.repeat(20)}`,
+    tool: 'scan_funding_arb', amount: '10000', rail: 'xlayer-usdt0',
+  };
+  const TX = `0x${'c4'.repeat(32)}`;
+  const record = (more: Record<string, unknown>) => store.recordRailPayment({ ...PAYMENT, ...more } as never);
+  /** Rows as they are, or nothing at all: the store creates its table with its first statement. */
+  const table = async (): Promise<unknown[] | 'no table'> => {
+    const { dbQuery } = await import('../src/lib/performance-db.js');
+    const [found] = await dbQuery("SELECT name FROM sqlite_master WHERE name = 'processed_x402_payments'", []);
+    return found ? dbQuery('SELECT * FROM processed_x402_payments', []) : 'no table';
+  };
+  const UNNAMED: Array<[string, Record<string, unknown>]> = [
+    ['a missing', {}], ['an empty', { settlementRef: '' }], ['a blank', { settlementRef: ' \n\t' }], ['a null', { settlementRef: null }],
+  ];
+  const REFUSED = (['SETTLED', 'OPERATOR'] as const).flatMap((state) => UNNAMED.map(([what, ref]) => [state, what, ref] as const));
+
+  it.each(REFUSED)('%s with %s reference: refused before any SQL, and a claim of that payment stays as it was', async (state, _what, ref) => {
+    // The whole message: the rail and the state, and nothing about who paid or for what.
+    const refusal = new Error(`a ${state} payment on xlayer-usdt0 names no transaction`);
+    await expect(record({ state, ...ref })).rejects.toEqual(refusal);
+    expect(await table()).toBe('no table');
+
+    expect(await record({ state: 'CLAIMED_PENDING' })).toBe('INSERTED');
+    const claimed = await table();
+    expect(claimed).toMatchObject([{ settlement_state: 'CLAIMED_PENDING', settlement_ref: null }]);
+    await expect(record({ state, ...ref })).rejects.toEqual(refusal);
+    expect(await table()).toEqual(claimed);
+
+    // The same payment with its reference is one.
+    expect(await record({ state, settlementRef: TX })).toBe('PROMOTED');
+    expect(await table()).toMatchObject([{ settlement_state: state, settlement_ref: TX }]);
+  });
+});
