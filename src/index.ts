@@ -5498,7 +5498,7 @@ function renderAll() {
     var recent = getFilteredRecent().slice(0,20);
     if (recent.length) {
       // DESIGN-W11-FF3 (2026-05-14): Call + Confidence <td> cells REMOVED per Mr.1 Data Integrity directive. 6-col row: ID / Time / Tier / Asset / Timeframe / Exchange.
-      recentEl.innerHTML = recent.map(function(s){return '<tr><td><a href="/verify?signalId='+encodeURIComponent(s.id)+'" class="id-link">#'+escapeHtml(s.id)+'</a></td><td class="muted">'+timeAgo(s.created_at)+'</td><td>'+tierBadge(s.tier)+'</td><td><strong>'+escapeHtml(s.name||s.coin)+'</strong>'+(s.name&&s.name!==s.coin?' <span class="muted" style="font-size:11px" title="Recorded as '+escapeHtml(s.coin)+'">'+escapeHtml(s.coin)+'</span>':'')+'</td><td class="num">'+escapeHtml(s.timeframe)+'</td><td class="muted">'+escapeHtml(s.exchange||'HL')+'</td></tr>';}).join('');
+      recentEl.innerHTML = recent.map(function(s){return '<tr><td><a href="/verify?signalId='+encodeURIComponent(s.id)+'" class="id-link">#'+escapeHtml(s.id)+'</a></td><td class="muted">'+timeAgo(s.created_at)+'</td><td>'+tierBadge(s.tier)+'</td><td><strong>'+escapeHtml(s.name||s.coin)+'</strong>'+(s.name&&s.name!==s.coin?' <span class="muted" style="font-size:11px">'+escapeHtml(s.coin)+'</span>':'')+'</td><td class="num">'+escapeHtml(s.timeframe)+'</td><td class="muted">'+escapeHtml(s.exchange||'HL')+'</td></tr>';}).join('');
     } else { recentEl.innerHTML='<tr><td colspan="6" class="empty">No trade calls'+(activeTfFilter!=='all'?' for '+escapeHtml(activeTfFilter):'')+' yet.</td></tr>'; }
   }
 }

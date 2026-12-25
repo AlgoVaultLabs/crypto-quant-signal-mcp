@@ -409,7 +409,7 @@ describe('/track-record', () => {
     const { recent, board, errors } = await trackRecord(publicRecord);
     const assets = [...recent.rows].map((tr) => tr.cells[3]);
     expect(assets.map(read)).toEqual(['CL NCCO1OILWTI2USD', 'CL', 'CL NCCO1OILWTI2USD', 'CL USOIL', 'BTC']);
-    expect(assets[3].innerHTML).toMatch(/^<strong>CL<\/strong> <span class="muted" style="[^"]*font-size:11px[^"]*" title="Recorded as USOIL">USOIL<\/span>$/);
+    expect(assets[3].innerHTML).toMatch(/^<strong>CL<\/strong> <span class="muted" style="[^"]*font-size:11px[^"]*">USOIL<\/span>$/);
     expect(assets[4].innerHTML).toBe('<strong>BTC</strong>');
     expect([...board.rows].map((tr) => tr.querySelector('strong')!.outerHTML).sort())
       .toEqual(['<strong title="Recorded as NCCO1OILWTI2USD, CL, USOIL">CL</strong>', '<strong>BTC</strong>']);
@@ -452,7 +452,7 @@ describe('every answer and page', () => {
       expect(printed(await proofPage(body, signals))).toEqual([' > Recorded as NCCO1OILWTI2USD', 'title: CL SELL • 1h • 82% • Recorded as NCCO1OILWTI2USD']);
     }
     for (const page of [trackRecord(publicRecord), trackRecord(team[0], false)]) {
-      expect(printed(await page)).toEqual(['Recorded as NCCO1OILWTI2USD > NCCO1OILWTI2USD', 'title: Recorded as NCCO1OILWTI2USD']);
+      expect(printed(await page)).toEqual([' > NCCO1OILWTI2USD', 'title: Recorded as NCCO1OILWTI2USD']);
     }
   });
 
@@ -472,7 +472,6 @@ describe('every answer and page', () => {
     const page = await trackRecord({ recentSignals: [signal], byAsset: { [`${XSS}asset`]: { count: 1, tier: 4, pfeWinRate: 1, coins: [`${XSS}coin`, 'B'] } }, overall: {}, byTier: {}, byExchange: {}, byTimeframe: {}, period: {} });
     inert(page);
     expect(read(page.recent.rows[0].cells[3])).toBe(`${XSS}name ${XSS}coin`);
-    expect(page.recent.querySelector('span[title]')!.getAttribute('title')).toBe(`Recorded as ${XSS}coin`);
     const asset = page.board.querySelector('strong')!;
     expect([read(asset), asset.title]).toEqual([`${XSS}asset`, `Recorded as ${XSS}coin, B`]);
   });
