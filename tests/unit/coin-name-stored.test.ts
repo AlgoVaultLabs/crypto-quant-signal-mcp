@@ -193,6 +193,7 @@ describe('the asset of a call without a row', () => {
 describe('without names a call is what it was recorded as (AC 1.4)', () => {
   const asRecorded = async (): Promise<void> => {
     const names = await coinNames();
+    expect(names.on).toBe(false);
     expect(told(names, 'BINGX', 'NCCO1OILWTI2USD')).toEqual(['NCCO1OILWTI2USD', 'NCCO1OILWTI2USD']);
     expect(told(names, 'BINGX', 'NCSKLMT2USD')).toEqual(['NCSKLMT2USD', 'NCSKLMT2USD']); // the old list counts for nothing
     expect(told(names, 'BINANCE', 'CAT')).toEqual(['CAT', 'CAT']);
@@ -222,8 +223,8 @@ describe('the contracts that were gone before the first run', () => {
     return { exchange, recorded, name };
   });
 
-  it('are 169, and never more: since the first run a contract that leaves keeps its row', () => {
-    expect(entries).toHaveLength(169);
+  it('are 170, and never more: since the first run a contract that leaves keeps its row', () => {
+    expect(entries).toHaveLength(170);
   });
 
   it('have a name we could have given today: readable, and no code', () => {
@@ -231,11 +232,11 @@ describe('the contracts that were gone before the first run', () => {
     expect(entries.filter(({ recorded, name }) => recorded === name)).toEqual([]);
   });
 
-  it('have no contract on the recorded day', async () => {
+  it('have no contract on the recorded day, except one that left hours later', async () => {
     const symbols = new Set(DAY.map((r) => `${r.exchange} ${r.symbol}`));
     const keys = new Set(DAY.map((r) => `${r.exchange} ${r.key}`));
     const listed = entries.filter(({ exchange, recorded }) =>
       keys.has(`${exchange} ${recorded}`) || symbols.has(`${exchange} ${venueNativeName(exchange as ExchangeId, recorded)}`));
-    expect(listed).toEqual([]);
+    expect(listed.map(({ recorded }) => recorded)).toEqual(['NCSKIRE2USD']);
   });
 });

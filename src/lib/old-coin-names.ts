@@ -2,7 +2,7 @@
  * old-coin-names.ts — usual names of contracts that were gone before `coin_names` had a row (OPS-COIN-NAMES-PROOF-W1).
  *
  * THE LIST NEVER GROWS. Since the hourly job's first run, a contract that leaves its exchange keeps its row. Of those
- * that were gone by then, most were recorded under a readable name of their own and show it. These 169, with 8,774 calls,
+ * that were gone by then, most were recorded under a readable name of their own and show it. These 170, with 8,788 calls,
  * were not: a code (`NCSKLMT2USD`), or one exchange's word for something that has another name elsewhere (`TSLAX`).
  *
  * A NAME IS HERE when its asset cost the same elsewhere at the time of the contract's calls, or when no other contract
@@ -23,7 +23,7 @@ const NAMES: Partial<Record<ExchangeId, Record<string, string>>> = {
     NCSKETHA2USD: 'ETHA', NCSKEWT2USD: 'EWT', NCSKEWZ2USD: 'EWZ', NCSKEWZS2USD: 'EWZS', NCSKFASTRETAIL2USD: 'FASTRETAIL',
     NCSKFDS2USD: 'FDS', NCSKFNV2USD: 'FNV', NCSKFUJIKURA2USD: 'FUJIKURA', NCSKGDX2USD: 'GDX', NCSKGIGADEV2USD: 'GIGADEV',
     NCSKHBM2USD: 'HBM', NCSKHLT2USD: 'HLT', NCSKHONA2USD: 'HONA', NCSKIBB2USD: 'IBB', NCSKIBKR2USD: 'IBKR',
-    NCSKIWM2USD: 'IWM', NCSKJPL2USD: 'JPL', NCSKKO2USD: 'KO', NCSKKRE2USD: 'KRE', NCSKKVUE2USD: 'KVUE',
+    NCSKIRE2USD: 'IRE', NCSKIWM2USD: 'IWM', NCSKJPL2USD: 'JPL', NCSKKO2USD: 'KO', NCSKKRE2USD: 'KRE', NCSKKVUE2USD: 'KVUE',
     NCSKKWEB2USD: 'KWEB', NCSKLMT2USD: 'LMT', NCSKMCD2USD: 'MCD', NCSKMCK2USD: 'MCKSTOCK', NCSKMEITUAN2USD: 'MEITUAN',
     NCSKMINIMAX2USD: 'MINIMAX', NCSKMOONSHOT2USD: 'MOONSHOT', NCSKMUFG2USD: 'MUFG', NCSKNETEASE2USD: 'NETEASE',
     NCSKNKE2USD: 'NKE', NCSKNOC2USD: 'NOC', NCSKNVTS2USD: 'NVTS', NCSKPOPMART2USD: 'POPMART', NCSKQLD2USD: 'QLD',
