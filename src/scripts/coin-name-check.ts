@@ -12,7 +12,8 @@
  *   PASS           exit 0   everything was read, and none of the four counts is above 0
  *   FAIL           exit 1   a code went out, a name leads nowhere or to another asset, or two contracts have one name
  *   INDETERMINATE  exit 3   no fault, but a source gave no answer; `unread` names it
- * A contract without a name, one that is paused and one that has a new name are news, never a FAIL.
+ * A contract without a name, one that is paused and one that has a new name are news, never a FAIL. But when more than 1
+ * in 10 of an exchange's trading contracts have no name, its names count as unread: the table has lost them.
  *
  * IT DOESN'T ASK THE RULE WHETHER THE RULE IS RIGHT. What a code looks like is said here once more, and which asset a
  * contract is on is held against the prices of the hour, which no name can change.
@@ -105,6 +106,8 @@ export interface CheckRecord extends Kept, Record<Count, number> {
 
 const PAGED_AFTER_DAYS = 7;
 const OLDEST_RUN_MS = 3 * HOUR;
+/** The part of an exchange's trading contracts that can be without a name as news. On a usual day it is 1 in 900. */
+const MOST_NAMELESS = 0.1;
 /** A price further off than this is another asset's. The widest ever seen on the right one was 23 %. */
 const FURTHEST_OFF = 0.25;
 const FEWEST_OTHERS = 3;
@@ -147,6 +150,7 @@ export function judge(read: Reading, last: Partial<Kept> | null): CheckRecord {
     if (!contracts) unread.push(`${exchange} list`);
     else if (now.length === 0) unread.push(`${exchange} status`);
     if (contracts && !priced) unread.push(`${exchange} prices`);
+    if (read.table && now.filter((contract) => !rowOf.get(idOf(contract))?.name).length / now.length > MOST_NAMELESS) unread.push(`${exchange} names`);
   }
 
   // A code, wherever a name goes out.
@@ -422,11 +426,11 @@ async function readAll(bot: readonly string[] | null | undefined, outside: Outsi
     await outside.sleep(BETWEEN_LOOKS_MS);
   }
 
-  const names = read.table && await namesInUse();
-  read.inUse = names !== null;
-  if (read.table && names) await followNames(read.table.rows, names, venues, outside.back);
   // What a look that hangs may still bring stays out of what is judged.
-  return { ...read, at: Date.now(), venues: new Map([...venues].map(([id, venue]) => [id, { ...venue }])) };
+  const inTime: Reading = { ...read, venues: new Map([...venues].map(([id, venue]) => [id, { ...venue }])) };
+  const names = inTime.table && await namesInUse();
+  if (inTime.table && names) await followNames(inTime.table.rows, names, inTime.venues, outside.back);
+  return { ...inTime, inUse: names !== null, at: Date.now() };
 }
 
 /** Types the usual name of every trading contract on its exchange, and notes the contract that a call would read. */
@@ -445,13 +449,14 @@ async function followNames(rows: readonly StoredName[], names: CoinNames, venues
 
 // ── The self-test ──
 
-/** A day on which every exchange lists two coins, and all is well. */
+const COINS = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN'];
+/** A day on which every exchange lists ten coins, and all is well. */
 function cleanDay(): Reading {
   const at = Date.UTC(2026, 0, 9, 16);
-  const contracts = PROMOTED_VENUE_IDS.flatMap((exchange) => ['ONE', 'TWO'].map((key): ContractFacts =>
+  const contracts = PROMOTED_VENUE_IDS.flatMap((exchange) => COINS.map((key): ContractFacts =>
     ({ exchange, symbol: `${key}-X`, base: key, key, call: key, display: [], price: 100, assetClass: null })));
   const venues = new Map(PROMOTED_VENUE_IDS.map((id): [PromotedVenueId, Venue] => [id, {
-    contracts: contracts.filter(({ exchange }) => exchange === id), trades: () => true, priced: true, leads: new Map([['ONE-X', 'ONE-X'], ['TWO-X', 'TWO-X']]),
+    contracts: contracts.filter(({ exchange }) => exchange === id), trades: () => true, priced: true, leads: new Map(COINS.map((key) => [`${key}-X`, `${key}-X`])),
   }]));
   const rows = contracts.map((c): StoredName => ({
     ...c, name: c.key, asset: c.key, assetName: c.key, unit: 1, kind: 'coin', linked: false, misses: 0, listed: [], former: [], namedHour: 1, leftHour: null,
@@ -464,7 +469,7 @@ function cleanDay(): Reading {
 
 interface Planted { want: string; plant: (day: Reading) => void; last?: Partial<Kept> }
 const [PLACE] = PROMOTED_VENUE_IDS;
-const rowThere = (day: Reading): StoredName => day.table!.rows.find(({ exchange, key }) => exchange === PLACE && key === 'TWO')! as StoredName;
+const rowThere = (day: Reading, coin = 'TWO'): StoredName => day.table!.rows.find(({ exchange, key }) => exchange === PLACE && key === coin)! as StoredName;
 const venueThere = (day: Reading): Venue => day.venues.get(PLACE)!;
 const priceThere = (price: number) => (day: Reading): void => {
   const venue = venueThere(day);
@@ -487,6 +492,7 @@ const PLANTED: readonly Planted[] = [
   { want: 'INDETERMINATE names', plant: (day) => { day.table = null; } },
   { want: 'INDETERMINATE last naming run', plant: (day) => { day.table!.ranAt -= 3 * HOUR; } },
   { want: 'INDETERMINATE names in use', plant: (day) => { day.inUse = false; } },
+  { want: `INDETERMINATE ${PLACE} names`, plant: (day) => { for (const coin of ['ONE', 'TWO']) rowThere(day, coin).name = null; } },
   { want: 'INDETERMINATE way back', plant: (day) => { venueThere(day).leads.delete('TWO-X'); } },
   { want: `INDETERMINATE ${PLACE} list`, plant: (day) => { venueThere(day).contracts = null; } },
   { want: `INDETERMINATE ${PLACE} status`, plant: (day) => { venueThere(day).trades = null; } },
@@ -501,7 +507,7 @@ const PLANTED: readonly Planted[] = [
   { want: 'PASS', plant: (day) => { venueThere(day).trades = (symbol) => symbol !== 'TWO-X'; } },
 ];
 /** As many days as were judged when this was written. Fewer prove less than the word PASS says. */
-const FEWEST = { fault: 19, clean: 5 };
+const FEWEST = { fault: 20, clean: 5 };
 
 /** What a judge got wrong on the planted days; nothing when it is right. */
 export function selfTest(judged: typeof judge = judge, days: readonly Planted[] = PLANTED): string[] {

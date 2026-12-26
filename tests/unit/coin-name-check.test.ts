@@ -5,7 +5,9 @@
  * exchanges' converters. STUBBED: what comes from outside: the exchanges' lists and prices, our public page, the wait.
  * Every fault is made in that world, never in the code under test.
  */
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -42,7 +44,7 @@ import type { StoredName } from '../../src/lib/coin-name-store.js';
 import { nameContracts } from '../../src/lib/coin-names.js';
 import type { ContractFacts } from '../../src/lib/coin-names.js';
 import { dbExec, dbQuery, dbRun } from '../../src/lib/performance-db.js';
-import { wayBack } from '../../src/lib/scan-name-reach.js';
+import { NOT_YET, wayBack } from '../../src/lib/scan-name-reach.js';
 import { isCode, judge, main, selfTest } from '../../src/scripts/coin-name-check.js';
 import type { CheckRecord } from '../../src/scripts/coin-name-check.js';
 import type { ExchangeId } from '../../src/types.js';
@@ -70,17 +72,22 @@ interface World {
   listed: Listed[];
   /** What was asked and gives no answer: `GATE list`, `GATE prices`, `GATE status`, `page`, a table's name. By the look it is silent up to. */
   silent: Record<string, number>;
+  /** Exchanges whose first list has prices all the same: one of their two price lists answered. */
+  half: Exchange[];
   page: { byAsset: object; byExchange: object; byTier: object; recentSignals: object[] } | null;
   last: unknown;
   bot: string[] | null;
   events: Array<{ data: object; at?: number }>;
-  ranAt: number;
+  ranAt: number | null;
   /** `EXCHANGE|key` to the contract a call for it reads, where that isn't the converter's answer. */
   leads: Record<string, string>;
+  /** `EXCHANGE|key` of the calls whose way back gives no answer. */
+  lost: string[];
   now: number;
-  /** The exchanges never answer. */
-  hangs: boolean;
+  /** Milliseconds an answer takes, by what was asked and the look: `lists 1`, `GATE status 1`, `HL|BTC`. Any entry puts the clock in our hands. */
+  slow: Record<string, number>;
 }
+const NEVER = 24 * HOUR;
 
 const botLine = (unnamed: string[], more = 0): string =>
   `2026-12-28 06:20:15,321 INFO algovault_bot.coin_names {"event": "coin_names_shown", "shown": 4, "unnamed": ${JSON.stringify(unnamed)}, "unnamed_more": ${more}}`;
@@ -91,12 +98,14 @@ const publicPage = (more: string[] = []) => ({
   recentSignals: [...more, 'BTC'].map((name) => ({ name, coin: 'NCSKNOTASKED2USD' })),
 });
 
-/** Fifteen exchanges that all list BTC and ETH, and nothing wrong. */
+/** Nine, so that one more without a name is 1 in 10. */
+const COINS = ['BTC', 'ETH', 'SOL', 'XRP', 'ADA', 'LTC', 'BCH', 'LINK', 'AVAX'];
+/** Fifteen exchanges that all list the nine coins, and nothing wrong. */
 const wellWorld = (): World => ({
-  listed: PROMOTED_VENUE_IDS.flatMap((exchange) => ['BTC', 'ETH'].map((coin) => contract(exchange, coin))),
-  silent: {}, page: publicPage(), last: null, bot: [botLine([]), `[2026-12-28 12:03:09] INFO algovault_bot.coin_names: {"shown": 3, "unnamed": [], "unnamed_more": 0}`],
+  listed: PROMOTED_VENUE_IDS.flatMap((exchange) => COINS.map((coin) => contract(exchange, coin))),
+  silent: {}, half: [], page: publicPage(), last: null, bot: [botLine([]), `[2026-12-28 12:03:09] INFO algovault_bot.coin_names: {"shown": 3, "unnamed": [], "unnamed_more": 0}`],
   events: [{ data: { type: 'trade_call', coin: 'NCSKNVDA2USD', name: 'BTC' } }, { data: { type: 'scan_digest', calls: [{ coin: 'ETH' }] } }, { data: { type: 'scan_digest', calls: [] } }],
-  ranAt: NOW - 44 * 60_000, leads: {}, now: NOW, hangs: false,
+  ranAt: NOW - 44 * 60_000, leads: {}, lost: [], now: NOW, slow: {},
 });
 
 const rowOf = ({ exchange, symbol, key, name, asset, unit, more }: Listed): StoredName => ({
@@ -114,7 +123,7 @@ async function check(planted: (w: World) => void = () => {}): Promise<Said> {
   _useCoinNamesForTest(null); // each run is a process of its own
   for (const table of ['coin_names', 'coin_name_runs', 'webhook_deliveries']) dbExec(`DELETE FROM ${table}`);
   await storeNames([], w.listed.filter((c) => c.row).map(rowOf));
-  await recordRun({ ranAt: w.ranAt, hour: 1, contracts: 1, assets: 1, nameless: 0, changed: 0, added: 0, gone: 0, unread: 0, closesRead: 0, fromTable: [], log: [], ruleMs: 0 });
+  if (w.ranAt !== null) await recordRun({ ranAt: w.ranAt, hour: 1, contracts: 1, assets: 1, nameless: 0, changed: 0, added: 0, gone: 0, unread: 0, closesRead: 0, fromTable: [], log: [], ruleMs: 0 });
   w.events.forEach(({ data, at = w.now - HOUR }, i) => dbRun(
     'INSERT INTO webhook_deliveries (subscription_id, event_id, event_type, event_data, created_at) VALUES (?, ?, ?, ?, ?)', 1, `e${i}`, 'x', JSON.stringify(data), Math.floor(at / 1000)));
   Object.assign(db, { read: [], written: [] });
@@ -123,34 +132,42 @@ async function check(planted: (w: World) => void = () => {}): Promise<Said> {
   const isSilent = (what: string): boolean => (w.silent[what] ?? 0) >= look;
   const hush = (): void => { db.silent = ['coin_names', 'coin_name_runs', 'webhook_deliveries'].find(isSilent) ?? ''; };
   hush();
-  if (w.hangs) vi.useRealTimers().useFakeTimers({ now: w.now });
+  const clock = Object.keys(w.slow).length > 0;
+  if (clock) vi.useRealTimers().useFakeTimers({ now: w.now });
   vi.setSystemTime(w.now);
+  const takes = async (what: string): Promise<void> => { if (w.slow[what]) await new Promise((resolve) => { setTimeout(resolve, w.slow[what]); }); };
   waits = [];
   vi.stubGlobal('fetch', async (url: string) => {
     if (String(url) !== 'https://algovault.com/api/performance-public') throw new Error(`asked ${url}`);
-    return isSilent('page') ? new Response('busy', { status: 503 }) : new Response(JSON.stringify(w.page));
+    return new Response(JSON.stringify(w.page), { status: isSilent('page') ? 503 : 200 });
   });
   const lines: string[] = [];
   vi.spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const run = main(['--check'], {
     stdin: () => JSON.stringify({ last: w.last, bot: w.bot }),
-    sleep: async (ms) => { waits.push(ms); look++; hush(); vi.setSystemTime(Date.now() + ms); },
+    sleep: async (ms) => { if (ms === 180_000) { waits.push(ms); look++; hush(); } vi.setSystemTime(Date.now() + ms); },
     facts: async (): Promise<CollectedFacts> => {
-      if (w.hangs) return new Promise(() => {});
+      const nth = look;
+      await takes(`lists ${nth}`);
       const [lists, prices] = ['list', 'prices'].map((what) => new Set(PROMOTED_VENUE_IDS.filter((e) => !isSilent(`${e} ${what}`))));
       const contracts = w.listed.filter((c) => lists.has(c.exchange)).map((c): ContractFacts => ({
-        exchange: c.exchange, symbol: c.symbol, base: c.key, key: c.key, call: c.key, display: [], price: prices.has(c.exchange) ? c.price : null, assetClass: null,
+        exchange: c.exchange, symbol: c.symbol, base: c.key, key: c.key, call: c.key, display: [], price: prices.has(c.exchange) || (nth === 1 && w.half.includes(c.exchange)) ? c.price : null, assetClass: null,
       }));
       return { contracts, lists, prices, classes: new Set(), classLists: null as never, failures: new Map([['WEEX', 'classes: no list']]) };
     },
     trades: async (exchange) => {
+      await takes(`${exchange} status ${look}`);
       if (isSilent(`${exchange} status`)) throw new Error('no answer');
       return (symbol) => w.listed.some((c) => c.exchange === exchange && c.symbol === symbol && c.trades);
     },
-    back: (exchange, name) => w.leads[`${exchange}|${name}`] ?? (exchange === 'HL' ? name : wayBack(exchange, name)),
+    back: async (exchange, name) => {
+      await takes(`${exchange}|${name}`);
+      if (w.lost.includes(`${exchange}|${name}`)) throw new Error('no answer');
+      return w.leads[`${exchange}|${name}`] ?? (exchange === 'HL' ? name : wayBack(exchange, name));
+    },
   });
-  if (w.hangs) await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+  if (clock) await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
   const code = await run;
   const kept = lines.filter((line) => line.startsWith('COIN_NAME_CHECK_RECORD='));
   expect(kept.length).toBeLessThanOrEqual(1);
@@ -236,11 +253,26 @@ describe('a day without a fault', () => {
     const said = await check();
     expect(told(said)).toBe('PASS');
     expect(waits).toEqual([]);
+    const all = 15 * COINS.length;
     expect(said.record).toMatchObject({
       v: 1, at: '2026-12-28T16:24:00.000Z', codes_sent: 0, out_of_reach: 0, wrong_asset: 0, twice: 0, excused: 0, paused: 0, renamed: 0,
-      of: { listed: 30, trading: 30, named: 30, reached: 30, compared: 30, webhooks: 3, bot: 2, page: 7 },
+      of: { listed: all, trading: all, named: all, reached: all, compared: all, webhooks: 3, bot: 2, page: 7 },
     });
-    expect(said.lines.join('\n')).toMatch(/codes_sent 0 .*30 .*3 .*2 .*7 /);
+    expect(said.lines.join('\n')).toMatch(/codes_sent 0 .*135 .*3 .*2 .*7 /);
+  });
+
+  it('gives each count its own base', async () => {
+    const said = await check((w) => {
+      w.listed.push(contract('GATE', 'REST', { trades: false, price: null }), contract('OKX', 'NEW', { name: null, price: null }));
+      for (const e of ['MEXC', 'BYBIT', 'XT'] as const) w.listed.push(contract(e, 'RARE')); // too few to hold their prices against each other
+      w.lost = ['GATE|ETH'];
+    });
+    expect(told(said)).toBe(`INDETERMINATE · paused=1 · nameless OKX|NEW-USDT-SWAP ${TODAY} · unread way back`);
+    expect(said.record!.of).toMatchObject({ listed: 140, trading: 139, named: 138, reached: 137, compared: 135 });
+    const text = said.lines.join('\n');
+    for (const line of [
+      'codes_sent 0 in 138 usual names', 'excused 0 of 137 names typed', 'wrong_asset 0 of 135 prices', 'twice 0 in 140 listed', 'nameless 1 of 139 trading, paused 1 of 140 listed',
+    ]) expect(text).toContain(line);
   });
 });
 
@@ -292,6 +324,11 @@ describe('each fault alone gives its verdict, its count and its key, nothing els
       w.listed.push(contract('BINANCE', 'CAT', { symbol: 'CATUSDT', name: 'CATSTOCK', asset: 'CATSTOCK', price: 1 }));
     });
     expect(told(off)).toBe('PASS · excused=1');
+    // Through its last day, and no day longer.
+    const lastDay = Date.parse(NOT_YET.BINANCE!.until);
+    const on = (now: number) => check((w) => { cat('BINANCE')(w); w.events = []; Object.assign(w, { now, ranAt: now - HOUR }); });
+    expect(told(await on(lastDay + 24 * HOUR - 1))).toBe('PASS · excused=1');
+    expect(told(await on(lastDay + 24 * HOUR))).toBe('FAIL · out_of_reach=1');
   });
 
   it('a name that leads to another contract', async () => {
@@ -414,6 +451,37 @@ describe('a source that gives no answer (AC 3.2)', () => {
     expect(waits).toEqual([]);
   });
 
+  it('rows without a finished naming run, and a finished run without rows', async () => {
+    expect(told(await check((w) => { w.ranAt = null; }))).toBe('INDETERMINATE · unread names');
+    expect(told(await check((w) => { for (const c of w.listed) c.row = false; }))).toBe('INDETERMINATE · unread names');
+    expect(waits).toEqual([180_000, 180_000]);
+  });
+
+  it('one exchange has lost its names: over 1 in 10 of its trading contracts have none', async () => {
+    const without = (exchange: Exchange, more: Partial<Listed>, ...coins: string[]) => (w: World): void => coins.forEach((coin) => swap(w, exchange, coin, more));
+    const unread = async (planted: (w: World) => void): Promise<string[]> => {
+      const { record } = await check(planted);
+      expect(record!.verdict).toBe(record!.unread.length > 0 ? 'INDETERMINATE' : 'PASS');
+      return record!.unread;
+    };
+    const tenth = (w: World): void => { w.listed.push(contract('GATE', 'NEW', { name: null })); };
+    expect(await unread(tenth), '1 of 10 is news').toEqual([]);
+    expect(await unread(without('GATE', { name: null }, 'ETH')), '1 of 9').toEqual(['GATE names']);
+    expect(await unread(without('GATE', { row: false }, 'ETH')), 'no row').toEqual(['GATE names']);
+    const besideARest = (w: World): void => { without('GATE', { name: null }, 'ETH')(w); w.listed.push(contract('GATE', 'REST', { trades: false })); };
+    expect(await unread(besideARest), '1 of 9, and a tenth that rests').toEqual(['GATE names']);
+    expect(await unread(without('GATE', { name: null, trades: false }, 'ETH')), 'it rests').toEqual([]);
+    expect(await unread(without('XT', { row: false }, ...COINS)), 'no row of one exchange').toEqual(['XT names']);
+    expect(await unread((w) => { w.listed.forEach((c, i) => { c.row = i % 2 === 0; }); }), 'every second row').toEqual(PROMOTED_VENUE_IDS.map((e) => `${e} names`));
+    expect(told(await check((w) => { tenth(w); without('GATE', { row: false }, 'ETH')(w); w.silent.coin_names = 3; }))).toBe('INDETERMINATE · unread names');
+  });
+
+  it('a second look without prices takes away none of the first', async () => {
+    const said = await check((w) => { w.half = ['HL']; w.silent['HL prices'] = 3; });
+    expect(told(said)).toBe('INDETERMINATE · unread HL prices');
+    expect(said.record!.of.compared).toBe(135);
+  });
+
   it('a fault found all the same is a FAIL', async () => {
     expect(told(await check((w) => { w.bot = [botLine(['NCSKAMD2USD'], 3)]; }))).toBe('FAIL · codes_sent=1 · unread bot');
   });
@@ -426,7 +494,7 @@ describe('a source that gives no answer (AC 3.2)', () => {
   });
 
   it('an exchange on which nothing trades was not read', async () => {
-    expect(told(await check((w) => { for (const c of w.listed) if (c.exchange === 'XT') c.trades = false; }))).toBe('INDETERMINATE · paused=2 · unread XT status');
+    expect(told(await check((w) => { for (const c of w.listed) if (c.exchange === 'XT') c.trades = false; }))).toBe('INDETERMINATE · paused=9 · unread XT status');
   });
 
   it('a public page of another shape was not read', async () => {
@@ -435,9 +503,24 @@ describe('a source that gives no answer (AC 3.2)', () => {
   });
 
   it('gives a record in time when an exchange never answers', async () => {
-    const said = await check((w) => { w.hangs = true; });
+    const said = await check((w) => { w.slow['lists 1'] = NEVER; });
     expect(told(said)).toBe(`INDETERMINATE · ${PROMOTED_VENUE_IDS.map((e) => `unread ${e} list`).join(' · ')}`);
     expect(said.record!.at).toBe('2026-12-28T16:38:00.000Z');
+  });
+
+  it('asks an exchange again whose status never came', async () => {
+    expect(told(await check((w) => { w.slow['GATE status 1'] = NEVER; }))).toBe('PASS');
+    expect(waits).toEqual([180_000]);
+  });
+
+  it('leaves out an answer that comes after the time is up', async () => {
+    const said = await check((w) => {
+      Object.assign(w.silent, { 'OKX prices': 1, 'GATE status': 1 });
+      // The second look starts after 3 minutes. Its lists take 10, and GATE's status is a second late, while the first way back is still awaited.
+      Object.assign(w.slow, { 'lists 2': 10 * 60_000, 'GATE status 2': 61_000, 'HL|BTC': 5_000 });
+    });
+    expect(told(said)).toBe('INDETERMINATE · unread GATE status');
+    expect(said.record!.at).toBe('2026-12-28T16:38:05.000Z');
   });
 });
 
@@ -473,6 +556,24 @@ describe('the record', () => {
 
 // ── AC 3.3, 3.4 ──
 
+describe('the process (AC 3.2)', () => {
+  it('ends itself after 15 minutes when nothing answers', { timeout: 60_000 }, () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'coin-name-check-'));
+    try {
+      // The 15 minutes pass in a moment, and no request gets an answer.
+      writeFileSync(path.join(dir, 'world.cjs'), `const real = setTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 900_000 ? 1_000 : ms, ...rest);
+globalThis.fetch = () => new Promise(() => {});\n`);
+      const { DATABASE_URL: _shared, SCRIPT_WATCHDOG_MS: _other, ...env } = process.env;
+      const { status, stderr } = spawnSync(path.join(ROOT, 'node_modules/.bin/tsx'), ['-r', path.join(dir, 'world.cjs'), path.join(ROOT, 'src/scripts/coin-name-check.ts'), '--check'], {
+        encoding: 'utf8', input: '{"last":null,"bot":null}', timeout: 30_000, env: { ...env, PERFORMANCE_DB_PATH: ':memory:' },
+      });
+      expect(stderr).toContain('WATCHDOG label=coin-name-check exceeded 900000ms');
+      expect(status).toBe(75);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe('--self-test (AC 3.3)', () => {
   const run = async (): Promise<[number, string[]]> => {
     const lines: string[] = [];
@@ -483,7 +584,7 @@ describe('--self-test (AC 3.3)', () => {
   it('passes with the judge as it is', async () => {
     const [code, lines] = await run();
     expect(lines.at(-1)).toBe('COIN_NAME_CHECK_SELF_TEST_VERDICT=PASS');
-    expect(lines.join('\n')).toMatch(/19 faults planted, 5 clean days/);
+    expect(lines.join('\n')).toMatch(/20 faults planted, 5 clean days/);
     expect(code).toBe(0);
   });
 
