@@ -43,8 +43,10 @@
  *      (none, then STOCK or X, then US or USD), or when at least three lists carry it and more than twice as many as the
  *      held one. Never to a name another asset has or had. A stock first seen while its market is closed would otherwise
  *      keep `XYZSTOCK` after three others list `XYZ`.
- *    - On one exchange a name belongs to one contract: the one whose symbol it is, else the one that had it, else one
- *      with a price. The others keep their own symbol. A code without a name stays without one.
+ *    - On one exchange a name belongs to one contract, and whoever has it keeps it: a new contract with that symbol can
+ *      be another asset. It passes on only to a contract of the same asset, at a price within 3 %, whose own symbol is
+ *      the name. A name nobody has goes to the contract whose symbol it is, else to one with a price. The others keep
+ *      their own symbol. A code without a name stays without one.
  * 4. A link made by price alone is checked again every hour, because a wrong name gives a call on another asset. It ends at
  *    the third check in a row more than 3 % off, so one bad price doesn't end it, and at once beyond 25 % or when step 1
  *    finds the contract another name.
@@ -833,9 +835,11 @@ function nameEachContract(contracts: readonly Contract[], assets: readonly Asset
   };
 
   const claims = new Map<string, { name: string; claimants: Contract[] }>();
+  const assetOf = new Map<Contract, Asset>();
   for (const asset of assets) {
     if (!asset.name) continue;
     for (const contract of asset.contracts) {
+      assetOf.set(contract, asset);
       const name = labelText({ unit: contract.label?.unit ?? 1, name: asset.name });
       if (name.length > LONGEST_NAME) continue;
       const place = at(contract.facts.exchange, name);
@@ -844,7 +848,11 @@ function nameEachContract(contracts: readonly Contract[], assets: readonly Asset
     }
   }
   for (const { name, claimants } of claims.values()) {
-    const winner = firstBy(claimants, ({ previous, base, facts }) => [base !== name, previous?.name !== name, !facts.price, facts.symbol]);
+    const first = (some: readonly Contract[]) => firstBy(some, ({ base, facts }) => [base !== name, !facts.price, facts.symbol]);
+    const holder = first(claimants.filter(({ previous }) => previous?.name === name));
+    const heir = holder && holder.base !== name && first(claimants.filter((contract) => contract.base === name
+      && assetOf.get(contract) === assetOf.get(holder) && within(unitPrice(contract), unitPrice(holder), SAME_PRICE)));
+    const winner = heir || holder || first(claimants);
     if (winner) give(winner, name);
   }
 

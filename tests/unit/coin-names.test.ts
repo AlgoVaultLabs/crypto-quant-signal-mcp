@@ -433,6 +433,72 @@ describe('a held name gives way (OPS-COIN-NAMES-W6, AC 1.2)', () => {
     expect(nameOn(then, 'XT', 'meta_usdt')).toBe('META');
     expect(nameOn(then, 'XT', 'metax_usdt')).toBe('METAX');
   });
+
+  describe('on its own exchange only to the asset\'s own symbol', () => {
+    const listed = (exchange: string, symbol: string, base: string, more: Partial<ContractFacts>): ContractFacts => stock(exchange, base, { symbol, ...more });
+    const holderOf = (result: NamingResult, exchange: string, name: string): string | undefined =>
+      new NameBook(result.rows).find(exchange as ExchangeId, name).row?.symbol;
+
+    /** The coin Quant: OKX lists it as QUANT and shows QNT. */
+    const COIN = { assetClass: 'CRYPTO' } as const;
+    const quant = [listed('BINANCE', 'QNTUSDT', 'QNT', COIN), listed('GATE', 'QNT_USDT', 'QNT', COIN), listed('OKX', 'QUANT-USDT-SWAP', 'QUANT', { ...COIN, display: ['QNT'] })];
+
+    it.each([['reads as a coin in its first hour', 'CRYPTO'], ['has no class in its first hour', null], ['is known as one at once', 'EQUITY']] as const)(
+      'a new share with a coin\'s ticker, which %s', (_what, assetClass) => {
+        const share = (now: ContractFacts['assetClass']): ContractFacts => listed('OKX', 'QNT-USDT-SWAP', 'QNT', { price: 7, assetClass: now });
+        const hours = runs(quant, [...quant, share(assetClass)], [...quant, share('EQUITY')]);
+        expect(hours.map((hour) => nameOn(hour, 'OKX', 'QUANT-USDT-SWAP'))).toEqual(['QNT', 'QNT', 'QNT']);
+        expect(hours.map((hour) => holderOf(hour, 'OKX', 'QNT'))).toEqual(Array(3).fill('QUANT-USDT-SWAP'));
+      });
+
+    /** XT lists the share as AAPLX and shows AAPL. */
+    const apple = [stock('BINANCE', 'AAPL'), stock('GATE', 'AAPL'), listed('XT', 'aaplx_usdt', 'AAPLX', { display: ['AAPL'] })];
+    const own = (more: Partial<ContractFacts>): ContractFacts => listed('XT', 'aapl_usdt', 'AAPL', more);
+
+    it('a new share with a share\'s ticker, at another price', () => {
+      const hours = runs(apple, [...apple, own({ price: 3 })], [...apple, own({ price: 3 })]);
+      expect(hours.map((hour) => holderOf(hour, 'XT', 'AAPL'))).toEqual(Array(3).fill('aaplx_usdt'));
+    });
+
+    it('another asset at the same price', () => {
+      const metal = [listed('BINANCE', 'XYZUSDT', 'XYZ', { assetClass: 'COMMODITY' }), listed('XT', 'xyzc_usdt', 'XYZC', { assetClass: 'COMMODITY', display: ['XYZ'] })];
+      const [, then] = runs(metal, [...metal, listed('XT', 'xyz_usdt', 'XYZ', {})]);
+      expect(then.rows.find((row) => row.symbol === 'xyz_usdt')).toMatchObject({ asset: 'XT:xyz_usdt', assetName: 'XYZ' });
+      expect(holderOf(then, 'XT', 'XYZ')).toBe('xyzc_usdt');
+    });
+
+    it.each([
+      ['3 % off passes it on', { price: 103 }, 'aapl_usdt'], ['over 3 % does not', { price: 103.1 }, 'aaplx_usdt'], ['no price does not', { price: null }, 'aaplx_usdt'],
+    ])('one asset, whose own symbol is the name: %s', (_what, more, holder) => {
+      const [, then] = runs(apple, [...apple, own(more)]);
+      expect(new Set(then.rows.map((row) => row.asset)).size, 'one asset').toBe(1);
+      expect(holderOf(then, 'XT', 'AAPL')).toBe(holder);
+    });
+
+    it('one asset, but its own symbol is not the name', () => {
+      const [, then] = runs(apple, [...apple, listed('XT', 'aapl.x_usdt', 'AAPL.X', { display: ['AAPL'] })]);
+      expect(holderOf(then, 'XT', 'AAPL')).toBe('aaplx_usdt');
+    });
+
+    it('one asset, and both symbols are the name', () => {
+      const usdt = listed('GATE', 'ETH_USDT', 'ETH', COIN);
+      const hours = runs([usdt], [usdt, listed('GATE', 'ETH_USDC', 'ETH', COIN)]);
+      expect(hours.map((hour) => holderOf(hour, 'GATE', 'ETH'))).toEqual(['ETH_USDT', 'ETH_USDT']);
+    });
+
+    it('two that both had it, the first of them back on the list: never by the order of the list', () => {
+      /** The ruled order: its own symbol, then a price, then the symbol by letter. */
+      const had = (...contracts: ContractFacts[]): (string | undefined)[] => {
+        const given = contracts.flatMap((contract) => nameContracts({ hour: HOUR, contracts: [contract], closes: {} }).rows).map((row) => ({ ...row, name: 'AAPL', assetName: 'AAPL' }));
+        return [contracts, [...contracts].reverse()].map((list) => holderOf(nameContracts(frozen({ hour: HOUR + 1, contracts: list, closes: {}, given })), 'XT', 'AAPL'));
+      };
+      const share = (base: string, more: Partial<ContractFacts> = {}): ContractFacts => listed('XT', `${base.toLowerCase()}_usdt`, base, { display: ['AAPL'], ...more });
+      expect(had(share('AAPLB'), own({ price: 3 })), 'its own symbol, though another asset').toEqual(['aapl_usdt', 'aapl_usdt']);
+      expect(had(share('AAPLA', { price: null }), share('AAPLB')), 'a price').toEqual(['aaplb_usdt', 'aaplb_usdt']);
+      expect(had(share('AAPLB'), share('AAPLA')), 'the first by letter').toEqual(['aapla_usdt', 'aapla_usdt']);
+      expect(had(stock('GATE', 'AAPL'), share('AAPLB'), share('AAPLA', { price: 3 })), 'though the other asset comes first').toEqual(['aapla_usdt', 'aapla_usdt']);
+    });
+  });
 });
 
 describe('a new code on BingX (arc, T5)', () => {
