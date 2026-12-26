@@ -6,9 +6,11 @@
 # record it prints, and pages what a person must act on. The script judges. This file only adds what the script cannot
 # say: that a run gave no record.
 #
-# Schedule: 24 16 * * * (UTC). The naming job runs 16 minutes later, and on a working day the American stocks trade by
-# then, summer and winter. A run ends within 15 minutes, and one that a deploy or a reboot cuts short loses nothing:
-# the script only reads.
+# Schedule (UTC), one run at a time:
+#   24 16 * * * /usr/bin/flock -n /var/lock/algovault-coin-name-check.lock /opt/crypto-quant-signal-mcp/ops/cron/coin-name-check.sh >> /var/log/coin-name-check.log 2>&1
+# The naming job runs 16 minutes later, and on a working day the American stocks trade by then, summer and winter. The
+# script ends itself after 15 minutes, and this file stops waiting for it after 16. A run that a deploy or a reboot cuts
+# short loses nothing: the script only reads.
 #
 # Each run leaves one line in each of two files on this host:
 #   coin-name-check.jsonl    every record. The last one tells the next run since when a contract has no name.
@@ -26,6 +28,7 @@ RESULT_LOG_DIR="${COIN_NAME_CHECK_RESULT_LOG_DIR:-/opt/algovault-monitoring}"
 SEND="${COIN_NAME_CHECK_SEND:-/opt/algovault-monitoring/send_telegram.sh}"
 JOURNALCTL="${COIN_NAME_CHECK_JOURNALCTL:-/usr/bin/journalctl}"
 DIGEST_LOG="${COIN_NAME_CHECK_DIGEST_LOG:-/var/log/algovault-bot/daily-digest.log}"
+LIMIT="${COIN_NAME_CHECK_LIMIT:-16m}"
 
 say() { echo "[coin-name-check] $*"; }
 
@@ -83,7 +86,7 @@ except (OSError, subprocess.SubprocessError) as e:
 with open(f"{tmp}/in", "w", encoding="utf-8") as f:
     json.dump({"last": earlier[-1] if earlier else None, "bot": bot}, f)
 PY
-docker exec -i "$CTR" node /app/dist/scripts/coin-name-check.js --check < "$tmp/in" > "$tmp/out"
+timeout -s KILL "$LIMIT" docker exec -i "$CTR" node /app/dist/scripts/coin-name-check.js --check < "$tmp/in" > "$tmp/out"
 sed 's/^COIN_NAME_CHECK_VERDICT=/  the script said /' "$tmp/out"
 
 # Makes the record, keeps it in both files, and writes what to send. It ends 0 only when all of that was tried.

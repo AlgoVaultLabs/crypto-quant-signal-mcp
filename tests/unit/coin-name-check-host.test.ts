@@ -45,10 +45,10 @@ const printed = (r: CheckRecord): string =>
   `[coin-name-check] codes_sent 0\nCOIN_NAME_CHECK_RECORD=${JSON.stringify(r)}\nCOIN_NAME_CHECK_VERDICT=${r.verdict}\n`;
 const history = (...records: unknown[]): void => writeFileSync(at('records.jsonl'), records.map((r) => `${JSON.stringify(r)}\n`).join(''));
 
-/** One run, in which the judge prints `says`. */
-function run(says: string | Buffer, env: Record<string, string> = {}, exit = 0) {
+/** One run, in which the judge prints `says` and then does `end`. */
+function run(says: string | Buffer, env: Record<string, string> = {}, end = 'exit 0') {
   writeFileSync(at('out'), says);
-  stub('bin/docker', `echo "$*" >> "${dir}/docker.log"; cat > "${dir}/stdin"; cat "${dir}/out"; exit ${exit}`);
+  stub('bin/docker', `echo "$*" >> "${dir}/docker.log"; cat > "${dir}/stdin"; cat "${dir}/out"; ${end}`);
   if (!existsSync(at('journalctl'))) stub('journalctl', `echo "$*" >> "${dir}/journalctl.log"; cat "${dir}/journal"`);
   stub('send.sh', `{ echo "CALL $* KEYS=[\${ALERT_KEYS:-}]"; [ "$1" = --clear ] || cat; } >> "${dir}/sent"`);
   const { status, stdout } = spawnSync('bash', [join(ROOT, 'ops/cron/coin-name-check.sh')], {
@@ -116,7 +116,7 @@ describe('what is kept of its answer', () => {
   it('a good record goes into both files, with its verdict and exit code, whatever the judge exits with', { timeout: 60_000 }, () => {
     const days = ([['PASS', 0], ['FAIL', 1], ['INDETERMINATE', 3]] as const).map(([verdict, code], i) => {
       const today = record(day(i + 1), { verdict });
-      const { status, lines } = run(printed(today), {}, 137);
+      const { status, lines } = run(printed(today), {}, 'exit 137');
       expect([status, lines.at(-1)]).toEqual([code, `COIN_NAME_CHECK_VERDICT=${verdict}`]);
       expect(lines.filter((line) => line.startsWith('COIN_NAME_CHECK_VERDICT='))).toHaveLength(1);
       return { today, result: { at: expect.any(String), host: 'signal-1', canary: 'coin-name-check', verdict, exit_code: code, metrics: today } };
@@ -147,7 +147,7 @@ describe('what is kept of its answer', () => {
     };
     for (const [what, says] of Object.entries(runs)) {
       history(record(day(1), known));
-      const { status, lines } = run(says, {}, 1);
+      const { status, lines } = run(says, {}, 'exit 1');
       expect([status, lines.at(-1)], what).toEqual([3, 'COIN_NAME_CHECK_VERDICT=INDETERMINATE']);
       const none = { v: 1, at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/), verdict: 'INDETERMINATE', unread: ['the app'], ...known };
       expect(jsonl('records.jsonl').slice(1), what).toEqual([none]);
@@ -156,6 +156,19 @@ describe('what is kept of its answer', () => {
     // The next day's judge gets it back from that record.
     run(printed(good));
     expect(given().last).toMatchObject(known);
+  });
+
+  it('a judge that never ends is stopped after 16 minutes, and leaves INDETERMINATE too', { timeout: 60_000 }, () => {
+    const known = { nameless: [['BINGX|NCSKSTXX2USD-USDT', '2026-12-26']], off: [], actions: [act('twice:GATE|ETH')] } as Partial<CheckRecord>;
+    history(record(day(1), known));
+    const from = Date.now();
+    const { status, lines } = run('[coin-name-check] asks\n', { COIN_NAME_CHECK_LIMIT: '1' }, `trap '' TERM; while :; do sleep 0.1; [ $SECONDS -lt 30 ] || exit; done`);
+    expect(Date.now() - from).toBeLessThan(15_000);
+    expect([status, lines.at(-1)]).toEqual([3, 'COIN_NAME_CHECK_VERDICT=INDETERMINATE']);
+    expect(jsonl('records.jsonl').at(-1)).toMatchObject({ verdict: 'INDETERMINATE', unread: ['the app'], ...known });
+    stub('bin/timeout', `echo "$*" > "${dir}/timeout.log"; shift 3; exec "$@"`);
+    expect(run(printed(record(day(2)))).status).toBe(0);
+    expect(read('timeout.log')).toMatch(/^-s KILL 16m docker exec -i /);
   });
 
   it('the fullest record the judge can print still goes into the shared file', { timeout: 60_000 }, () => {
@@ -254,5 +267,22 @@ describe('the alert, in the real sender with its own registry row (AC 4.1)', () 
     expect(shown).toBeGreaterThan(10);
     expect(body).toContain(`- and ${60 - shown} more`);
     expect(body.at(-1)).toBe('Log: /var/log/coin-name-check.log on signal-1');
+  });
+});
+
+describe('what is written down about the job', () => {
+  const LOCK = 'flock -n /var/lock/algovault-coin-name-check.lock';
+  const row = (file: string, list: string) => JSON.parse(readFileSync(join(ROOT, file), 'utf8'))[list].find(({ id }: { id: string }) => id === 'coin-name-check');
+
+  it('says in all three places that no second run starts while one goes on', () => {
+    const header = readFileSync(join(ROOT, 'ops/cron/coin-name-check.sh'), 'utf8').split('set -uo pipefail')[0];
+    expect(header).toContain(`#   24 16 * * * /usr/bin/${LOCK} /opt/crypto-quant-signal-mcp/ops/cron/coin-name-check.sh >> /var/log/coin-name-check.log 2>&1\n`);
+    expect(row('ops/scripts/cron-interlock-registry.json', 'rows').cron).toBe(`24 16 * * * under ${LOCK}`);
+    const inventory = row('ops/monitoring/monitoring-inventory.json', 'artifacts');
+    expect([inventory.schedule, inventory.notes]).toEqual(['24 16 * * *', expect.stringContaining(LOCK)]);
+  });
+
+  it('gives a deploy the longest a run can take: 16 minutes for the judge, one for the journal', () => {
+    expect(row('ops/scripts/cron-interlock-registry.json', 'rows').max_runtime_s).toBe(16 * 60 + 60);
   });
 });
