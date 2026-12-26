@@ -30,8 +30,9 @@
  * entry without its find. MOST holds how many there may be, and an alias only ever goes: never raise its number.
  *
  * WHAT IT DOESN'T SEE: a key in small letters, an object behind a key or with two text fields ({ from: 'AAA', to: 'BBB' }),
- * a list in a condition (['AAA'].includes(coin)), split and concat, a pattern in a table, a text from another file, a
- * call's argument, a single letter glued in front.
+ * a list the code walks (['AAA'].includes(coin), for (const lot of LOTS)), a pattern in a table, a text from another file
+ * or in a call's argument, another coin's text as the answer to startsWith or test (only their slice), an answer behind
+ * &&, ??= or +=, a slice after === or indexOf, split and concat, a single letter glued in front.
  *
  * VERDICT: one last line `COIN_ALIAS_VERDICT=PASS|FAIL|INDETERMINATE`, exit 0 / 1 / 3. INDETERMINATE: something was not read
  * (no code under src/, a file or the list doesn't parse, typescript isn't there). Callers gate on the token.
