@@ -24,7 +24,17 @@ vi.mock('../../src/lib/coin-name-edge.js', async (orig) => {
   return {
     ...real,
     get COIN_NAMES_SINCE() { return edge.since; },
-    coinNames: () => { if (edge.broken) throw new Error('broken'); return real.coinNames(); },
+    coinNamesOnceRead: () => { if (edge.broken) throw new Error('broken'); return real.coinNamesOnceRead(); },
+  };
+});
+/** A table of names that answers late. */
+const late = vi.hoisted(() => ({ ms: null as number | null, rows: [] as unknown[] }));
+vi.mock('../../src/lib/coin-name-store.js', async (orig) => {
+  const real = await orig<typeof import('../../src/lib/coin-name-store.js')>();
+  return {
+    ...real,
+    lastRunAt: () => (late.ms === null ? real.lastRunAt() : new Promise((resolve) => { setTimeout(() => resolve(1), late.ms!); })),
+    loadNames: () => (late.ms === null ? real.loadNames() : Promise.resolve(late.rows)),
   };
 });
 const ranked = vi.hoisted(() => new Map<string, string[]>());
@@ -102,6 +112,7 @@ beforeEach(async () => {
   vi.stubEnv('WEBHOOK_DELIVERY_ENABLED', 'true');
   edge.since = SWITCHED_AT;
   edge.broken = false;
+  late.ms = null;
   ranked.clear();
   warned = [];
   vi.spyOn(console, 'warn').mockImplementation((line: string) => { warned.push(line); });
@@ -221,6 +232,33 @@ describe('what is queued and sent (AC1, AC2)', () => {
     turn('on', null); // this database has no table of names
     expect(await queued([call(rowOf('BITGET', 'CATUSDT')), call(rowOf('BITGET', '哈基米USDT'))])).toEqual(before);
     expect(before).toHaveLength(2);
+  });
+
+  /** A stock whose key on BingX is a code. */
+  const coded = (): StoredName => DAY.find((row) => row.exchange === 'BINGX' && row.key.startsWith('NCSK') && row.name !== null)!;
+
+  it('on, but no names to read: a code is not queued', async () => {
+    await saved(-1, null);
+    turn('on', null);
+    expect(await queued([call(coded())])).toEqual([]);
+    expect(warned.filter((line) => line.includes(coded().key))).toHaveLength(1);
+    turn('off');
+    expect(await queued([call(coded())])).toHaveLength(1);
+  });
+
+  it('on, and the first look after a start takes three seconds: queued then, with its name, for who asked for that name', async () => {
+    const [everything, its] = [await saved(1, null), await saved(1, [coded().name!])];
+    await saved(1, ['BTC']);
+    turn('on', null);
+    Object.assign(late, { ms: 3_000, rows: DAY });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: CALLED_AT * 1000 });
+    const recorded = onSignalRecorded(call(coded()));
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(await pendingDeliveries(10)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(100);
+    await recorded;
+    const rows = await queued([]);
+    expect(rows.map((row) => [row.subscription_id, sent(row).coin])).toEqual([[everything, coded().name], [its, coded().name]]);
   });
 
   it('never throws', async () => {

@@ -3709,8 +3709,8 @@ async function computePerformanceStatsAsync(): Promise<PerformanceStats> {
   const { resolvePublicPerformanceAllowList } = await import('./public-performance-formatter.js');
   const recentVenues = (await resolvePublicPerformanceAllowList()).venues;
   // Imported here because the names are read through this module.
-  const { coinNames } = await import('./coin-name-edge.js');
-  const names = await coinNames();
+  const { coinNamesOnceRead } = await import('./coin-name-edge.js');
+  const names = await coinNamesOnceRead();
   let stats: PerformanceStats;
   let rows: number;
   if (useSql) {

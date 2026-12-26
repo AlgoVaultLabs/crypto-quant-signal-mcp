@@ -30,6 +30,9 @@
  * out a contract whose key is an exchange's code until there is one: a slow database after a restart must not send codes.
  * This file reads the two tables, nothing else. It never asks an exchange and never writes.
  *
+ * AN ANSWER WAITS TWO SECONDS FOR THE NAMES, WORK BESIDE IT AS LONG AS IT TAKES. What the webhook queue and the performance
+ * snapshot make right after a start outlives the start, so they take their names from `coinNamesOnceRead`.
+ *
  * THE TELEGRAM BOT HAS NO LOOK-UP OF ITS OWN. It stores the text of a direct call, as before the names, and reads the
  * usual name of a text, and the text behind a word, in the `tables` of one view.
  */
@@ -114,8 +117,9 @@ export interface CoinNames {
   assetOf(exchange: ExchangeId, key: string): Asset | null;
   /** What a call recorded as `coin` was about. The recorded text where nobody knows more. */
   stored(exchange: ExchangeId, coin: string): StoredCall;
-  /** What the Telegram bot reads instead of asking, as JSON: `{"on":false}`, or `NameTables`. */
-  tables(): string;
+  /** What the Telegram bot reads instead of asking, as JSON: `{"on":false}`, or `NameTables`. Null while there is no run to
+   *  read: that isn't off, and the bot has to keep what it read last. */
+  tables(): string | null;
 }
 
 export interface NameTables {
@@ -151,11 +155,13 @@ const AS_BEFORE: CoinNames = {
   tables: () => '{"on":false}',
 };
 
-/** Switched on, but no run read since the start: as before, only that a key shaped like a code has no name. */
+/** Switched on, but no run read since the start: as before, only that a key shaped like a code has no name, and that there
+ *  is no table. */
 const UNREAD: CoinNames = {
   ...AS_BEFORE,
   contract: (exchange, key) => asTyped(exchange, key, !isCodeKey(key)),
   nameOf: (_exchange, key) => (isCodeKey(key) ? null : asCoinName(key)),
+  tables: () => null,
 };
 
 /** Whether its adapter, asked with the contract's key, asks its exchange for this contract. */
@@ -372,12 +378,13 @@ interface State {
   /** When the run behind `names` read its prices. */
   ranAt: number;
   lookedAt: number;
-  /** Over when the first look is, or its time is up. */
   firstLook: Promise<void> | null;
+  /** Over when the first look is, or its time is up. */
+  firstWait: Promise<void> | null;
   /** Why the last look brought nothing; '' when it did. */
   trouble: string;
 }
-const atStart = (): State => ({ names: null, ranAt: -Infinity, lookedAt: -Infinity, firstLook: null, trouble: '' });
+const atStart = (): State => ({ names: null, ranAt: -Infinity, lookedAt: -Infinity, firstLook: null, firstWait: null, trouble: '' });
 let state = atStart();
 
 function report(s: State, trouble: string): void {
@@ -424,17 +431,36 @@ export function _useCoinNamesForTest(rows: readonly StoredName[] | null, ranAt =
   state = atStart();
 }
 
-/** The names to use for one call. Ask once, at the entry, and pass the answer on. Names at hand come without a promise. */
-export function coinNames(): CoinNames | Promise<CoinNames> {
-  if (!switchedOn()) return AS_BEFORE;
-  if (testNames) return testNames;
+/** The state in use. Starts a look when one is due. */
+function current(): State {
   const s = state;
   if (Date.now() - s.lookedAt >= LOOK_EVERY_MS) {
     s.lookedAt = Date.now();
     const looking = look(s);
-    s.firstLook ??= firstWait(s, looking);
+    s.firstLook ??= looking;
+    s.firstWait ??= firstWait(s, looking);
   }
-  return s.names ?? s.firstLook!.then(() => s.names ?? UNREAD);
+  return s;
+}
+
+/** The names to use for one call. Ask once, at the entry, and pass the answer on. Names at hand come without a promise. */
+export function coinNames(): CoinNames | Promise<CoinNames> {
+  if (!switchedOn()) return AS_BEFORE;
+  if (testNames) return testNames;
+  const s = current();
+  return s.names ?? s.firstWait!.then(() => s.names ?? UNREAD);
+}
+
+/** The names for work that nobody waits for: a queued webhook, the performance snapshot. Right after a start they come when
+ *  the first look is over, however long it takes: minutes, when the database hangs. So no answer to a caller may wait for
+ *  this. (Who asks for the snapshot before the first one is made waits for its making, as before the names.) When that look
+ *  brought nothing, it gives what `coinNames` gives. */
+export async function coinNamesOnceRead(): Promise<CoinNames> {
+  if (!switchedOn()) return AS_BEFORE;
+  if (testNames) return testNames;
+  const s = current();
+  if (!s.names) await s.firstLook;
+  return s.names ?? UNREAD;
 }
 
 // ── Errors ──

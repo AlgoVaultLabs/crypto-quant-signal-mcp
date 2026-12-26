@@ -149,10 +149,12 @@ describe('without names', () => {
     expect(reads).toEqual({ runs: 0, names: 0 });
   });
 
-  it('switched on, but no run to read: the same', async () => {
+  it('switched on, but no run to read: no table, so the bot keeps the one it has (OPS-COIN-NAMES-W6)', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     _useCoinNamesForTest(null); // this database has no tables yet
-    expect(await tables()).toEqual({ on: false });
+    const { status, headers, text } = await get();
+    expect([status, JSON.parse(text), headers['cache-control']]).toEqual([503, { error: 'names_not_read_yet' }, 'no-store']);
+    expect((await get({})).status).toBe(401); // without the key nobody learns it
   });
 });
 

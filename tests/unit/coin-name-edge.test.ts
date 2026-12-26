@@ -24,7 +24,7 @@ vi.mock('../../src/lib/exchange-universe.js', async (orig) => ({
 }));
 
 import { venueNativeName } from '../../src/lib/asset-class-detection.js';
-import { _useCoinNamesForTest, answering, coinNames, COIN_NAMES_SINCE } from '../../src/lib/coin-name-edge.js';
+import { _useCoinNamesForTest, answering, coinNames, coinNamesOnceRead, COIN_NAMES_SINCE } from '../../src/lib/coin-name-edge.js';
 import type { CoinNames, Contract } from '../../src/lib/coin-name-edge.js';
 import type { StoredName } from '../../src/lib/coin-name-store.js';
 import { asCoinName, nameContracts } from '../../src/lib/coin-names.js';
@@ -393,10 +393,14 @@ describe('on, but no names read since the start (OPS-COIN-NAMES-W6, AC 2.1)', ()
   });
 
   it('whatever is typed, stored or fed answers as before the switch', () => {
-    expect([unread.on, unread.tables()]).toEqual([false, '{"on":false}']);
+    expect([unread.on, off.tables()]).toEqual([false, '{"on":false}']);
     const moved = DAY.flatMap((r) => [r.key, r.call, ...(r.name ? [r.name] : [])].map((text) => [r.exchange as ExchangeId, text] as const))
       .filter(([exchange, text]) => String(said(unread, exchange, text)) !== String(said(off, exchange, text)));
     expect(moved).toEqual([]);
+  });
+
+  it('has no table for the bot, which would take one that says off for the truth', () => {
+    expect(unread.tables()).toBeNull();
   });
 
   const KEYS = ['NCCO1OILWTI2USD', 'BTC', 'NCSKTSLA2USD', 'ETH'];
@@ -449,6 +453,70 @@ describe('on, but no names read since the start (OPS-COIN-NAMES-W6, AC 2.1)', ()
     await vi.advanceTimersByTimeAsync(0);
     expect((await coinNames()).nameOf('BINGX', 'NCCO1OILWTI2USD')).toBe('CL');
     expect(unread.nameOf('BINGX', 'NCCO1OILWTI2USD')).toBeNull(); // a call that has begun keeps its view
+  });
+});
+
+describe('for work that nobody waits for (OPS-COIN-NAMES-W6)', () => {
+  const OIL = 'NCCO1OILWTI2USD';
+  const oil = (name: string): StoredName[] => [row('BINGX', `${OIL}-USDT`, OIL, name)];
+  /** A read that answers after `ms`. */
+  const slow = <T>(ms: number, answer: () => T) => (): Promise<T> =>
+    new Promise((resolve, reject) => { setTimeout(() => { try { resolve(answer()); } catch (err) { reject(err as Error); } }, ms); });
+  /** What a promise brought so far: its view's name of the code. */
+  const brought = (promise: Promise<CoinNames>): { name?: string | null } => {
+    const out: { name?: string | null } = {};
+    void promise.then((names) => { out.name = names.nameOf('BINGX', OIL); });
+    return out;
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  it('the names come when the first look is over, however long it takes; who gives an answer waits two seconds', async () => {
+    store.lastRunAt.mockImplementation(slow(130_000, () => 1));
+    store.loadNames.mockImplementation(slow(130_000, () => oil('CL')));
+    const work = brought(coinNamesOnceRead()); // it starts the look itself
+    const answer = brought(coinNames() as Promise<CoinNames>);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect([work, answer]).toEqual([{}, { name: null }]);
+    await vi.advanceTimersByTimeAsync(56_000);
+    const later = brought(coinNamesOnceRead());
+    await vi.advanceTimersByTimeAsync(201_900);
+    expect([work, later]).toEqual([{}, {}]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect([work, later]).toEqual([{ name: 'CL' }, { name: 'CL' }]);
+    expect(store.lastRunAt).toHaveBeenCalledTimes(1);
+  });
+
+  it('a first look that brings nothing gives the view without names, and nobody waits for the next', async () => {
+    store.lastRunAt.mockImplementation(slow(130_000, () => { throw new Error('statement timeout'); }));
+    const work = brought(coinNamesOnceRead());
+    await vi.advanceTimersByTimeAsync(129_900);
+    expect(work).toEqual({});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(work).toEqual({ name: null });
+    const next = await coinNamesOnceRead(); // the second look has begun, and no timer moves here
+    expect([next.on, next.nameOf('BINGX', OIL), next.nameOf('BINGX', 'BTC')]).toEqual([false, null, 'BTC']);
+    expect(store.lastRunAt).toHaveBeenCalledTimes(2);
+  });
+
+  it('names at hand come at once, and a newer run is looked for as ever', async () => {
+    store.lastRunAt.mockResolvedValue(1);
+    store.loadNames.mockResolvedValue(oil('CL'));
+    expect((await coinNames()).nameOf('BINGX', OIL)).toBe('CL');
+    store.lastRunAt.mockImplementation(slow(130_000, () => 2));
+    store.loadNames.mockResolvedValue(oil('WTI'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await coinNamesOnceRead()).nameOf('BINGX', OIL)).toBe('CL');
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect((await coinNamesOnceRead()).nameOf('BINGX', OIL)).toBe('WTI');
+  });
+
+  it('switched off it reads nothing', async () => {
+    vi.stubEnv('COIN_NAMES', 'off');
+    const names = await coinNamesOnceRead();
+    expect([names.on, names.nameOf('BINGX', OIL), store.lastRunAt.mock.calls.length]).toEqual([false, OIL, 0]);
   });
 });
 

@@ -36,7 +36,7 @@ import {
   type SignalWebhookEventData,
 } from './webhooks-store.js';
 import { getTopCoinSet, type ScanExchangeId } from './trade-call-scanner.js';
-import { COIN_NAMES_SINCE, coinNames, type CoinNames } from './coin-name-edge.js';
+import { COIN_NAMES_SINCE, coinNamesOnceRead, type CoinNames } from './coin-name-edge.js';
 import type { ExchangeId } from '../types.js';
 
 export interface SignalRecordedParams {
@@ -281,7 +281,9 @@ async function resolveTopSetsForEvent(
  *
  * The usual name goes into the queue with the event, because the payload is made
  * again on every try. A contract without one is not sent: its code says nothing
- * to a customer, and may be another contract's name.
+ * to a customer, and may be another contract's name. Right after a start an event
+ * waits here until the names are read. If that read fails, a code is not sent, and
+ * every other event goes out under its key, as before the names.
  */
 export async function onSignalRecorded(p: SignalRecordedParams): Promise<void> {
   if (process.env.WEBHOOK_DELIVERY_ENABLED !== 'true') return; // double-guard
@@ -292,8 +294,8 @@ export async function onSignalRecorded(p: SignalRecordedParams): Promise<void> {
     const subs = await listActiveSubscriptions();
     if (subs.length === 0) return;
 
-    const names = await coinNames();
-    const name = names.on ? names.nameOf(p.exchange as ExchangeId, p.coin) : undefined;
+    const names = await coinNamesOnceRead();
+    const name = names.nameOf(p.exchange as ExchangeId, p.coin);
     if (name === null) {
       console.warn(`[webhook-events] ${p.exchange} ${JSON.stringify(p.coin)} has no usual name, nothing queued`);
       return;
@@ -308,7 +310,7 @@ export async function onSignalRecorded(p: SignalRecordedParams): Promise<void> {
           subscriptionId: sub.id,
           eventId: ev.eventId,
           eventType: ev.type,
-          eventData: name === undefined ? ev.data : { ...ev.data, name },
+          eventData: names.on ? { ...ev.data, name } : ev.data,
         });
       }
     }

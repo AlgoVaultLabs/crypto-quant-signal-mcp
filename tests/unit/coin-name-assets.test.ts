@@ -127,7 +127,9 @@ beforeEach(() => {
 afterEach(() => {
   _useCoinNamesForTest(null);
   _clearAssetClassCache();
+  vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe('the public record of the recorded day', () => {
@@ -320,6 +322,25 @@ describe('who reads the joined rows', () => {
     const off = await answer();
     expect(Object.keys(off.byAsset!).sort()).toEqual(['1000PEPE', 'BTC', 'PEPE']);
     expect(JSON.stringify(off)).not.toContain('coins');
+  });
+
+  it('a snapshot made right after a start waits for the names, however late they come (OPS-COIN-NAMES-W6)', async () => {
+    const stamp = { verdictRuleVersion: 2 as const, ruleConfigId: 'test' };
+    // The calls of the test above, and one more of that asset.
+    recordSignal('1000PEPE', 'BUY', 70, '1h', 1, 'late', 'BINANCE', null, stamp);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubEnv('COIN_NAMES', 'on');
+    _useCoinNamesForTest(null);
+    _clearPerformanceStatsCache();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() });
+    store.lastRunAt.mockImplementation(() => new Promise((resolve) => { setTimeout(() => resolve(1), 3_000); }));
+    store.loadNames.mockResolvedValue([row('BINANCE', '1000PEPE', '1000PEPE', 'PEPE'), row('OKX', 'PEPE', 'PEPE'), row('OKX', 'BTC', 'BTC')]);
+    const snapshot = getPerformanceStatsAsync();
+    await vi.advanceTimersByTimeAsync(3_100);
+    const { byAsset, joined } = await snapshot;
+    expect(Object.keys(byAsset).sort()).toEqual(['1000PEPE', 'BTC', 'PEPE']);
+    expect(Object.entries(joined!.byAsset).map(([name, { count }]) => [name, count]).sort()).toEqual([['BTC', 1], ['PEPE', 3]]);
+    expect(await getAssetCount()).toBe(2);
   });
 
   it('production counts in the database, which no test here does, and the names reach that way too', () => {
