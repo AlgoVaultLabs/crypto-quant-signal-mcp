@@ -2214,7 +2214,7 @@
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
       "install_state": "installed",
-      "sha256": "9c1c678b455255e85cf235597a5eb19b4a7c557220f8676583b6837cbd4d2fda",
+      "sha256": "676ea9953f8e725d5456efcf75bfc652e596a8d9c0ed801ae7c1098f1abcc1f0",
       "alert_ids": [],
       "owner_wave": "OPS-OWED-READ-RUNNER-W1",
       "notes": "The owed-read registry (schema_version 1): one row per pre-registered time-gated read — id (marker filename + OWED_READ_FAIL key), wave, not_before, expires_at, script (owed-read-<slug>.py beside the runner, never a path), timeout_s, anchors, criteria. Inert data, DECLARED as `owed-reads.json|reads|0|signal-1` in declaration-sync.sh (floor 0: an empty registry is legitimate and the runner reports reads=0 positively). Rollback = delete the row; its marker stays as evidence.",
@@ -4188,6 +4188,28 @@
         "at": "20261224T192132Z",
         "by": "ops/scripts/install-monitoring-artifact.sh"
       }
+    },
+    {
+      "id": "owed-read-coin-names-30d",
+      "artifact": "ops/monitoring/owed-read-coin-names-30d.py",
+      "kind": "executable",
+      "host": "signal-1",
+      "host_path": "/opt/algovault-monitoring/owed-read-coin-names-30d.py",
+      "installed_at": [
+        {
+          "host": "signal-1",
+          "path": "/opt/algovault-monitoring/owed-read-coin-names-30d.py"
+        }
+      ],
+      "criticality": "load-bearing",
+      "schedule": null,
+      "invoked_by": "called-by:owed-read-runner",
+      "install_state": "pending",
+      "pending_since": "2026-12-26",
+      "sha256": "2d96bfb8be21528d430ab32f3ada462818ff63820c4573271091d012d9864c81",
+      "alert_ids": [],
+      "owner_wave": "OPS-COIN-NAMES-W7",
+      "notes": "Registry id coin-names-30d (arc ARC-COIN-NAMES, T6). Did the coin names hold for the 30 days after the daily check was installed? It reads that check's records (/var/lib/algovault-monitoring/coin-name-check.jsonl; COIN_NAME_CHECK_RECORDS replaces the file) and fetches nothing. FAIL = a record counts a code that went out (codes_sent), a contract its name does not reach (out_of_reach) or a name on the wrong asset (wrong_asset), whatever its verdict. PASS = none does, 27 or more UTC days have a PASS record, and the newest record of the file has excused 0; one with anything in `unread` proves no 0, so the next daily record decides. Else INDETERMINATE, also for a single line that is no record. The bar lives here; a registry row carrying any anchor but install_at is refused. Self-test floor 55; tests/unit/owed-read-coin-names-30d.test.ts runs it, and on lines the shipped coin-name-check.sh wrote. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row and the test that reads it, then move this file aside; its marker stays as evidence."
     },
     {
       "id": "owed-read-tg-check-60d",

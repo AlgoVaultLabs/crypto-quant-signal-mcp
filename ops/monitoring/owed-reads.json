@@ -616,6 +616,19 @@
       },
       "criteria": "Judges the daily paid-channels records. PASS = a clean run of 30 days (less 1 h): at its start a PASS record and all eleven tools listed (Coinbase 6, okx.ai 5); in it no tool, nor a Circle one once listed, missing in two of its site's answers in a row, and never over 7 d 1 h between PASS records. FAIL = judge_by came and no run got there. Else INDETERMINATE, retried hourly.",
       "_expires_at_rule": "Spec OPS-PAID-CHANNELS-30D-READ-W1, step 4: a clean run cannot be full earlier than 30 d after the first daily record that lists all five okx.ai tools; no record listed them by the land, so not_before = the land's UTC time + 30 d. expires_at is fixed in the spec; judge_by = expires_at - 1 d, so that the FAIL is recorded before the row expires."
+    },
+    {
+      "id": "coin-names-30d",
+      "wave": "OPS-COIN-NAMES-W7",
+      "not_before": "2027-01-25T14:03:23Z",
+      "expires_at": "2027-02-01T14:03:23Z",
+      "script": "owed-read-coin-names-30d.py",
+      "timeout_s": 120,
+      "anchors": {
+        "install_at": "2026-12-26T14:03:23Z"
+      },
+      "criteria": "Judges the daily name check's own records of the 30 days after install_at. FAIL = one of them counts an exchange's code that went out, a contract its name does not reach, or a name that leads to the wrong asset. PASS = none does, 27 or more days have a PASS record, and the newest record has no excused name left. Else INDETERMINATE, retried hourly.",
+      "_expires_at_rule": "Spec OPS-COIN-NAMES-W7 CH3: install_at = the UTC time the daily check's cron line was installed on signal-1 (first_install.at of `coin-name-check` in monitoring-inventory.json); not_before = install_at + 30 d; expires_at = not_before + 7 d."
     }
   ]
 }
