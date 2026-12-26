@@ -15,6 +15,13 @@ const store = vi.hoisted(() => ({
   loadNames: vi.fn<() => Promise<unknown[]>>(),
 }));
 vi.mock('../../src/lib/coin-name-store.js', () => store);
+/** What the exchange lists, for the scans. */
+const listed = vi.hoisted(() => ({ keys: [] as string[] }));
+vi.mock('../../src/lib/exchange-universe.js', async (orig) => ({
+  ...(await orig<object>()),
+  getExchangeTopAssetsWithVolume: async (_exchange: string, n: number) =>
+    listed.keys.slice(0, n).map((coin, i) => ({ coin, notionalOI_usd: 1e9 - i * 1e6, volume24h_usd: 1e8 })),
+}));
 
 import { venueNativeName } from '../../src/lib/asset-class-detection.js';
 import { _useCoinNamesForTest, answering, coinNames, COIN_NAMES_SINCE } from '../../src/lib/coin-name-edge.js';
@@ -26,6 +33,9 @@ import {
   InsufficientCandlesError, StaleUpstreamWindowError, TierLimitReachedError, TimeframeUnservedError,
   TradFiSymbolUnsupportedOnVenueError, UpstreamRateLimitError, VenueMarketClosedError, VenueSymbolRefusedError,
 } from '../../src/lib/errors.js';
+import { scanMarketRegimes } from '../../src/lib/market-regime-scanner.js';
+import type { RegimeScannerDeps } from '../../src/lib/market-regime-scanner.js';
+import { _clearScanCaches, _setScanScorerForTest, scanTradeCalls } from '../../src/lib/trade-call-scanner.js';
 import type { ExchangeId } from '../../src/types.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -263,12 +273,13 @@ describe('small books', () => {
 });
 
 describe('switched off, and without names (AC 1.3)', () => {
-  const asToday = async (): Promise<void> => {
+  /** `code`: the name of a key shaped like a code. Off it is its own; without names it has none (OPS-COIN-NAMES-W6). */
+  const asToday = async (code: string | null = null): Promise<void> => {
     const names = await coinNames();
     expect(names.find('BINGX', 'CL')).toEqual({ exchange: 'BINGX', key: 'CL', symbol: null, unit: 1, name: 'CL', named: true });
     expect(names.contract('BINGX', 'NCCO1OILWTI2USD').name).toBe('NCCO1OILWTI2USD');
     expect(names.fed('BINANCE', 'CAT')).toMatchObject({ key: 'CAT', name: 'CAT' });
-    expect(names.nameOf('BINGX', 'NCCO1OILWTI2USD')).toBe('NCCO1OILWTI2USD');
+    expect(names.nameOf('BINGX', 'NCCO1OILWTI2USD')).toBe(code);
     expect(names.assetOf('BINGX', 'NCCO1OILWTI2USD')).toMatchObject({ id: 'NCCO1OILWTI2USD', name: 'NCCO1OILWTI2USD' });
     const asset = names.asset('CL', ['BINGX', 'HL']);
     expect([asset.id, asset.name, asset.kind, asset.on('BINGX')!.key, asset.on('HL')!.key]).toEqual(['CL', 'CL', null, 'CL', 'CL']);
@@ -278,7 +289,7 @@ describe('switched off, and without names (AC 1.3)', () => {
   it('COIN_NAMES=off reads nothing and answers as before', async () => {
     vi.stubEnv('COIN_NAMES', 'off');
     const warn = lines();
-    await asToday();
+    await asToday('NCCO1OILWTI2USD');
     expect([store.lastRunAt, store.loadNames, warn].map((fn) => fn.mock.calls.length)).toEqual([0, 0, 0]);
   });
 
@@ -331,6 +342,113 @@ describe('switched off, and without names (AC 1.3)', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(300_000);
     await asToday(); // no timer moves here: it did not wait
+  });
+});
+
+describe('on, but no names read since the start (OPS-COIN-NAMES-W6, AC 2.1)', () => {
+  const HOUR = 3_600_000;
+  let off: CoinNames;
+  let unread: CoinNames;
+  beforeEach(async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubEnv('COIN_NAMES', 'off');
+    off = await coinNames();
+    vi.stubEnv('COIN_NAMES', 'on');
+    store.lastRunAt.mockRejectedValue(new Error('timeout exceeded when trying to connect'));
+    unread = await coinNames();
+  });
+  afterEach(() => {
+    _setScanScorerForTest(null);
+    _clearScanCaches();
+  });
+  /** One answer as data; an asset's contracts are asked for. */
+  const said = (names: CoinNames, exchange: ExchangeId, text: string): unknown => {
+    const asset = names.asset(text, [exchange, 'HL']);
+    const its = names.assetOf(exchange, text);
+    return [names.find(exchange, text), names.means(exchange, text, text), names.fed(exchange, text), names.stored(exchange, text),
+      asset, asset.on(exchange), asset.on('HL'), its, its?.on(exchange)].map((part) => JSON.stringify(part));
+  };
+
+  it('a key shaped like a code has no name; every other contract of the day keeps its text', () => {
+    const codes = DAY.filter((r) => unread.nameOf(r.exchange as ExchangeId, r.key) === null);
+    expect(codes.length).toBeGreaterThan(700);
+    expect(new Set(codes.map((r) => r.exchange))).toEqual(new Set(['BINGX']));
+    expect(codes.filter((r) => !/^NC(SK|SI|CO|FX)/.test(r.key))).toEqual([]);
+    expect(DAY.filter((r) => /^NC[A-Z]{2}.*2(USD|EUR|GBP|JPY)$/.test(r.key) && !codes.includes(r))).toEqual([]);
+    for (const { exchange, key } of codes) {
+      expect(unread.contract(exchange as ExchangeId, key)).toEqual({ ...off.contract(exchange as ExchangeId, key), named: false });
+    }
+    const rest = DAY.filter((r) => !codes.includes(r));
+    expect(rest.length).toBeGreaterThan(10_000);
+    const moved = rest.filter(({ exchange, key }) => {
+      const of = (names: CoinNames): string => JSON.stringify([names.nameOf(exchange as ExchangeId, key), names.contract(exchange as ExchangeId, key)]);
+      return of(unread) !== of(off) || unread.nameOf(exchange as ExchangeId, key) !== key;
+    });
+    expect(moved).toEqual([]);
+  });
+
+  it('a family of codes BingX has not used yet, and a key longer than any name', () => {
+    expect(['NCZZFUEL2EUR', 'NCSK005930KSC2KRW', 'X'.repeat(21)].map((key) => unread.nameOf('BINGX', key))).toEqual([null, null, null]);
+    expect(['NCLH', 'NCNO', '4', 'X'.repeat(20)].map((key) => unread.nameOf('BYBIT', key))).toEqual(['NCLH', 'NCNO', '4', 'X'.repeat(20)]);
+  });
+
+  it('whatever is typed, stored or fed answers as before the switch', () => {
+    expect([unread.on, unread.tables()]).toEqual([false, '{"on":false}']);
+    const moved = DAY.flatMap((r) => [r.key, r.call, ...(r.name ? [r.name] : [])].map((text) => [r.exchange as ExchangeId, text] as const))
+      .filter(([exchange, text]) => String(said(unread, exchange, text)) !== String(said(off, exchange, text)));
+    expect(moved).toEqual([]);
+  });
+
+  const KEYS = ['NCCO1OILWTI2USD', 'BTC', 'NCSKTSLA2USD', 'ETH'];
+  const scan = async (names: 'on' | 'off'): Promise<{ coins: string[]; scanned: number }> => {
+    vi.stubEnv('COIN_NAMES', names);
+    listed.keys = KEYS;
+    _setScanScorerForTest(async (coin, timeframe) => ({ coin, timeframe, call: 'BUY', confidence: 60, regime: 'TRENDING_UP', price: 1, reasoning: '' }));
+    const { calls, scanned } = await scanTradeCalls({ exchange: 'BINGX', timeframe: '1h', limit: 100 });
+    _clearScanCaches();
+    return { coins: calls.map(({ coin }) => coin as string).sort(), scanned };
+  };
+  const regimes = async (names: 'on' | 'off', coins?: string[]): Promise<string[]> => {
+    vi.stubEnv('COIN_NAMES', names);
+    const now = Date.parse('2026-12-26T10:20:00Z');
+    const bar = Math.floor(now / HOUR) * HOUR;
+    const deps = {
+      latestServableGeneration: async () => ({
+        exchange: 'BINGX', timeframe: '1h', bar_close_ms: bar, disposition: 'COMPLETE', universe_n: KEYS.length, written_n: KEYS.length,
+        too_new_n: 0, window_stale_n: 0, coverage: 1, tick_at: bar, finished_at: bar,
+      }),
+      readGenerationRows: async () => KEYS.map((coin) => ({
+        exchange: 'BINGX', timeframe: '1h', bar_close_ms: bar, coin, regime: 'RANGING', confidence: 50, trend_strength: 'WEAK', adx: 12,
+        adx_slope: 0, volatility_ratio: 1, price_structure: 'MIXED', asset_class: 'CRYPTO', underlying_session_at_compute: 'ALWAYS_OPEN',
+        regime_since_ms: null, rule_version: 1, computed_at: bar,
+      })),
+      now: () => now,
+    } as unknown as RegimeScannerDeps;
+    const outcome = await scanMarketRegimes({ exchange: 'BINGX' as never, timeframe: '1h', limit: 100, coins }, deps);
+    if (outcome.status !== 'ok') throw new Error(outcome.status);
+    return outcome.result.regimes.map(({ coin }) => coin as string).sort();
+  };
+
+  it('a scan and its digest show no code; switched off they show what they did', async () => {
+    expect(await scan('on')).toEqual({ coins: ['BTC', 'ETH'], scanned: 2 });
+    expect(await scan('off')).toEqual({ coins: [...KEYS].sort(), scanned: 4 });
+    expect(await regimes('on')).toEqual(['BTC', 'ETH']);
+    expect(await regimes('off')).toEqual([...KEYS].sort());
+  });
+
+  it('a code somebody asks a scan for is still answered', async () => {
+    for (const names of ['on', 'off'] as const) expect(await regimes(names, ['NCCO1OILWTI2USD', 'ETH'])).toEqual(['ETH', 'NCCO1OILWTI2USD']);
+  });
+
+  it('is over with the first run that is read', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 61_000);
+    store.lastRunAt.mockResolvedValue(1);
+    store.loadNames.mockResolvedValue([row('BINGX', 'NCCO1OILWTI2USD-USDT', 'NCCO1OILWTI2USD', 'CL')]);
+    await coinNames();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await coinNames()).nameOf('BINGX', 'NCCO1OILWTI2USD')).toBe('CL');
+    expect(unread.nameOf('BINGX', 'NCCO1OILWTI2USD')).toBeNull(); // a call that has begun keeps its view
   });
 });
 

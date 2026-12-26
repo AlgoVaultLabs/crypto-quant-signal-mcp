@@ -26,8 +26,9 @@
  * leaves, and gives the word to the next one. The limit: a new contract has no row until the next hourly run, and counts as a
  * coin until then.
  *
- * WITHOUT NAMES EVERYTHING ANSWERS AS BEFORE: switched off, or no run of the job to read. This file reads the two tables,
- * nothing else. It never asks an exchange and never writes.
+ * WITHOUT NAMES EVERYTHING ANSWERS AS BEFORE: switched off, or no run of the job to read. In the second case a list leaves
+ * out a contract whose key is an exchange's code until there is one: a slow database after a restart must not send codes.
+ * This file reads the two tables, nothing else. It never asks an exchange and never writes.
  *
  * THE TELEGRAM BOT HAS NO LOOK-UP OF ITS OWN. It stores the text of a direct call, as before the names, and reads the
  * usual name of a text, and the text behind a word, in the `tables` of one view.
@@ -36,7 +37,7 @@ import type { ExchangeId } from '../types.js';
 import { isFieldVenue, venueNativeName } from './asset-class-detection.js';
 import { lastRunAt, loadNames } from './coin-name-store.js';
 import type { StoredName } from './coin-name-store.js';
-import { asCoinName, KIND_ENDING, NameBook, sameSide } from './coin-names.js';
+import { asCoinName, isCodeKey, KIND_ENDING, NameBook, sameSide } from './coin-names.js';
 import type { CoinName, Kind, NameRow } from './coin-names.js';
 import { OLD_COIN_NAMES, OLD_KINDS } from './old-coin-names.js';
 
@@ -148,6 +149,13 @@ const AS_BEFORE: CoinNames = {
   assetOf: (_exchange, key) => assetAsTyped(key, true),
   stored: (_exchange, coin) => ({ name: asCoinName(coin), asset: asCoinName(coin) }),
   tables: () => '{"on":false}',
+};
+
+/** Switched on, but no run read since the start: as before, only that a key shaped like a code has no name. */
+const UNREAD: CoinNames = {
+  ...AS_BEFORE,
+  contract: (exchange, key) => asTyped(exchange, key, !isCodeKey(key)),
+  nameOf: (_exchange, key) => (isCodeKey(key) ? null : asCoinName(key)),
 };
 
 /** Whether its adapter, asked with the contract's key, asks its exchange for this contract. */
@@ -426,7 +434,7 @@ export function coinNames(): CoinNames | Promise<CoinNames> {
     const looking = look(s);
     s.firstLook ??= firstWait(s, looking);
   }
-  return s.names ?? s.firstLook!.then(() => s.names ?? AS_BEFORE);
+  return s.names ?? s.firstLook!.then(() => s.names ?? UNREAD);
 }
 
 // ── Errors ──

@@ -133,6 +133,8 @@ const PRICED_PER_SIDE = 5;
 
 /** BingX's four code families, and any new one that ends in 2 and a currency. */
 const BINGX_CODE = /^NC(SK|SI|CO|FX)[A-Z0-9]*$|^NC[A-Z]{2}[A-Z0-9]+2[A-Z]{3,4}$/;
+/** A key that is never a name as it stands: such a code, or longer than a name can be. */
+export const isCodeKey = (key: string): boolean => key.length > LONGEST_NAME || BINGX_CODE.test(key);
 
 /** How exchanges write a lot. The longer number comes first, so that 10000 isn't read as 1000. */
 const LOTS: readonly (readonly [RegExp, number])[] = [

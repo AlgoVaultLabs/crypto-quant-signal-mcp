@@ -28,11 +28,14 @@ import {
   _getAssetClassLedgerForTest,
   warmAssetClasses,
   _warmForTest,
+  _detectorForTest,
   _setDetectorsForTest,
   _loadVenueRecordsForTest,
   _clearAssetClassCache,
   _getAssetClassState,
+  collectVenueRecords,
 } from '../../src/lib/asset-class-detection.js';
+import { listHlMarkets, _resetHyperliquidMetaCache } from '../../src/lib/adapters/hyperliquid.js';
 import { upstreamFetch } from '../../src/lib/adapters/_upstream-fetch.js';
 
 beforeEach(() => {
@@ -272,6 +275,85 @@ describe('engine — degradation', () => {
     await _warmForTest();
     expect(_getAssetClassLedgerForTest()!.failed).toEqual(['MEXC']);
     expect(classes()).toEqual(before);
+  });
+});
+
+/**
+ * A coin and a stock Hyperliquid lists under one name have none until their ages are read. The snapshot is built without
+ * them and read once more when they have. The hourly naming job reads the same records between the two (OPS-COIN-NAMES-W6).
+ */
+describe('Hyperliquid contracts the snapshot has no name for (AC 2.2)', () => {
+  const COIN = Date.parse('2026-01-05T00:00:00Z');
+  // A coin among the first 217 of its list is older than every stock, and needs no age read.
+  const OLD = Array.from({ length: 217 }, (_, i) => `OLD${i}`);
+  let markets: string[];
+  let down: boolean;
+  const reads = (): number => (upstreamFetch as unknown as Mock).mock.calls.filter(([, req]) => String(req.body).includes('allPerpMetas')).length;
+  const classes = (): unknown[] => [getAssetClass('LATE', 'HL'), getAssetClass('LATESTOCK', 'HL')];
+
+  beforeEach(() => {
+    _resetHyperliquidMetaCache();
+    markets = [...OLD, 'LATE', 'xyz:GOLD', 'xyz:LATE'];
+    down = false;
+    (upstreamFetch as unknown as Mock).mockImplementation(async (_cfg: unknown, req: { body: string }) => {
+      const { type, dex, coin } = JSON.parse(req.body) as { type: string; dex?: string; coin?: string };
+      if (down) throw new Error('HL 503');
+      const [standard, xyz] = [false, true].map((stock) => markets.filter((m) => m.startsWith('xyz:') === stock).map((name) => ({ name })));
+      if (type === 'allPerpMetas') return [{ universe: standard }, { universe: xyz }];
+      if (type === 'metaAndAssetCtxs') return [{ universe: dex === 'xyz' ? xyz : standard }, []];
+      const first = coin === 'LATE' ? COIN : COIN + 30 * 86_400_000;
+      return [0, 1, 2].map((i) => ({ time: first + i * 3_600_000, coin, fundingRate: '0.0001', premium: '0' }));
+    });
+    _setDetectorsForTest({ HL: _detectorForTest('HL'), GATE: async () => [venueRecord('GATE', 'BTC_USDT', '')] });
+  });
+
+  const settle = async (): Promise<void> => { await listHlMarkets(); };
+  const readByTheJob = async (): Promise<void> => { await collectVenueRecords(); };
+  it.each<[string, (() => Promise<void>)[]]>([
+    ['its names settle, then the job reads', [settle, readByTheJob]],
+    ['the job reads a list without the stock, then its names settle', [
+      async () => { markets = [...OLD, 'xyz:GOLD']; await readByTheJob(); markets.push('LATE', 'xyz:LATE'); },
+      settle,
+    ]],
+    ['a read of the classes fails, then its names settle', [async () => { down = true; await readByTheJob(); down = false; }, settle]],
+  ])('%s: the next warm still reads them again, once', async (_what, steps) => {
+    await warmAssetClasses();
+    expect(classes()).toEqual([null, null]);
+    for (const step of steps) await step();
+    const before = reads();
+    await warmAssetClasses();
+    await vi.waitFor(() => expect(classes()).toEqual(['CRYPTO', 'EQUITY']));
+    await warmAssetClasses();
+    expect(reads()).toBe(before + 1);
+  });
+
+  it('a warm that Hyperliquid fails keeps them for the next listing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: COIN + 300 * 86_400_000 });
+    try {
+      await warmAssetClasses();
+      await settle();
+      down = true;
+      await warmAssetClasses();
+      await vi.waitFor(() => expect(_getAssetClassLedgerForTest()!.failed).toEqual(['HL']));
+      down = false;
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      await settle();
+      await warmAssetClasses();
+      await vi.waitFor(() => expect(classes()).toEqual(['CRYPTO', 'EQUITY']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("somebody else's read of unnamed contracts makes a snapshot that has them all read no more", async () => {
+    markets = [...OLD, 'xyz:GOLD'];
+    await warmAssetClasses();
+    markets.push('LATE', 'xyz:LATE');
+    await readByTheJob();
+    await settle();
+    const before = reads();
+    await warmAssetClasses();
+    expect(reads()).toBe(before);
   });
 });
 

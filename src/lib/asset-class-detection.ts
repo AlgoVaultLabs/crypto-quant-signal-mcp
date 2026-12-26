@@ -153,8 +153,9 @@ export interface VenueRecord {
   labels?: readonly string[];
 }
 
-/** A field venue's detector: every listed USDT perp it publishes. Throws on a failed fetch. */
-export type VenueDetector = () => Promise<VenueRecord[]>;
+/** A field venue's detector: every listed USDT perp it publishes. Throws on a failed fetch. Hyperliquid's adds to `unnamed`
+ *  the contracts it leaves out because they have no name yet. */
+export type VenueDetector = (unnamed?: string[]) => Promise<VenueRecord[]>;
 
 interface VenueKeying {
   /** native → bare: strip the venue's quote suffix / dex prefix ONCE (the exchange-universe derivation). */
@@ -564,10 +565,10 @@ const DETECTORS: Readonly<Record<FieldVenue, VenueDetector>> = {
   },
   // HL — the main dex is crypto; the xyz builder dex is TradFi. ONE `allPerpMetas` call (the sampler's
   // ≤ 1 HL call per run) returns every dex's universe, and the adapter names each market in it: one name,
-  // one contract. Only the adapter's dexes (main, xyz) are records; a contract without a name is none.
-  HL: async () => {
+  // one contract. Only the adapter's dexes (main, xyz) are records; a contract without a name is none, and goes to `left`.
+  HL: async (left = []) => {
     const { markets, unnamed } = await fetchHlMarketListing();
-    hlUnnamed = unnamed.map((u) => u.market);
+    left.push(...unnamed.map((u) => u.market));
     return [...markets].filter(([, m]) => !m.delisted)
       .map(([name, m]) => ({ ...venueRecord('HL', m.market, m.dex === 'standard' ? 'main' : m.dex), bare: name.toUpperCase() }));
   },
@@ -964,7 +965,11 @@ function classifyIn(s: AssetClassSnapshot, sym: string, venue?: ExchangeId): Ass
   return [sym, ...forms].some((k) => s.undecided.has(k)) ? 'UNKNOWN' : null; // listed, but nobody can say what it is
 }
 
-/** HL contracts the last read left out because they had no name yet, and the listing that last led to a new read. */
+/**
+ * HL contracts the snapshot was built without because they had no name yet, and the listing that last led to a new read.
+ * Only `warmAssetClasses` sets them, with the snapshot: the hourly naming job reads the same records, and what its read
+ * left out says nothing about ours.
+ */
 let hlUnnamed: readonly string[] = [];
 let hlReadAgainFor = 0;
 
@@ -990,9 +995,12 @@ export async function warmAssetClasses(): Promise<void> {
   if (fresh && !hlNamedSince()) return;
   warmInflight ??= (async () => {
     try {
-      const { records, failed } = await collectVenueRecords();
+      const { records, failed, unnamed } = await collectVenueRecords();
       const next = buildAssetClassSnapshot(records, failed, Date.now(), VENUE_TAG_CLASS, snapshot);
-      if (next.exactTradFi.size > 0 || next.exactCrypto.size > 0 || !snapshot) snapshot = next;
+      if (next.exactTradFi.size > 0 || next.exactCrypto.size > 0 || !snapshot) {
+        snapshot = next;
+        if (records.HL) hlUnnamed = unnamed; // else it still has HL's last records
+      }
     } catch (e) {
       console.warn(`[asset-class] warm failed (keeping prior snapshot): ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -1005,13 +1013,15 @@ export async function warmAssetClasses(): Promise<void> {
 /**
  * Fetch every field venue's records (in parallel), skipping `skip` (retired venues). A venue whose fetch
  * throws or finds no contract is listed in `failed` and contributes nothing — never blocks the others.
+ * `unnamed`: HL's contracts that have no name yet, and so no record.
  */
 export async function collectVenueRecords(
   skip: ReadonlySet<string> = new Set(),
-): Promise<{ records: Partial<Record<FieldVenue, VenueRecord[]>>; failed: FieldVenue[] }> {
+): Promise<{ records: Partial<Record<FieldVenue, VenueRecord[]>>; failed: FieldVenue[]; unnamed: string[] }> {
   const detectors: Partial<Record<FieldVenue, VenueDetector>> = detectorOverride ?? DETECTORS;
   const venues = FIELD_VENUES.filter((v) => detectors[v] && !skip.has(v));
-  const results = await Promise.allSettled(venues.map((v) => detectors[v]!()));
+  const unnamed: string[] = [];
+  const results = await Promise.allSettled(venues.map((v) => detectors[v]!(unnamed)));
   const records: Partial<Record<FieldVenue, VenueRecord[]>> = {};
   const failed: FieldVenue[] = [];
   results.forEach((r, i) => {
@@ -1022,7 +1032,7 @@ export async function collectVenueRecords(
       console.debug(`[asset-class] ${venues[i]} detector failed (fail-open): ${why}`);
     }
   });
-  return { records, failed };
+  return { records, failed, unnamed };
 }
 
 /**
