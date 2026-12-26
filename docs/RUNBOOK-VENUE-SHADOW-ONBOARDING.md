@@ -56,11 +56,11 @@ against AlgoVault canonical names:
 
 - Crypto majors: `BTC`, `ETH`, `SOL` — expect `<COIN>USDT` /
   `<COIN>_USDT` / `<COIN>-USDT-SWAP` per venue conventions.
-- TradFi (if venue offers): `TSLA`, `GOLD`, `SILVER` — check for aliases
-  (`XAU`, `XAG`, etc.) per the existing `TRADFI_ALIASES` map shape in
-  `src/lib/adapters/binance.ts`.
-- Memes: any 1000-prefixed listings? (Document for the adapter's
-  `SYMBOL_OVERRIDES` map.)
+- Type no name for a stock, a metal or a 1000-prefixed meme: no
+  `TRADFI_ALIASES` table, no `SYMBOL_OVERRIDES` table
+  (`scripts/check-coin-aliases.mjs` refuses both). The adapter sends the
+  venue's own text. What names it: "A new exchange declares its contract
+  list" below, step 3.
 
 ### 1.e Rate limits
 
@@ -96,12 +96,9 @@ import { UpstreamRateLimitError } from '../errors.js';
 const BASE_URL = '<venue REST base>';
 const TIMEOUT_MS = 3000;
 
-// Some venues use 1000-prefix for low-price tokens
-const SYMBOL_OVERRIDES: Record<string, string> = { /* see binance.ts */ };
-
-// Optional: TradFi alias map (probe per Plan-Mode coverage CSV)
-const TRADFI_ALIASES: Record<string, string> = { /* GOLD: 'XAU' etc. */ };
-
+// No table of names, so none of binance.ts's SYMBOL_OVERRIDES and TRADFI_ALIASES:
+// scripts/check-coin-aliases.mjs refuses them. These two only put the venue's quote
+// currency and contract marks on, and take them off.
 export function to<Venue>Symbol(coin: string): string { /* ... */ }
 export function from<Venue>Symbol(symbol: string): string { /* ... */ }
 
@@ -266,7 +263,7 @@ Container restart NOT required — the cron re-reads the venues table on every f
 | Cron job fails (postgres outage, OOM) | journalctl shows non-zero exit; Telegram silent | `systemctl status evaluate-venues.service` + check `/var/log/algovault-evaluate-venues.log`. Re-fire manually: `systemctl start evaluate-venues.service`. Cron is idempotent. |
 | Telegram alert never arrives despite log saying `actions=N` | `TELEGRAM_BOT_TOKEN` or `TELEGRAM_CHAT_ID` missing/stale | Check `/opt/crypto-quant-signal-mcp/.env`; reload container env if rotated. `sendVenueStatusChange` silently no-ops if not configured (intentional — dev/test). |
 | Day-30 manual_required alert ignored | Venue stuck at `shadow` past day-30; spamming daily alerts | The daily cron will re-fire the manual_required alert every day until status changes. Mr.1 should resolve via Step 5 within 7 days; if longer, mute the Telegram thread until decided. |
-| Pilot venue collides with existing venue's symbol-naming | E.g. new venue uses `BTCUSDT-PERP` instead of `BTCUSDT` | Add to adapter's `SYMBOL_OVERRIDES` map; do NOT touch `TRADFI_ALIASES` (different semantics). |
+| Pilot venue collides with existing venue's symbol-naming | E.g. new venue uses `BTCUSDT-PERP` instead of `BTCUSDT` | Change `to<Venue>Symbol` and `from<Venue>Symbol`: a quote currency or a contract mark is the venue's form, no name. Fill no `SYMBOL_OVERRIDES` and no `TRADFI_ALIASES` for it (`scripts/check-coin-aliases.mjs`). |
 
 ---
 
@@ -308,8 +305,9 @@ API at `fapi.asterdex.com/fapi/v1/*`:
 - Same query-param conventions (`symbol`, `interval`, `startTime`, `limit`)
 
 **Adapter authoring**: copy `src/lib/adapters/binance.ts` template; swap
-`BASE_URL`, exchange-name string in `UpstreamRateLimitError`, and (if absent)
-drop `SYMBOL_OVERRIDES` + `TRADFI_ALIASES` constants. ~180 LoC.
+`BASE_URL` and the exchange-name string in `UpstreamRateLimitError`, and leave
+out the `SYMBOL_OVERRIDES` + `TRADFI_ALIASES` constants
+(`scripts/check-coin-aliases.mjs` refuses them). ~180 LoC.
 
 **When to use this pattern**: any DEX or CEX advertising "Binance-compatible
 API" in their docs (common for newer BNB-Chain perps + Binance-derived
@@ -545,10 +543,9 @@ alias-commit` skill) fired again in W2:
   Tether redemption spread, within tolerance → SAFE to alias as GOLD on
   venues where XAU is not listed.
 
-**Rule: every TRADFI alias candidate gets a price-probe BEFORE adapter
-ships**. Run the bash one-liner from the cross-archetype probe checklist
-in the W1 appendix above. Fail-loud if mark-price is >2× off
-expected order of magnitude.
+**Rule since OPS-COIN-NAMES-W7: no alias is typed, probed or not**
+(`scripts/check-coin-aliases.mjs`). The hourly job compares the prices itself,
+for every contract and not only for the ones somebody thought of.
 
 ### A new exchange declares its contract list
 
@@ -583,8 +580,12 @@ When onboarding venue N+1:
      `FAIL label key=label:<EXCHANGE>:<label>` with `by=none`: neither the word
      nor the lists settled that label, and a coin only it covers reads
      `UNKNOWN`.
-3. Build the adapter's `TRADFI_ALIASES` from the exchange's own names, with the
-   price probe above for each.
+3. Type no name: no `TRADFI_ALIASES`, no `SYMBOL_OVERRIDES`
+   (`scripts/check-coin-aliases.mjs`). When you promote the exchange, give it
+   its line in `src/lib/coin-name-facts.ts`: in `CALL_NAME` (tsc asks for it)
+   and, if its list shows a name beside the symbol, in `SHOWN_IN`. From its
+   next run on, the hourly job (`src/lib/coin-name-job.ts`) names every
+   contract of that list by its price.
 4. Once the exchange is promoted, read the server's `[venue-listing]` log line:
    it counts the lists read and must end in `0 trading contracts refused`.
 5. Live MCP probe a NON-CRYPTO TradFi call against the new exchange, end to
@@ -883,9 +884,9 @@ Real S&P 500 only routable via canonical key `SP500`:
 - Phemex (PILOT-ADAPTERS-W3A C1) — `SP500USDT` ✓
 - XT.COM (this wave C3) — `sp500_usdt` ✓
 
-`SPX → SP*` aliasing on ANY new venue should be flagged HALT-class in
-Plan-Mode probe; per `semantic-fingerprint-probe-before-alias-commit`
-skill, every TradFi alias candidate MUST be price-probed before commit.
+No alias is typed on a new venue, `SPX → SP500` least of all
+(`scripts/check-coin-aliases.mjs`): the hourly job tells the memecoin from the
+index by its price.
 
 ### `getPredictedFundings()` returns `[]` for all W3B shadow venues (W3B Q-3)
 

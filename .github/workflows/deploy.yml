@@ -547,6 +547,23 @@ jobs:
           test "$VS" = "CALLER_TAG_VERDICT=PASS" || { echo "::error::caller-tags self-test $VS"; exit 1; }
           test "$V" = "CALLER_TAG_VERDICT=PASS" || { echo "::error::$V"; exit 1; }
 
+      # OPS-COIN-NAMES-W7 CH1 — no typed coin names. The hourly job names every contract by its price; a
+      # name typed into the code (a pair such as an alias table, or an ending or a lot cut off a
+      # contract's text) fails here with its file, line and text. What stood when the gate was built is
+      # in ops/coin-alias-baseline.json, exact both ways, and its aliases only get fewer. STATIC and
+      # network-free. Fail-closed on FAIL and INDETERMINATE: gated on the TOKEN, never on the exit code.
+      - name: Typed coin name gate (fail-closed)
+        run: |
+          set +e
+          ST="$(node scripts/check-coin-aliases.mjs --self-test 2>&1)"
+          OUT="$(node scripts/check-coin-aliases.mjs --check 2>&1)"
+          set -e
+          printf '%s\n' "$ST" "$OUT"
+          VS="$(printf '%s\n' "$ST" | grep -oE '^COIN_ALIAS_VERDICT=[A-Z]+' | tail -1)"
+          V="$(printf '%s\n' "$OUT" | grep -oE '^COIN_ALIAS_VERDICT=[A-Z]+' | tail -1)"
+          test "$VS" = "COIN_ALIAS_VERDICT=PASS" || { echo "::error::coin-aliases self-test $VS"; exit 1; }
+          test "$V" = "COIN_ALIAS_VERDICT=PASS" || { echo "::error::$V"; exit 1; }
+
       # LANDING-MCP-CLIENT-REGISTRY-W1 CH5 — the vendor-UI-path drift gate. The
       # lockstep canary above proves a SLUG is wired across its six homes; this one
       # proves the COPY is not stale. Claude Desktop renamed Settings → Integrations

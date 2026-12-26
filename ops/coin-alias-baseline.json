@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "_doc": [
+    "Every coin name that is typed in src/ today, for scripts/check-coin-aliases.mjs (OPS-COIN-NAMES-W7).",
+    "alias: one coin's text typed as another. other: the same form, but no coin's text. cut: a beginning or an ending taken off or glued on.",
+    "The list is exact: a text that is not here fails the gate, and so does an entry whose code is gone. How many of each there may be stands in the gate.",
+    "Aliases only get fewer. A new exchange or coin gets no entry: send the exchange's own text, and the hourly job names it by price."
+  ],
+  "entries": [
+    {
+      "file": "src/lib/adapters/binance.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["PEPE>1000PEPE", "SHIB>1000SHIB", "FLOKI>1000FLOKI", "BONK>1000BONK", "LUNC>1000LUNC", "XEC>1000XEC", "SATS>1000SATS", "RATS>1000RATS", "CAT>1000CAT", "CHEEMS>1000CHEEMS", "WHINE>1000WHINE", "APU>1000APU", "X>1000X", "MOGCOIN>1000MOGCOIN", "GOLD>XAU", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/bingx.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAUT"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/bitget.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/bitmart.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD", "USOIL>CL"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/bybit.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/gateio.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD", "COPPER>XCU", "NATGAS>NG"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/htx.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/hyperliquid.ts",
+      "kind": "cut",
+      "form": "glue",
+      "texts": ["…STOCK"],
+      "reason": "Where a stock and a coin on Hyperliquid have the same name, STOCK goes behind the key of the stock, so that no two markets share a key. The rule holds for any name."
+    },
+    {
+      "file": "src/lib/adapters/kucoin.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAUT", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD", "BTC>XBT"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/mexc.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAUT", "CL>USOIL", "BRENTOIL>UKOIL", "PLATINUM>XPT", "PALLADIUM>XPD"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/okx.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG", "COPPER>XCU", "NATGAS>NG", "PLATINUM>XPT", "PALLADIUM>XPD"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/phemex.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD", "NATGAS>NG", "USOIL>CLO"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/phemex.ts",
+      "kind": "cut",
+      "form": "pattern",
+      "texts": ["/^U(?=1000)/"],
+      "reason": "Phemex writes its lots with a small u, and our keys are in capitals: this puts the u back. The number stays."
+    },
+    {
+      "file": "src/lib/adapters/weex.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD", "USOIL>CL"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/whitebit.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["GOLD>XAU", "SILVER>XAG", "PLATINUM>XPT", "PALLADIUM>XPD", "USOIL>CL"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/adapters/xt.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["PLATINUM>xpt", "PALLADIUM>xpd", "USOIL>cl"],
+      "reason": "The adapter's own table. It turns the key our rows hold into this exchange's symbol, and back; the hourly job gives the name a customer reads. It becomes closed data once the read `regime-forward-30d` is recorded."
+    },
+    {
+      "file": "src/lib/asset-class-detection.ts",
+      "kind": "cut",
+      "form": "pattern",
+      "texts": ["/STOCK$/", "/^NC(?:SK|SI|CO|FX)(.+?)2USD$/", "/^([A-Z0-9]{2,})HKD$/", "/^NCSK(.+?)2[A-Z]{3}$/", "/^(NC[A-Z]{2})/"],
+      "reason": "Asks for the class: a contract's text without its wrapper is looked up among the stocks, metals and currencies. The name stays as it is."
+    },
+    {
+      "file": "src/lib/asset-class-detection.ts",
+      "kind": "cut",
+      "form": "slice",
+      "texts": ["/^[A-Z0-9]{4,}X$/"],
+      "reason": "Asks for the class: a tokenized stock ends in X behind the stock's own text. The name stays as it is."
+    },
+    {
+      "file": "src/lib/coin-overrides.ts",
+      "kind": "alias",
+      "form": "property",
+      "texts": ["1000PEPE>PEPE", "1000SHIB>SHIB", "1000FLOKI>FLOKI", "1000BONK>BONK", "1000LUNC>LUNC", "1000XEC>XEC", "1000SATS>SATS", "1000RATS>RATS", "1000CAT>CAT", "1000CHEEMS>CHEEMS", "1000WHINE>WHINE", "1000APU>APU", "1000X>X", "1000MOGCOIN>MOGCOIN"],
+      "reason": "The lots of Binance and Aster. The scan, the adapters and the seed turn a lot into the key our rows hold, and back, from this one table. It becomes closed data together with the adapters' tables."
+    },
+    {
+      "file": "src/lib/exchange-universe.ts",
+      "kind": "alias",
+      "form": "choice",
+      "texts": ["XBT>BTC"],
+      "reason": "KuCoin writes Bitcoin XBT, and our rows say BTC. It becomes closed data together with the adapters' tables."
+    },
+    {
+      "file": "src/lib/structural-sources.ts",
+      "kind": "alias",
+      "form": "choice",
+      "texts": ["XBT>BTC"],
+      "reason": "KuCoin writes Bitcoin XBT, and our rows say BTC. It becomes closed data together with the adapters' tables."
+    },
+    {
+      "file": "src/lib/verdict-rule-registry.ts",
+      "kind": "other",
+      "form": "if",
+      "texts": ["H>M"],
+      "reason": "The two verdict rules, H and M. No coin."
+    },
+    {
+      "file": "src/scripts/monitor-digest-steps.ts",
+      "kind": "other",
+      "form": "if",
+      "texts": ["ELIGIBLE>RAN"],
+      "reason": "Two states of a catch-up run of the digest. No coin."
+    },
+    {
+      "file": "src/scripts/regime-15m/r15-fetch.ts",
+      "kind": "other",
+      "form": "property",
+      "texts": ["1440>D"],
+      "reason": "The minutes of a bar and what Bybit calls it. No coin."
+    },
+    {
+      "file": "src/scripts/regime-challenge/challenge-r3-screen.ts",
+      "kind": "cut",
+      "form": "pattern",
+      "texts": ["/^(1000000|100000|10000|1000|1M)(?=[A-Z])/"],
+      "reason": "The regime study's screen takes the lot off a Binance symbol to find the coin's class. The study's registration pins this file."
+    },
+    {
+      "file": "src/scripts/regime-diag/run.ts",
+      "kind": "other",
+      "form": "property",
+      "texts": ["M07>suppression", "M08>sign", "M09>sign", "M12>timeframe"],
+      "reason": "Rows of the regime study's plan and their kind. No coin."
+    },
+    {
+      "file": "src/scripts/regime-diag/run.ts",
+      "kind": "other",
+      "form": "choice",
+      "texts": ["M09>A2", "M11>A2"],
+      "reason": "Rows of the regime study's plan and the question each belongs to. No coin."
+    },
+    {
+      "file": "src/scripts/regime-diag/stats.ts",
+      "kind": "cut",
+      "form": "pattern",
+      "texts": ["/^A([1-5])\\.([SBA])$/"],
+      "reason": "The id of a statistic in the regime study's plan. No coin."
+    }
+  ]
+}

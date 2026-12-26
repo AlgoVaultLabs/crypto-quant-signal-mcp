@@ -83,6 +83,8 @@
     "formaction:selftest": "node scripts/check-form-action-conformance.mjs --self-test",
     "callertags:check": "node scripts/check-caller-tags.mjs --check",
     "callertags:selftest": "node scripts/check-caller-tags.mjs --self-test",
+    "coinaliases:check": "node scripts/check-coin-aliases.mjs --check",
+    "coinaliases:selftest": "node scripts/check-coin-aliases.mjs --self-test",
     "docs:samples:live": "node scripts/check-docs-samples-live.mjs",
     "docs:samples:selftest": "node scripts/check-docs-samples-live.mjs --self-test",
     "test:budget:check": "node scripts/check-test-budget.mjs",
