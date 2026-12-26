@@ -39,8 +39,12 @@
  *    use; then most lists; then one without STOCK, X, US or USD at the end; then the first by letter.
  *    - A coin and another asset want one name: whoever has it keeps it, on the first run the coin. The other adds what it
  *      is, as in `TSLACOIN` or `CATSTOCK`.
- *    - On one exchange a name belongs to one contract: the one that had it, else whose symbol it is, else one with a
- *      price. The others keep their own symbol. A code without a name stays without one.
+ *    - A held name gives way to the one a first run would give today when that is the same name with a better ending
+ *      (none, then STOCK or X, then US or USD), or when at least three lists carry it and more than twice as many as the
+ *      held one. Never to a name another asset has or had. A stock first seen while its market is closed would otherwise
+ *      keep `XYZSTOCK` after three others list `XYZ`.
+ *    - On one exchange a name belongs to one contract: the one whose symbol it is, else the one that had it, else one
+ *      with a price. The others keep their own symbol. A code without a name stays without one.
  * 4. A link made by price alone is checked again every hour, because a wrong name gives a call on another asset. It ends at
  *    the third check in a row more than 3 % off, so one bad price doesn't end it, and at once beyond 25 % or when step 1
  *    finds the contract another name.
@@ -112,7 +116,7 @@ export interface NamingResult {
   needed: [string, string][];
   /** Open questions without closes. */
   unread: number;
-  /** What happened, in order: `dropped` a link, `joined` by price, a `tie`, a `shared` name. */
+  /** What happened, in order: `dropped` a link, `joined` by price, a `tie`, a name `settled` on a better one, a `shared` name. */
   log: string[][];
 }
 
@@ -775,6 +779,48 @@ function separateKinds(assets: readonly Asset[], log: string[][]): void {
   }
 }
 
+// ── A poor name gives way ──
+
+const ENDING = /(STOCK|X|US|USD)$/;
+const withoutItsEnding = (name: string): string => name.replace(ENDING, '');
+/** No ending reads best, then STOCK or X, then US or USD. */
+const endingRank = (name: string): number => (withoutItsEnding(name) === name ? 0 : /(STOCK|X)$/.test(name) ? 1 : 2);
+const readsBetter = (fresh: string, held: string): boolean =>
+  withoutItsEnding(held) === fresh
+  || (withoutItsEnding(held) === withoutItsEnding(fresh) && endingRank(fresh) < endingRank(held));
+/** On how many exchanges a list carries the name. */
+const carriersOf = (contracts: readonly Contract[], name: string): number =>
+  exchangesOf(contracts.filter(({ listed }) => listed.some((label) => label.name === name))).size;
+
+/** Every asset that has or had a name, the unlisted ones included. */
+function holdersOf(assets: readonly Asset[], given: readonly NameRow[]): Map<string, Set<string>> {
+  const holders = new Map<string, Set<string>>();
+  const idOf = new Map(assets.flatMap(({ id, contracts }) => contracts.map(({ facts }) => [at(facts.exchange, facts.symbol), String(id)])));
+  for (const row of given) {
+    for (const name of [row.assetName, ...row.former]) if (name) addTo(holders, name, idOf.get(at(row.exchange, row.symbol)) ?? row.asset);
+  }
+  for (const { id, name } of assets) if (name) addTo(holders, name, String(id));
+  return holders;
+}
+
+/** A name stays, so one given while a single exchange listed the asset would stay for good. The bounds are in the header. */
+function settleNames(assets: readonly Asset[], given: readonly NameRow[], log: string[][]): void {
+  const holders = holdersOf(assets, given);
+  const first = assets.map((asset) => ({ ...asset, heldOn: new Map(), name: usualName(asset.contracts, new Map()) }));
+  separateKinds(first, []);
+  assets.forEach((asset, index) => {
+    const { id, name, contracts, heldOn } = asset;
+    const fresh = first[index].name;
+    if (!name || !fresh || fresh === name || heldOn.size === 0) return;
+    if ([...(holders.get(fresh) ?? [])].some((holder) => holder !== String(id))) return;
+    const carry = carriersOf(contracts, usualName(contracts, new Map()) ?? fresh);
+    if (!readsBetter(fresh, name) && !(carry >= 3 && carry > 2 * carriersOf(contracts, name))) return;
+    log.push(['settled', name, fresh]);
+    asset.name = fresh;
+    addTo(holders, fresh, String(id)); // two may want it in one hour
+  });
+}
+
 /** Each contract's name on its exchange. */
 function nameEachContract(contracts: readonly Contract[], assets: readonly Asset[]): Map<Contract, string> {
   const names = new Map<Contract, string>();
@@ -796,7 +842,7 @@ function nameEachContract(contracts: readonly Contract[], assets: readonly Asset
     }
   }
   for (const { name, claimants } of claims.values()) {
-    const winner = firstBy(claimants, ({ previous, base, facts }) => [previous?.name !== name, base !== name, !facts.price, facts.symbol]);
+    const winner = firstBy(claimants, ({ previous, base, facts }) => [base !== name, previous?.name !== name, !facts.price, facts.symbol]);
     if (winner) give(winner, name);
   }
 
@@ -842,6 +888,7 @@ export function nameContracts(input: NamingInput): NamingResult {
   const { needed, unread } = joinByPrice(contracts, groups, input, log);
 
   const assets = assetsOf(contracts, groups);
+  settleNames(assets, input.given ?? [], log);
   separateKinds(assets, log);
   const names = nameEachContract(contracts, assets);
   const rows = assets.flatMap((asset) => asset.contracts.map((contract) => toRow(contract, asset, names.get(contract) ?? null)));

@@ -5,7 +5,9 @@
  *   contracts, closes   15 exchanges on 2026-12-23: 10,845 contracts, and 72 hours of closes for 5,664 of them
  *   expected            what the reference makes of that day, and of the same day with every BingX name hidden
  *   cases               119 small worlds of one to three runs that reach every bound from both sides
+ *   day2                the same exchanges 14 hours later, while BingX's US stocks have prices: 10,908 contracts
  * A red test means the rule changed. To change it on purpose, change the reference, record again, then the module.
+ * The repair of a poor name (OPS-COIN-NAMES-W6) isn't in the reference: REPAIRED holds the two answers it changes.
  */
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
@@ -208,14 +210,43 @@ function lookUp(book: NameBook, [exchange, text]: LookUp): LookUp {
   return found.row ? [exchange, text, found.row.symbol, found.how] : [exchange, text, null, found.exchanges];
 }
 
+/**
+ * The second run of two worlds, as the repair of OPS-COIN-NAMES-W6 answers it: a contract's own symbol wins the name over
+ * the one that held it, and five lists win over two. The reference stops before that rule, so its answers aren't used.
+ */
+const REPAIRED: Record<string, Pick<Step, 'rows' | 'log' | 'find'>> = {
+  'who had the name keeps it': {
+    rows: [
+      ['BINANCE', 'AAAUSDT', 'AAA', 'BINANCE:AAAUSDT', 'AAA', 1, 'coin', false, 0, [], ['AAA']],
+      ['BINANCE', 'ZAAUSDT', 'ZAA', 'BINANCE:AAAUSDT', 'AAA', 1, 'coin', false, 0, ['AAA'], ['AAA', 'ZAA']],
+      ['GATE', 'AAAUSDT', 'AAA', 'BINANCE:AAAUSDT', 'AAA', 1, 'coin', false, 0, [], ['AAA']],
+    ],
+    log: [],
+    find: [['BINANCE', 'AAA', 'AAAUSDT', 'name'], ['BINANCE', 'ZAA', 'ZAAUSDT', 'name']],
+  },
+  'held against listed': {
+    rows: [
+      ['BINANCE', 'AAAUSDT', 'BBB', 'BINANCE:AAAUSDT', 'BBB', 1, 'stock', true, 0, ['AAA'], ['AAA']],
+      ['BINGX', 'BBB-USDT', 'BBB', 'BINANCE:AAAUSDT', 'BBB', 1, 'stock', false, 0, ['AAA'], ['BBB', 'AAA']],
+      ['HTX', 'BBBUSDT', 'BBB', 'BINANCE:AAAUSDT', 'BBB', 1, 'stock', false, 0, [], ['BBB']],
+      ['MEXC', 'BBBUSDT', 'BBB', 'BINANCE:AAAUSDT', 'BBB', 1, 'stock', false, 0, [], ['BBB']],
+      ['WEEX', 'BBBUSDT', 'BBB', 'BINANCE:AAAUSDT', 'BBB', 1, 'stock', false, 0, [], ['BBB']],
+      ['XT', 'BBBUSDT', 'BBB', 'BINANCE:AAAUSDT', 'BBB', 1, 'stock', false, 0, [], ['BBB']],
+    ],
+    log: [['settled', 'AAA', 'BBB']],
+    find: [['BINANCE', 'AAA', 'AAAUSDT', 'old name'], ['BINGX', 'AAA', 'BBB-USDT', 'old name'], ['XT', 'BBB', 'BBBUSDT', 'name']],
+  },
+};
+
 describe('119 small worlds, each run fed the rows of the run before (AC4)', () => {
   it('has them all', () => {
     expect([WORLDS.length, WORLDS.flatMap((world) => world.steps).length]).toEqual([119, 201]);
   });
 
-  it.each(WORLDS.map((world) => [String(world.seed), world.steps] as const))('%s', (_seed, steps) => {
+  it.each(WORLDS.map((world) => [String(world.seed), world.steps] as const))('%s', (seed, steps) => {
     let given: NameRow[] | undefined;
-    steps.forEach((step, n) => {
+    steps.forEach((recorded, n) => {
+      const step = n === 1 && REPAIRED[seed] ? { ...recorded, ...REPAIRED[seed] } : recorded;
       const got = nameContracts(frozen({
         hour: step.hour, contracts: step.contracts.map(unpackContract), closes: worldCloses(step), given,
       }));
@@ -228,6 +259,211 @@ describe('119 small worlds, each run fed the rows of the run before (AC4)', () =
       expect(step.find.map((asked) => lookUp(book, asked)), `${run}: look-ups`).toEqual(step.find);
       given = got.rows;
     });
+  });
+});
+
+// ── A poor name gives way (OPS-COIN-NAMES-W6) ──
+
+/** The names our 50 most-called assets carry, as Mr.1 approved them on 2026-12-24. No repair may move one. */
+const APPROVED = new Set(('CL BZ SKHYNIX GOLD SPCX SOXL PEPE 1000PEPE SNDK SILVER XAUT MU SKHY PUMP FIL LIT NVDA ANT KORU SP500 DRAM TRUMP GOOGL '
+  + 'BTC ZEC SOL ETH HYPE XRP DOGE NEAR BNB SUI ADA LINK WLD UNI LTC ENA AAVE TAO AVAX TRX BCH LAB ARB XLM BTW ONDO INJ PAXG').split(' '));
+
+/** `EXCHANGE|symbol before>after` of the contracts both runs have. */
+function moved(before: readonly NameRow[], after: readonly NameRow[]): string[] {
+  const names = new Map(before.map((row) => [`${row.exchange}|${row.symbol}`, row.name]));
+  return after.flatMap((row) => {
+    const old = names.get(`${row.exchange}|${row.symbol}`);
+    return old === undefined || old === row.name ? [] : [`${row.exchange}|${row.symbol} ${old}>${row.name}`];
+  });
+}
+
+describe('two recorded days, one after the other (OPS-COIN-NAMES-W6, AC 1.1)', () => {
+  const second = fixture<{ hour: number; contracts: ContractFacts[]; closes: Closes }>('day2');
+  const runSecond = (given?: NameRow[]): NamingResult => nameContracts({ ...second, given });
+  let day1: NamingResult;
+  let day2: NamingResult;
+  beforeAll(() => {
+    day1 = nameDay(CONTRACTS);
+    day2 = runSecond(day1.rows);
+  });
+
+  it('move 26 names: each poor one to the one most exchanges use, and none of the approved', () => {
+    const moves = moved(day1.rows, day2.rows);
+    expect(moves).toHaveLength(26);
+    expect(moves.filter((move) => move.endsWith('>GM'))).toEqual(['BINGX|NCSKGM2USD-USDT GMUS>GM', 'MEXC|GMSTOCK_USDT GMSTOCK>GM']);
+    expect(moves.filter((move) => move.startsWith('XT|'))).toEqual(['XT|metax_usdt META>METAX']);
+    expect(day2.log.filter(([what]) => what === 'settled').map(([, held, fresh]) => `${held}>${fresh}`).sort())
+      .toEqual(['ABTSTOCK>ABT', 'CMESTOCK>CME', 'DEEPSEEKSTOCK>DEEPSEEK', 'EMRSTOCK>EMR', 'GMSTOCK>GM', 'MSISTOCK>MSI']);
+    expect(moves.filter((move) => move.split(' ')[1].split('>').some((name) => APPROVED.has(name)))).toEqual([]);
+  });
+
+  it('move none when a day comes again, or runs twice', () => {
+    expect(moved(day2.rows, runSecond(day2.rows).rows), 'day 1, day 2, day 2').toEqual([]);
+    expect(moved(day1.rows, nameDay(CONTRACTS, { given: day1.rows }).rows), 'day 1 twice').toEqual([]);
+    const fresh = runSecond();
+    expect(moved(fresh.rows, runSecond(fresh.rows).rows), 'day 2 twice').toEqual([]);
+  });
+
+  it("keep every key, and every old name's way back", () => {
+    const listed = new Map(second.contracts.map((contract) => [`${contract.exchange}|${contract.symbol}`, contract.key]));
+    expect(day2.rows.filter((row) => row.key !== listed.get(`${row.exchange}|${row.symbol}`))).toEqual([]);
+    const book = new NameBook(day2.rows);
+    for (const move of moved(day1.rows, day2.rows)) {
+      const [contract, names] = move.split(' ');
+      const [exchange, symbol] = contract.split('|');
+      const old = names.split('>')[0];
+      if (old === 'null') continue;
+      const { row } = book.find(exchange as ExchangeId, old);
+      const now = day2.rows.find((r) => r.exchange === exchange && r.symbol === symbol)!;
+      expect(row?.asset, move).toBe(now.asset);
+    }
+  });
+});
+
+describe('a held name gives way (OPS-COIN-NAMES-W6, AC 1.2)', () => {
+  const stock = (exchange: string, base: string, more: Partial<ContractFacts> = {}): ContractFacts =>
+    ({ exchange, symbol: `${base}USDT`, base, key: base, call: base, display: [], price: 100, assetClass: 'EQUITY', ...more }) as ContractFacts;
+  /** One run after the other, each given the rows of the last. */
+  const runs = (...hours: ContractFacts[][]): NamingResult[] => {
+    const out: NamingResult[] = [];
+    // The table keeps the row of a contract that left, so the next run is given it too.
+    const table = new Map<string, NameRow>();
+    hours.forEach((contracts, i) => {
+      const result = nameContracts(frozen({ hour: HOUR + i, contracts, closes: {}, given: [...table.values()] }));
+      for (const row of result.rows) table.set(`${row.exchange}|${row.symbol}`, row);
+      out.push(result);
+    });
+    return out;
+  };
+  const nameOn = (result: NamingResult, exchange: string, symbol: string): string | null | undefined =>
+    result.rows.find((row) => row.exchange === exchange && row.symbol === symbol)?.name;
+
+  it('to the same one with a better ending: none, then STOCK or X, then US or USD', () => {
+    const alone = stock('MEXC', 'XYZSTOCK');
+    const [first, then] = runs([alone], [alone, stock('GATE', 'XYZ')]);
+    expect(nameOn(first, 'MEXC', 'XYZSTOCKUSDT')).toBe('XYZSTOCK');
+    expect(nameOn(then, 'MEXC', 'XYZSTOCKUSDT')).toBe('XYZ');
+    expect(nameOn(then, 'GATE', 'XYZUSDT')).toBe('XYZ');
+    expect(then.log).toEqual([['settled', 'XYZSTOCK', 'XYZ']]);
+
+    const us = stock('BINGX', 'XYZUS');
+    const [, better] = runs([us], [us, stock('MEXC', 'XYZSTOCK'), stock('GATE', 'XYZSTOCK')]);
+    expect(better.log).toEqual([['settled', 'XYZUS', 'XYZSTOCK']]);
+    expect(nameOn(better, 'BINGX', 'XYZUSUSDT')).toBe('XYZSTOCK');
+  });
+
+  it('never to a worse ending, nor between STOCK and X, however they take turns', () => {
+    const plain = stock('BINANCE', 'XYZ');
+    const [, worse] = runs([plain], [plain, stock('MEXC', 'XYZSTOCK'), stock('GATE', 'XYZSTOCK')]);
+    expect(nameOn(worse, 'BINANCE', 'XYZUSDT')).toBe('XYZ');
+
+    // Two of one kind each hour, so a first run would name it after them.
+    const held = stock('MEXC', 'XYZSTOCK');
+    const byX = [held, stock('GATE', 'XYZX'), stock('WEEX', 'XYZX')];
+    const byStock = [held, stock('GATE', 'XYZX'), stock('KUCOIN', 'XYZSTOCK')];
+    const turns = runs([held], byX, byStock, byX, byStock);
+    expect(turns.map((run) => nameOn(run, 'MEXC', 'XYZSTOCKUSDT'))).toEqual(Array(5).fill('XYZSTOCK'));
+    expect(turns.flatMap((run) => run.log.filter(([what]) => what === 'settled'))).toEqual([]);
+  });
+
+  describe('to another name that at least three lists carry, and over twice as many as the held one', () => {
+    /** BingX calls it AAA today and BBB in the next hour. */
+    const code = (display: string): ContractFacts =>
+      stock('BINGX', 'NCSKAAAA2USD', { symbol: 'NCSKAAAA2USD-USDT', display: [display] });
+    const named = (base: string, exchanges: string[]): ContractFacts[] => exchanges.map((exchange) => stock(exchange, base));
+
+    it('two lists are too few, three do', () => {
+      expect(nameOn(runs([code('AAA')], [code('BBB'), ...named('BBB', ['GATE'])])[1], 'BINGX', 'NCSKAAAA2USD-USDT')).toBe('AAA');
+      expect(nameOn(runs([code('AAA')], [code('BBB'), ...named('BBB', ['GATE', 'OKX'])])[1], 'BINGX', 'NCSKAAAA2USD-USDT')).toBe('BBB');
+    });
+
+    it('twice as many are too few, one more does', () => {
+      /** Two lists carry the held AAA; OKX's carries both, so the two names meet in one asset. */
+      const both = stock('OKX', 'AAA', { display: ['BBB'] });
+      const held = [stock('MEXC', 'AAA'), both];
+      const four = runs(held, [...held, ...named('BBB', ['GATE', 'WEEX', 'HTX'])])[1];
+      expect(new Set(four.rows.map((row) => row.asset)).size, 'one asset').toBe(1);
+      expect(nameOn(four, 'MEXC', 'AAAUSDT')).toBe('AAA');
+      const joined = [...held, ...named('BBB', ['GATE', 'WEEX', 'HTX', 'XT'])];
+      const [, five, again] = runs(held, joined, joined);
+      expect(nameOn(five, 'MEXC', 'AAAUSDT')).toBe('BBB');
+      expect(five.log).toEqual([['settled', 'AAA', 'BBB']]);
+      expect(moved(five.rows, again.rows), 'and there it stays').toEqual([]);
+    });
+  });
+
+  describe('never to a name another asset has or had', () => {
+    const poor = stock('MEXC', 'XYZSTOCK');
+    const plain = ['GATE', 'WEEX', 'HTX'].map((exchange) => stock(exchange, 'XYZ'));
+    const other = stock('BINANCE', 'XYZ', { price: 500 });
+
+    it('has: two shares, one ticker', () => {
+      const [, then] = runs([poor, other], [poor, other, ...plain]);
+      expect(nameOn(then, 'BINANCE', 'XYZUSDT')).toBe('XYZ');
+      expect(nameOn(then, 'MEXC', 'XYZSTOCKUSDT')).toBe('XYZSTOCK');
+    });
+
+    it('had: its contract is off the list', () => {
+      const [, then] = runs([poor, other], [poor, ...plain]);
+      expect(nameOn(then, 'MEXC', 'XYZSTOCKUSDT')).toBe('XYZSTOCK');
+    });
+
+    it('had: it goes by another one today', () => {
+      const [first] = runs([poor, stock('BINANCE', 'QQQQ', { price: 500 })]);
+      const given = first.rows.map((row) => (row.exchange === 'BINANCE' ? { ...row, former: ['XYZ'] } : row));
+      const then = nameContracts({ hour: HOUR + 1, contracts: [poor, stock('BINANCE', 'QQQQ', { price: 500 }), ...plain], closes: {}, given });
+      expect(nameOn(then, 'MEXC', 'XYZSTOCKUSDT')).toBe('XYZSTOCK');
+    });
+
+    it('gets in the same run: of two that would take it, one does', () => {
+      const poorToo = stock('BINGX', 'XYZUS', { price: 500 });
+      const [, then] = runs([poor, poorToo], [poor, poorToo, stock('GATE', 'XYZ'), stock('WEEX', 'XYZ', { price: 500 })]);
+      expect(then.log.filter(([what]) => what === 'settled')).toHaveLength(1);
+      const names = new Set(then.rows.map((row) => `${row.assetName} ${row.asset}`));
+      expect([...names].filter((name) => name.startsWith('XYZ '))).toHaveLength(1);
+    });
+  });
+
+  it("of two contracts of one asset on one exchange, the one whose own symbol is the name gets it (XT's META and METAX)", () => {
+    const meta = [stock('BINANCE', 'META'), stock('BYBIT', 'META')];
+    const metax = stock('XT', 'METAX', { symbol: 'metax_usdt' });
+    const own = stock('XT', 'META', { symbol: 'meta_usdt' });
+    const [first, then] = runs([...meta, metax], [...meta, metax, own]);
+    expect(nameOn(first, 'XT', 'metax_usdt')).toBe('META');
+    expect(nameOn(then, 'XT', 'meta_usdt')).toBe('META');
+    expect(nameOn(then, 'XT', 'metax_usdt')).toBe('METAX');
+  });
+});
+
+describe('a new code on BingX (arc, T5)', () => {
+  const contract = (exchange: string, symbol: string, base: string, display: string[] = []): ContractFacts =>
+    ({ exchange, symbol, base, key: base, call: base, display, price: 100, assetClass: 'EQUITY' }) as ContractFacts;
+  const others = [contract('GATE', 'AAA_USDT', 'AAA'), contract('OKX', 'AAA-USDT-SWAP', 'AAA')];
+  const coded = (...display: string[]): ContractFacts => contract('BINGX', 'NCSKQQQQ2USD-USDT', 'NCSKQQQQ2USD', display);
+  /** The same hourly closes for all, over the last `hours` hours before the run. */
+  const closesOf = (hour: number, hours: number): Closes => {
+    const one = Object.fromEntries(Array.from({ length: hours }, (_, i) => [hour - 1 - i, 100 + 3 * Math.sin((hour - i) * 1.7)]));
+    return { 'BINGX|NCSKQQQQ2USD-USDT': one, 'GATE|AAA_USDT': one, 'OKX|AAA-USDT-SWAP': one };
+  };
+  const after = (given: NameRow[], hour: number, contracts: ContractFacts[], closes: Closes = {}): NameRow[] =>
+    nameContracts({ hour, contracts, closes, given }).rows;
+  const nameOfCode = (rows: readonly NameRow[]): string | null => rows.find((row) => row.exchange === 'BINGX')!.name;
+  const before = nameContracts({ hour: HOUR, contracts: others, closes: {} }).rows;
+
+  it('has no name while its exchange shows none, and gets it the hour its list has it', () => {
+    const first = after(before, HOUR + 1, [...others, coded()]);
+    expect(nameOfCode(first)).toBeNull();
+    expect(nameOfCode(after(first, HOUR + 2, [...others, coded('AAA')]))).toBe('AAA');
+  });
+
+  it("goes by its exchange's display name until 40 of 72 hours of price prove which asset it is", () => {
+    const first = after(before, HOUR + 1, [...others, coded('Quux')]);
+    expect(nameOfCode(first)).toBe('QUUX');
+    const early = after(first, HOUR + 39, [...others, coded('Quux')], closesOf(HOUR + 39, 39));
+    expect(nameOfCode(early)).toBe('QUUX');
+    const proven = after(early, HOUR + 41, [...others, coded('Quux')], closesOf(HOUR + 41, 41));
+    expect(nameOfCode(proven)).toBe('AAA');
+    expect(proven.find((row) => row.exchange === 'BINGX')).toMatchObject({ linked: true, former: ['QUUX'] });
   });
 });
 
