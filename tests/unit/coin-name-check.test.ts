@@ -226,7 +226,7 @@ describe('a code, on the recorded second day (AC 3.1)', () => {
     const { byExchange } = fixture<{ byExchange: Record<string, { byAsset: object }> }>('performance-public');
     const shown = new Set(Object.entries(byExchange).flatMap(([exchange, { byAsset }]) =>
       Object.keys(byAsset).flatMap((coin) => Object.values(view.stored(exchange as ExchangeId, coin)))));
-    expect(shown.size).toBe(2_065); // the names of this day for every text on record; the page itself had 2,051 rows
+    expect(shown.size).toBe(2_060); // the names of this day for every text on record, five that had none yet as they are; the page itself had 2,051 rows
     expect([...shown].filter((name) => isCode(name, raw))).toEqual([]);
   });
 

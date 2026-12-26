@@ -224,7 +224,17 @@ describe('a call never joins a listed asset of the other side: a coin here, a st
     expect(told(names, 'BITMART', 'GBP')).toEqual(['GBPFX', 'GBPFX']);
     expect(told(names, 'XT', 'TSLAX')).toEqual(['TSLASTOCK', 'TSLASTOCK']); // one of the old names
     expect(told(names, 'BITGET', 'WBD')).toEqual(['WBDSTOCK', 'WBDSTOCK']); // the coin is traded in lots of 1,000 only
-    expect(told(names, 'EDGEX', 'RGTI')).toEqual(['RGTI', 'RGTI']); // not on the list, so a coin's
+    expect(told(names, 'EDGEX', 'RGTI')).toEqual(['RGTI', 'RGTI']); // not on the list, so nobody knows
+  });
+
+  it('a text that nobody recorded before the rows stays as it is, also beside a stock of its name (OPS-COIN-NAMES-W7)', async () => {
+    const names = await view(row('BINANCE', 'TSLA', 'TSLA'), row('MEXC', 'CMESTOCK', 'CME'));
+    // Two exchanges the job doesn't name, one the code doesn't know yet, and one whose contract is newer than the last run.
+    for (const exchange of ['BITMART', 'EDGEX', 'NOSUCHPLACE', 'KUCOIN'] as ExchangeId[]) {
+      expect([exchange, ...told(names, exchange, 'TSLA')]).toEqual([exchange, 'TSLA', 'TSLA']);
+    }
+    expect(told(names, 'MEXC', 'CME')).toEqual(['CMECOIN', 'CMECOIN']); // recorded, and a coin's
+    expect(told(names, 'KUCOIN', 'CME')).toEqual(['CME', 'CME']); // recorded elsewhere only
   });
 
   it('so has a contract that left, by what it was itself; its lot stays in its name', async () => {
@@ -336,18 +346,19 @@ describe('the contracts that were gone before the first run', () => {
 describe('what the texts of before the first run were that have no row', () => {
   const texts = [...OLD_KINDS].map(([id, kind]) => ({ id, exchange: id.split(' ')[0], recorded: id.split(' ')[1], kind }));
 
-  it('338 were no coin, and never more', () => {
+  it('1,435 were a coin and 338 were none, and never more', () => {
     const of = (kind: string) => texts.filter((text) => text.kind === kind).length;
-    expect([texts.length, of('stock'), of('commodity'), of('currency')]).toEqual([338, 318, 17, 3]);
+    expect([texts.length, of('coin'), of('stock'), of('commodity'), of('currency')]).toEqual([1_773, 1_435, 318, 17, 3]);
   });
 
   it('BingX says it in its code', () => {
     const CLASS: Record<string, string> = { NCCO: 'commodity', NCSI: 'stock', NCSK: 'stock' };
-    expect(texts.filter(({ exchange, recorded, kind }) => exchange === 'BINGX' && CLASS[recorded.slice(0, 4)] !== kind)).toEqual([]);
+    expect(texts.filter(({ exchange, recorded, kind }) => exchange === 'BINGX' && (CLASS[recorded.slice(0, 4)] ?? 'coin') !== kind)).toEqual([]);
   });
 
-  it('all but nine of the old names were none', () => {
-    expect([...OLD_COIN_NAMES.keys()].filter((id) => !OLD_KINDS.has(id))).toEqual([
+  it('each old name has its kind, and all but nine were no coin', () => {
+    expect([...OLD_COIN_NAMES.keys()].filter((id) => !OLD_KINDS.has(id))).toEqual([]);
+    expect([...OLD_COIN_NAMES.keys()].filter((id) => OLD_KINDS.get(id) === 'coin')).toEqual([
       'GATE 哈基米', 'GATE 我踏马来了', 'HTX 哈基米', 'HTX 币安人生', 'HTX 我踏马来了', 'MEXC RON', 'PHEMEX BEAM', 'PHEMEX LUNA2', 'PHEMEX RON',
     ]);
   });

@@ -23,8 +23,9 @@
  * `CME` is gone, and CME Group's stock is called so today. The coin's calls are `CMECOIN`, with the ending by which the
  * hourly job tells two assets of one name apart. What a call was about is data: its contract's row says it, or
  * `old-coin-names.ts` for a text that is older than the rows. An exchange's list of today can't: it forgets a contract that
- * leaves, and gives the word to the next one. The limit: a new contract has no row until the next hourly run, and counts as a
- * coin until then.
+ * leaves, and gives the word to the next one. A text that neither knows is a new contract's until the next hourly run, or one
+ * of an exchange that the job doesn't name. Nobody knows what it is, so it stays as it is. The limit: a new coin that has a
+ * listed stock's name stands in the stock's row until it has its own.
  *
  * WITHOUT NAMES EVERYTHING ANSWERS AS BEFORE: switched off, or no run of the job to read. In the second case a list leaves
  * out a contract whose key is an exchange's code until there is one: a slow database after a restart must not send codes.
@@ -267,7 +268,7 @@ class RunNames implements CoinNames {
     }
     const text = `${exchange} ${coin}`;
     const name = OLD_COIN_NAMES.get(text) ?? coin;
-    return this.onItsSide(OLD_KINDS.get(text) ?? 'coin', name, this.assetNamed.get(name) ?? name);
+    return this.onItsSide(OLD_KINDS.get(text) ?? '?', name, this.assetNamed.get(name) ?? name);
   }
 
   tables(): string {

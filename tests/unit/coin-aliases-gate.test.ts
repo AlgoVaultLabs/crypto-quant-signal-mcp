@@ -8,9 +8,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 // @ts-expect-error — plain .mjs gate module, no type declarations
 import * as gate from '../../scripts/check-coin-aliases.mjs';
+import { OLD_KINDS } from '../../src/lib/old-coin-names.js';
 
 interface Find { form: string; file: string; line: number; text: string }
 interface Answer { verdict: 'PASS' | 'FAIL' | 'INDETERMINATE'; lines: string[]; finds?: Find[] }
@@ -198,6 +200,13 @@ describe('what it leaves alone', () => {
     for (const word of gate.OWN) {
       for (const code of [`const n = { AAA: '${word}', ${word}: 'BBB' };`, `if (c === 'AAA') return '${word.toLowerCase()}';`, `const n = s === '${word}' ? 'BBB' : s;`]) expect(texts(code), code).toEqual([]);
     }
+  });
+
+  it('and none of our own words is a coin: no exchange listed one on the recorded day, no old call was about one', () => {
+    const day = JSON.parse(gunzipSync(fs.readFileSync(path.join(ROOT, 'tests/fixtures/coin-names/contracts.json.gz'))).toString('utf8')) as { base: string; key: string }[];
+    const coins = new Set([...day.flatMap(({ base, key }) => [base, key]), ...[...OLD_KINDS.keys()].map((id) => id.split(' ')[1])].map((text) => text.toUpperCase()));
+    expect([...gate.OWN].filter((word) => coins.has(word))).toEqual([]);
+    expect(['ALL', 'WIN', 'INDEX'].filter((word) => coins.has(word))).toEqual(['ALL', 'WIN', 'INDEX']); // so none of these can be one
   });
 
   it('dates', () => {

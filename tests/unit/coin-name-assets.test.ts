@@ -5,6 +5,7 @@
  * the tier a call counts at, stays as recorded. The numbers are the public record of 2026-12-23, `/api/performance-public`:
  * 1,860,847 calls under 3,039 recorded names. A count of the same record without our code finds the same 2,051 assets.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -117,7 +118,8 @@ beforeAll(() => {
   // Calls on an exchange the answer doesn't list: BitMart or EdgeX. The job names no contract of theirs, the old kinds say whose stock it was.
   for (const [coin, r] of Object.entries(record.byAsset)) {
     const rest = r.count - (seen.get(coin) ?? 0);
-    if (rest > 0) RECORD.push(group(OLD_KINDS.has(`BITMART ${coin}`) ? 'BITMART' : 'EDGEX', coin, rest, r, 0));
+    const kind = OLD_KINDS.get(`BITMART ${coin}`) ?? 'coin';
+    if (rest > 0) RECORD.push(group(kind === 'coin' ? 'EDGEX' : 'BITMART', coin, rest, r, 0));
   }
 });
 beforeEach(() => {
@@ -146,6 +148,11 @@ describe('the public record of the recorded day', () => {
     // `CAT` was recorded for the coin and for Caterpillar.
     expect(CAT).toMatchObject({ count: 265, tier: 4, coins: ['10000CAT', 'CAT', '1000CAT'] });
     expect(CATSTOCK).toMatchObject({ count: 678, tier: 3, coins: ['CAT', 'CATSTOCK', 'NCSKCAT2USD'] });
+  });
+
+  it('is byte for byte the answer from before a text could be unknown (OPS-COIN-NAMES-W7)', async () => {
+    const answer = JSON.stringify(statsOf(RECORD, await view(...DAY)));
+    expect(createHash('sha256').update(answer).digest('hex')).toBe('533d3c86dadb9ed261824333c82115058138b3099661fc25265f4d3ee85c914a');
   });
 });
 
