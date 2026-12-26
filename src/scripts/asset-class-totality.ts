@@ -34,7 +34,6 @@
  * from day to day and fits the pager's pattern; the check itself remembers nothing. A contract that does not trade is
  * never a finding, and a finding never asks for a row in a table: a label's meaning is a decision, not an entry.
  */
-import { createHash } from 'node:crypto';
 import { renameSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { listHlMarkets, type HlMarketListing, readHlMarketListing } from '../lib/adapters/hyperliquid.js';
@@ -54,6 +53,7 @@ import {
   type VenueFlag,
   type VenueRecord,
 } from '../lib/asset-class-detection.js';
+import { findingKey } from '../lib/finding-key.js';
 import type { FieldVenue } from '../lib/market-sessions-constants.js';
 import { isExcused, unreachedContracts, type UnreachedContract } from '../lib/scan-name-reach.js';
 import { runAsBatch } from '../lib/upstream-weight-budget.js';
@@ -90,17 +90,6 @@ export interface ListingRead {
 // ── Findings ──
 
 const FINDINGS_PER_EXCHANGE = 20;
-/** The pager takes 128 characters; the canary may add `@7d`. */
-const KEY_LENGTH = 125;
-
-/** `<kind>:<part>:…`, every character the pager would not take written as its UTF-8 bytes (`+20`). */
-export function findingKey(kind: string, ...parts: string[]): string {
-  const key = [kind, ...parts].join(':').replace(/[^A-Za-z0-9._:|/-]/gu, (c) =>
-    [...Buffer.from(c)].map((byte) => `+${byte.toString(16).toUpperCase().padStart(2, '0')}`).join(''));
-  if (key.length <= KEY_LENGTH) return key;
-  const hash = createHash('sha256').update(key).digest('hex').slice(0, 8);
-  return `${key.slice(0, KEY_LENGTH - hash.length - 1)}.${hash}`;
-}
 
 interface Finding {
   kind: 'refused' | 'unreached' | 'stock-name' | 'no-name' | 'label' | 'lost' | 'collision' | 'tier';

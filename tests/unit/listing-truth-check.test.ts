@@ -32,10 +32,11 @@ import { _resetHyperliquidMetaCache, type HlMarketListing, type HlUnnamedMarket 
 import { PROMOTED_VENUE_IDS } from '../../src/lib/capabilities.js';
 import { _resetAdmissionStatusCacheForTest } from '../../src/lib/exchange-universe.js';
 import type { FieldVenue } from '../../src/lib/market-sessions-constants.js';
+import { findingKey } from '../../src/lib/finding-key.js';
 import { listingCensus } from '../../src/lib/venue-listing.js';
 import { getActivePromotedVenueIds } from '../../src/lib/venue-store.js';
 import {
-  evaluateTotality, findingKey, runTotality,
+  evaluateTotality, runTotality,
   type ListingRead, type PerformancePublicTiers, type TotalityResult,
 } from '../../src/scripts/asset-class-totality.js';
 
