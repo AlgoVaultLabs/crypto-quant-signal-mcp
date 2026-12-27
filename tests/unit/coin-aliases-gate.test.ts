@@ -172,8 +172,13 @@ describe('other ways to type a name', () => {
     ["/^(\\d+)([A-Z]+)USDT$/g.exec(s);", ['pattern /^(\\d+)([A-Z]+)USDT$/g']],
     ["/^(\\d+)([A-Z]{2,5})$/.exec(s);", ['pattern /^(\\d+)([A-Z]{2,5})$/']],
     ["const LOT = /^1M/; LOT.exec(s);", ['pattern /^1M/']],
-    ["/^([a-z0-9]+)STOCK$/i.exec(s); s.replace(/^1000([a-z0-9]+)$/iu, '$1');", ['pattern /^([a-z0-9]+)STOCK$/i', 'pattern /^1000([a-z0-9]+)$/iu']],
-    ["new RegExp('^([\\\\p{Lu}\\\\d]+)STOCK$', 'v').exec(s);", ['pattern /^([\\p{Lu}\\d]+)STOCK$/v']],
+    ["/^([a-z0-9]+)STOCK$/i.exec(s); s.replace(/^1000([a-z0-9]+)STOCK$/iu, '$1');", ['pattern /^([a-z0-9]+)STOCK$/i', 'pattern /^1000([a-z0-9]+)STOCK$/iu']],
+    ["new RegExp('^1000([\\\\p{Lu}\\\\d]+)STOCK$', 'v').exec(s);", ['pattern /^1000([\\p{Lu}\\d]+)STOCK$/v']],
+    // beside a digit that must not be there, or needn't be, an affix is no number's unit
+    ...['/^1000(?!\\d)/', '/(?<!\\d)STOCK$/', '/^1000(?!\\p{N})/u', '/(?<!\\p{N})STOCK$/u', '/^1000(?!-|\\d)/', '/^1000(?!\\d)(AAA|BBB)$/',
+      '/(?<!\\d)1000(AAA)/', '/[^A-Z]*STOCK$/', '/[^a-z]*stock$/i', '/^1000\\P{L}*/u', '/^1000[^a-z]*/i', '/^1000\\P{Lu}/u', '/[^A-Z]STOCK$/',
+      '/^\\p{N}*1000/u', '/^\\d*1000/', '/\\d*STOCK$/', '/^1000[-_\\d]*/g', '/^1000(AAA|BBB)$/', '/^(\\d+)([A-Z]+)STOCK$/', '/^1000\\d*|\\dSTOCK$/',
+      '/\\d*STOCK$/y', '/^1000\\p{Script=Latin}/u'].map((p): [string, string[]] => [`s.replace(${p}, '');`, [`pattern ${p}`]]),
     ["s.replace(/^1000(?=\\p{Lu})/u, ''); s.replace(/^\\u{31}000/u, '');", ['pattern /^1000(?=\\p{Lu})/u', 'pattern /^\\u{31}000/u']],
     ["new RegExp('^k').exec(s); RegExp('stock$', 'i').exec(s);", ['pattern /^k/', 'pattern /stock$/i']],
     ['export const LOT = /^1000/;', ['pattern /^1000/']],
@@ -223,12 +228,13 @@ describe('what it leaves alone', () => {
 
   it('numbers and their units', () => {
     for (const code of ["tx.replace(/^0x/i, '');", 'const n = `${v / 1000}k ${v}1000`;', '/^(\\d+)([mhdw])$/.exec(tf);', '/^(\\d+)([MHDW])$/.exec(tf);', '/^(\\d+)([mhdwM])$/i.exec(tf);', '/(\\d+)/.exec(line);', 's.match(/^[+-]?(\\d+\\.?\\d*)([eE][+-]?\\d+)?$/);',
-      'const n = `${(v / 1000).toFixed(1)}K`;', 'const n = `${score}/1000`;', 'const n = `0x${hex}`;', "const n = { 1: '2' };"]) expect(texts(code), code).toEqual([]);
+      'const n = `${(v / 1000).toFixed(1)}K`;', 'const n = `${score}/1000`;', 'const n = `0x${hex}`;', "const n = { 1: '2' };",
+      '/(?<=\\d)K$/.exec(v);', '/^(\\d+)(?!\\d)K$/.exec(v);', '/(\\d+)K(?![A-Z])/.exec(v);', '/^[\\d.]+K$/.exec(v);', '/^\\d*(?:\\dK)?/.exec(v);', '/^1000\\d*$/.exec(v);', '/^\\d*1000$/.exec(v);']) expect(texts(code), code).toEqual([]);
   });
 
   it('an escape in a pattern: one sign, with all that belongs to it', () => {
     for (const pattern of ['/[\\u{1F300}-\\u{1FAFF}]/gu', '/[\u{1F600}-\u{1F60E}]/gu', '/\\u{1F300}/gu', '/\\p{L}\\P{L}/u', '/^\\uFEFF/', '/^\\uFEFF/u', '/\\u00A0/g', '/\\xAB/g', '/\\xAB/gu', '/\\cJ/g', '/\\cJ/gu',
-      "/(?<AAA>['\"])x\\k<AAA>/", "/(?<AAA>['\"])x\\k<AAA>/u", '/[[a-z]x/', '/[[a-z]x/u', '/[\\[a-z]x/v']) expect(texts(`s.replace(${pattern}, '');`), pattern).toEqual([]);
+      "/(?<AAA>['\"])x\\k<AAA>/", "/(?<AAA>['\"])x\\k<AAA>/u", '/[[a-z]x/', '/[[a-z]x/u', '/[\\[a-z]x/v', "new RegExp('\\\\p{[^}]+}', 'g')", '/[(?!-#)]/', '/AAA\\(?:\\)/']) expect(texts(`s.replace(${pattern}, '');`), pattern).toEqual([]);
   });
 
   it('a variable: it may hold another text by then', () => {

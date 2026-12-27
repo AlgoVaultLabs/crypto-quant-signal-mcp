@@ -32,7 +32,8 @@
  * WHAT IT DOESN'T SEE: a key in small letters, an object behind a key or with two text fields ({ from: 'AAA', to: 'BBB' }),
  * a list the code walks (['AAA'].includes(coin), for (const lot of LOTS)), a pattern in a table, a text from another file
  * or in a call's argument, another coin's text as the answer to startsWith or test (only their slice), an answer behind
- * &&, ??= or +=, a slice after === or indexOf, split and concat, a single letter glued in front.
+ * &&, ??= or +=, a slice after === or indexOf, split and concat, a single letter glued in front, an affix that a pattern
+ * takes off only beside a digit or off one typed name (/\dSTOCK$/ and /^\d*AAA$/ read like a number and its unit).
  *
  * VERDICT: one last line `COIN_ALIAS_VERDICT=PASS|FAIL|INDETERMINATE`, exit 0 / 1 / 3. INDETERMINATE: something was not read
  * (no code under src/, a file or the list doesn't parse, a pattern doesn't compile or holds a class inside a class,
@@ -101,22 +102,26 @@ const affix = (text) => LOT.test(text) || (CAPS.test(text) && !MARKS.has(text) &
 /** The one word of a text, without the signs around it: `_ABC` is ABC, `A_B` is none. */
 const word = (text) => /^[-_/.:]*([0-9A-Za-z]+)[-_/.:]*$/.exec(text)?.[1] ?? '';
 
-/** A pattern's pieces: an escape with all that belongs to it, a class, a count, a word, a sign. */
-const PIECES = /\\(?:[pPu]\{[^}]*\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|c[A-Za-z]|k<[^>]*>|.)|\[(?:\\.|[^\]\\])*\]|\{[\d,]+\}|[0-9A-Za-z]+|[^]/g;
+/** A pattern's pieces: the start of a group, an escape with all that belongs to it, a class, a count, a word, a sign. */
+const PIECES = /\(\?(?:[:=!]|<[=!]|<\w+>)|\\(?:[pPu]\{[\w=]*\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|c[A-Za-z]|k<[^>]*>|.)|\[(?:\\.|[^\]\\])*\]|\{[\d,]+\}|[0-9A-Za-z]+|[^]/g;
 
 /** Does a pattern take an affix off a coin's text? `by` is the method that uses it. */
 function takesOff({ source, flags, shown }, by) {
-  const tokens = source.replace(/\(\?(?:[:=!]|<[=!]|<\w+>)/g, '(').match(PIECES) ?? [], mode = flags.replace(/[^iuv]/g, '');
+  const tokens = source.match(PIECES) ?? [], mode = flags.replace(/[^iuv]/g, '');
   if (flags.includes('v') && tokens.some((t) => /^\[(?:\\.|[^[\\])*\[/.test(t))) throw new Error(`a class inside a class is not read: ${shown}`);
   if (tokens.some((t) => /^(?:[\s=:%]|\\s)$/.test(t))) return false; // it reads a line of text, no symbol
   // A piece alone, as the pattern's own i, u or v reads it. A back reference (\k) takes nothing of its own.
   const takes = (t, char) => /^(?:\.$|\\(?!k)[A-Za-z]|\[)/.test(t) && new RegExp(`^${t}$`, mode).test(char);
-  const letters = tokens.some((t) => takes(t, 'Q')), digits = tokens.some((t) => takes(t, '7') && !takes(t, 'Q'));
+  const taken = tokens.filter((t, i) => !/^\(\?<?!/.test(tokens[i - 1])); // what must not be there, (?!\d), isn't taken
+  const letters = taken.some((t) => takes(t, 'Q')), digits = taken.some((t) => takes(t, '7') && !takes(t, 'Q'));
   const words = tokens.flatMap((t) => (/^\[[A-Za-z]+\]$/.test(t) ? [...t.slice(1, -1)] : [t]));
-  if (words.some((t) => affix(flags.includes('i') ? t.toUpperCase() : t))) return letters || !digits; // else a number and its unit
-  // No affix typed: it may still take off any number in front. Tried on a coin nobody lists.
-  if (by === 'replace' && '1000QZJ'.replace(new RegExp(source, flags), '') === 'QZJ') return true;
+  const typed = words.filter((t) => affix(flags.includes('i') ? t.toUpperCase() : t));
+  if (typed.length && (letters || !digits)) return true;
+  // The rest is tried on a coin nobody lists. An affix beside digits is a number's unit, unless it's found without a digit too.
   const pattern = new RegExp(source, flags.replace(/[gy]/g, ''));
+  if (typed.length) return typed.some((t) => [`${t}QZJ${t}`, `${t}-QZJ-${t}`].some((text) => pattern.exec(text)?.[0].includes(t)));
+  // No affix typed: it may still take off any number in front.
+  if (by === 'replace' && '1000QZJ'.replace(new RegExp(source, flags), '') === 'QZJ') return true;
   return ['1000QZJ', '1000QZJUSDT'].some((text) => pattern.exec(text)?.includes('1000')) && !pattern.test('1000');
 }
 
@@ -356,7 +361,11 @@ export const SELF_TEST_CASES = [
   ["s.replace(/^1000/, ''); s.replace('1000', ''); s.replace(/stock$/i, '');", ['pattern /^1000/', 'pattern 1000', 'pattern /stock$/i']],
   ["const LOT = /^(?:1M|k)(.+)$/; LOT.exec(s); s.match(/^(\\d+)([A-Z]+)$/);", ['pattern /^(?:1M|k)(.+)$/', 'pattern /^(\\d+)([A-Z]+)$/']],
   ["s.replace(/^\\d+/, ''); export const P = /^1000/;", ['pattern /^\\d+/', 'pattern /^1000/']],
-  ["/^([a-z0-9]+)STOCK$/i.exec(s);", ['pattern /^([a-z0-9]+)STOCK$/i']],
+  ["/^1000([a-z0-9]+)STOCK$/i.exec(s);", ['pattern /^1000([a-z0-9]+)STOCK$/i']],
+  ["s.replace(/^1000(?!\\d)/, ''); s.replace(/(?<!\\d)STOCK$/, ''); s.replace(/^1000(?!\\p{N})/u, ''); /(?<!\\p{N})STOCK$/u.exec(s);",
+    ['pattern /^1000(?!\\d)/', 'pattern /(?<!\\d)STOCK$/', 'pattern /^1000(?!\\p{N})/u', 'pattern /(?<!\\p{N})STOCK$/u']],
+  ["s.replace(/[^A-Z]*STOCK$/, ''); s.replace(/[^a-z]*stock$/i, ''); /^1000\\P{L}*/u.exec(s); /^1000[^a-z]*/i.exec(s); s.replace(/^\\p{N}*1000/u, '');",
+    ['pattern /[^A-Z]*STOCK$/', 'pattern /[^a-z]*stock$/i', 'pattern /^1000\\P{L}*/u', 'pattern /^1000[^a-z]*/i', 'pattern /^\\p{N}*1000/u']],
   ["const n = s.startsWith('1000') ? s.slice(4) : s;", ['slice 1000']],
   ["const n = s.endsWith('STOCK') || /^k[A-Z]/.test(s) ? s.slice(1) : s;", ['slice STOCK', 'slice /^k[A-Z]/']],
   ["const n = [`1000${c}USDT`, 'k' + c, `${c}STOCK`];", ['glue 1000…', 'glue k…', 'glue …STOCK']],
@@ -366,14 +375,16 @@ export const SELF_TEST_CASES = [
   ...[...MARKS].map((m) => [`s.replace(/[-_]?${m}$/, ''); s.replace(/^${m}_/i, ''); const n = s.endsWith('${m}') ? s.slice(0, -1) : \`\${c}-${m}\` + \`\${c}${m}\`;`, []]),
   ["const n = [`${day}T00:00:00Z`, iso.replace(/T.*$/, ''), iso.endsWith('Z') && iso.slice(0, 10)];", []],
   ["/^(\\d+)([mhdwMK])$/.exec(tf); /(\\d+)/.exec(line); const n = [`${v}K`, `0x${hex}`];", []],
+  ["/(?<=\\d)K$/.exec(v); /^(\\d+)(?!\\d)K$/.exec(v); /^1000\\d*$/.exec(v);", []],
   ["const big = s.startsWith('1000'), lot = /^1000/.test(s), two = c === 'AAA' || c === 'BBB', all = ['AAA', 'BBB'];", []],
   ["s.replace(/[\\u{1F300}-\\u{1FAFF}]/gu, '');", []],
   ["s.replace(/^\\uFEFF/, ''); s.replace(/\\u200b|\\xA0|\\cJ|\\p{Cf}/gu, ''); /(?<AAA>['\"])x\\k<AAA>/u.exec(s);", []],
+  ["s.replace(new RegExp('\\\\p{[^}]+}', 'g'), ''); s.replace(/[(?!-#)]/g, '');", []],
   ["declare const BUILD_ID: string; export const all = [BUILD_ID, 'x'];", []],
   ...FREE.map((rel) => ["const n = { AAA: 'BBB' }; s.replace(/^1000/, '');", [], rel]),
 ];
 /** As many checks as the self-test has today. Fewer: it checks less than it says. */
-const SELF_TEST_MIN = 51;
+const SELF_TEST_MIN = 55;
 
 export function runSelfTest({ forms = FORMS, cases = SELF_TEST_CASES } = {}) {
   const lines = [];
