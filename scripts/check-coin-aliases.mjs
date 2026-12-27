@@ -35,7 +35,8 @@
  * &&, ??= or +=, a slice after === or indexOf, split and concat, a single letter glued in front.
  *
  * VERDICT: one last line `COIN_ALIAS_VERDICT=PASS|FAIL|INDETERMINATE`, exit 0 / 1 / 3. INDETERMINATE: something was not read
- * (no code under src/, a file or the list doesn't parse, typescript isn't there). Callers gate on the token.
+ * (no code under src/, a file or the list doesn't parse, a pattern doesn't compile or holds a class inside a class,
+ * typescript isn't there), and the line in front says what. Callers gate on the token.
  *
  * USAGE
  *   node scripts/check-coin-aliases.mjs [--check] [--root <dir>]
@@ -100,11 +101,16 @@ const affix = (text) => LOT.test(text) || (CAPS.test(text) && !MARKS.has(text) &
 /** The one word of a text, without the signs around it: `_ABC` is ABC, `A_B` is none. */
 const word = (text) => /^[-_/.:]*([0-9A-Za-z]+)[-_/.:]*$/.exec(text)?.[1] ?? '';
 
+/** A pattern's pieces: an escape with all that belongs to it, a class, a count, a word, a sign. */
+const PIECES = /\\(?:[pPu]\{[^}]*\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|c[A-Za-z]|k<[^>]*>|.)|\[(?:\\.|[^\]\\])*\]|\{[\d,]+\}|[0-9A-Za-z]+|[^]/g;
+
 /** Does a pattern take an affix off a coin's text? `by` is the method that uses it. */
-function takesOff({ source, flags }, by) {
-  const tokens = source.replace(/\(\?(?:[:=!]|<[=!]|<\w+>)/g, '(').match(/\\.|\[(?:\\.|[^\]\\])*\]|\{[\d,]+\}|[0-9A-Za-z]+|[^]/g) ?? [];
+function takesOff({ source, flags, shown }, by) {
+  const tokens = source.replace(/\(\?(?:[:=!]|<[=!]|<\w+>)/g, '(').match(PIECES) ?? [], mode = flags.replace(/[^uv]/g, '');
+  if (mode === 'v' && tokens.some((t) => /^\[(?:\\.|[^[\\])*\[/.test(t))) throw new Error(`a class inside a class is not read: ${shown}`);
   if (tokens.some((t) => /^(?:[\s=:%]|\\s)$/.test(t))) return false; // it reads a line of text, no symbol
-  const takes = (t, char) => /^(?:\.$|\\[A-Za-z]|\[)/.test(t) && new RegExp(`^${t}$`).test(char);
+  // A piece alone, as the pattern's own u or v reads it. A back reference (\k) takes nothing of its own.
+  const takes = (t, char) => /^(?:\.$|\\(?!k)[A-Za-z]|\[)/.test(t) && new RegExp(`^${t}$`, mode).test(char);
   const letters = tokens.some((t) => takes(t, 'Q')), digits = tokens.some((t) => takes(t, '7') && !takes(t, 'Q'));
   const words = tokens.flatMap((t) => (/^\[[A-Za-z]+\]$/.test(t) ? [...t.slice(1, -1)] : [t]));
   if (words.some((t) => affix(flags.includes('i') ? t.toUpperCase() : t))) return letters || !digits; // else a number and its unit
@@ -121,14 +127,14 @@ const bare = (n) => {
   return n;
 };
 
-/** What stands behind a constant of this file; anything else is itself. */
+/** What stands behind a constant of this file; anything else is itself, a constant without a value too. */
 function known(node) {
   const n = bare(node);
   if (!n || !ts.isIdentifier(n)) return n;
   for (let at = n.parent; at; at = at.parent) {
     for (const s of at.statements ?? []) {
       if (!ts.isVariableStatement(s) || !(s.declarationList.flags & ts.NodeFlags.Const)) continue;
-      for (const d of s.declarationList.declarations) if (d.name.text === n.text) return bare(d.initializer);
+      for (const d of s.declarationList.declarations) if (d.name.text === n.text) return bare(d.initializer) ?? n;
     }
   }
   return n;
@@ -208,7 +214,7 @@ export function findsIn(rel, text, forms = FORMS) {
   loadTs();
   if (FREE.includes(rel)) return [];
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true);
-  if (sf.parseDiagnostics?.length !== 0) throw new Error(`${rel} does not parse`);
+  if (sf.parseDiagnostics?.length !== 0) throw new Error('does not parse');
   const finds = [], asks = [], sliced = new Set();
   const add = (form, node, found) => {
     if (found && forms.includes(form)) finds.push({ form, file: rel, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, text: found });
@@ -315,7 +321,10 @@ export function runCheck(root) {
   try {
     const files = filesUnder(root);
     if (files.length === 0) throw new Error(`no code under ${root}/src`);
-    const finds = files.flatMap((rel) => findsIn(rel, fs.readFileSync(path.join(root, rel), 'utf8')));
+    loadTs(); // here, so that a missing typescript isn't laid on the first file
+    const finds = files.flatMap((rel) => {
+      try { return findsIn(rel, fs.readFileSync(path.join(root, rel), 'utf8')); } catch (e) { throw new Error(`${rel}: ${e.message}`); }
+    });
     let list;
     try { list = JSON.parse(fs.readFileSync(path.join(root, LIST), 'utf8')); } catch (e) { throw new Error(`${LIST}: ${e.message}`); }
     const { verdict, lines } = judge(finds, list);
@@ -357,10 +366,13 @@ export const SELF_TEST_CASES = [
   ["const n = [`${day}T00:00:00Z`, iso.replace(/T.*$/, ''), iso.endsWith('Z') && iso.slice(0, 10)];", []],
   ["/^(\\d+)([mhdwMK])$/.exec(tf); /(\\d+)/.exec(line); const n = [`${v}K`, `0x${hex}`];", []],
   ["const big = s.startsWith('1000'), lot = /^1000/.test(s), two = c === 'AAA' || c === 'BBB', all = ['AAA', 'BBB'];", []],
+  ["s.replace(/[\\u{1F300}-\\u{1FAFF}]/gu, '');", []],
+  ["s.replace(/^\\uFEFF/, ''); s.replace(/\\u200b|\\xA0|\\cJ|\\p{Cf}/gu, ''); /(?<AAA>['\"])x\\k<AAA>/u.exec(s);", []],
+  ["declare const BUILD_ID: string; export const all = [BUILD_ID, 'x'];", []],
   ...FREE.map((rel) => ["const n = { AAA: 'BBB' }; s.replace(/^1000/, '');", [], rel]),
 ];
 /** As many checks as the self-test has today. Fewer: it checks less than it says. */
-const SELF_TEST_MIN = 46;
+const SELF_TEST_MIN = 50;
 
 export function runSelfTest({ forms = FORMS, cases = SELF_TEST_CASES } = {}) {
   const lines = [];
@@ -387,7 +399,8 @@ export function runSelfTest({ forms = FORMS, cases = SELF_TEST_CASES } = {}) {
     check('no reason', judged([{ ...entry, reason: ' ' }]), 'FAIL');
     check('a kind of another form', judged([{ ...entry, kind: 'cut' }], { ...none, cut: 1 }), 'FAIL');
     check('a list without entries', verdictOf(() => judge(finds, {}, one)), 'INDETERMINATE');
-    check('a file that does not parse', verdictOf(() => findsIn('src/a.ts', "const n = { AAA: 'BBB'")), 'threw: src/a.ts does not parse');
+    check('a file that does not parse', verdictOf(() => findsIn('src/a.ts', "const n = { AAA: 'BBB'")), 'threw: does not parse');
+    check('a class inside a class', verdictOf(() => findsIn('src/a.ts', "s.replace(/[[a-z]--[aeiou]]/v, '');")), 'threw: a class inside a class is not read: /[[a-z]--[aeiou]]/v');
     check('a root that is not there', verdictOf(() => runCheck(path.join(path.dirname(fileURLToPath(import.meta.url)), 'not-there'))), 'INDETERMINATE');
     check('the exit codes', CODES, { PASS: 0, FAIL: 1, INDETERMINATE: 3 });
   } catch (e) {

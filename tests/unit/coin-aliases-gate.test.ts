@@ -172,6 +172,7 @@ describe('other ways to type a name', () => {
     ["/^(\\d+)([A-Z]+)USDT$/g.exec(s);", ['pattern /^(\\d+)([A-Z]+)USDT$/g']],
     ["/^(\\d+)([A-Z]{2,5})$/.exec(s);", ['pattern /^(\\d+)([A-Z]{2,5})$/']],
     ["const LOT = /^1M/; LOT.exec(s);", ['pattern /^1M/']],
+    ["s.replace(/^1000(?=\\p{Lu})/u, ''); s.replace(/^\\u{31}000/u, '');", ['pattern /^1000(?=\\p{Lu})/u', 'pattern /^\\u{31}000/u']],
     ["new RegExp('^k').exec(s); RegExp('stock$', 'i').exec(s);", ['pattern /^k/', 'pattern /stock$/i']],
     ['export const LOT = /^1000/;', ['pattern /^1000/']],
     ["const n = s.endsWith('STOCK') ? s.slice(0, -5) : s;", ['slice STOCK']],
@@ -221,6 +222,20 @@ describe('what it leaves alone', () => {
   it('numbers and their units', () => {
     for (const code of ["tx.replace(/^0x/i, '');", 'const n = `${v / 1000}k ${v}1000`;', '/^(\\d+)([mhdw])$/.exec(tf);', '/^(\\d+)([MHDW])$/.exec(tf);', '/^(\\d+)([mhdwM])$/i.exec(tf);', '/(\\d+)/.exec(line);', 's.match(/^[+-]?(\\d+\\.?\\d*)([eE][+-]?\\d+)?$/);',
       'const n = `${(v / 1000).toFixed(1)}K`;', 'const n = `${score}/1000`;', 'const n = `0x${hex}`;', "const n = { 1: '2' };"]) expect(texts(code), code).toEqual([]);
+  });
+
+  it('an escape in a pattern: one sign, with all that belongs to it', () => {
+    for (const pattern of ['/[\\u{1F300}-\\u{1FAFF}]/gu', '/[\u{1F600}-\u{1F60E}]/gu', '/\\u{1F300}/gu', '/\\p{L}\\P{L}/u', '/^\\uFEFF/', '/^\\uFEFF/u', '/\\u00A0/g', '/\\xAB/g', '/\\xAB/gu', '/\\cJ/g', '/\\cJ/gu',
+      "/(?<AAA>['\"])x\\k<AAA>/", "/(?<AAA>['\"])x\\k<AAA>/u", '/[[a-z]x/', '/[[a-z]x/u', '/[\\[a-z]x/v']) expect(texts(`s.replace(${pattern}, '');`), pattern).toEqual([]);
+  });
+
+  it('a variable: it may hold another text by then', () => {
+    expect(texts("const from = 'AAA'; const n = c === from ? 'BBB' : c;")).toEqual(['choice AAA>BBB']);
+    expect(texts("let from = 'AAA'; from = next(); const n = c === from ? 'BBB' : c;")).toEqual([]);
+  });
+
+  it('a constant without a value: another file gives it one', () => {
+    for (const code of ["declare const BUILD_ID: string; export const all = [BUILD_ID, 'x'];", "declare const BUILD_ID: string; const n = { AAA: BUILD_ID, [BUILD_ID]: 'BBB' };"]) expect(texts(code), code).toEqual([]);
   });
 
   it('words, lines of text, the same text in small letters, a question without a cut, a comment', () => {
@@ -283,8 +298,10 @@ describe('what it cannot read is no PASS', () => {
   it.each<[string, Record<string, string>, RegExp]>([
     ['an empty root', {}, /src/],
     ['a src/ without code', { ...EMPTY, 'src/readme.txt': 'nothing' }, /no code/],
-    ['a .ts file that does not parse', { ...EMPTY, ...CODE, 'src/b.ts': "const n = { AAA: 'BBB'" }, /src\/b\.ts/],
-    ['a .json file that does not parse', { ...EMPTY, ...CODE, 'src/b.json': '{ "AAA": ' }, /src\/b\.json/],
+    ['a .ts file that does not parse', { ...EMPTY, ...CODE, 'src/b.ts': "const n = { AAA: 'BBB'" }, /not read: src\/b\.ts: does not parse/],
+    ['a .json file that does not parse', { ...EMPTY, ...CODE, 'src/b.json': '{ "AAA": ' }, /not read: src\/b\.json: does not parse/],
+    ['a pattern that is none', { ...EMPTY, ...CODE, 'src/b.ts': "new RegExp('(').exec(s);\n" }, /not read: src\/b\.ts: Invalid regular expression/],
+    ['a class inside a class', { ...EMPTY, ...CODE, 'src/b.ts': "new RegExp('^\\\\w\\\\d[[A-Z]--[Q]]', 'v').exec(s);\n" }, /not read: src\/b\.ts: a class inside a class is not read: \/\^\\w\\d\[\[A-Z\]--\[Q\]\]\/v/],
     ['no list', CODE, /coin-alias-baseline\.json/],
     ['a list that is no JSON', { ...CODE, 'ops/coin-alias-baseline.json': '{' }, /coin-alias-baseline\.json/],
     ['a list without entries', { ...CODE, 'ops/coin-alias-baseline.json': '{}' }, /entries/],
@@ -300,6 +317,14 @@ describe('what it cannot read is no PASS', () => {
     const rel = `src/lib/inside/planted.${ending}`;
     inTree({ ...EMPTY, ...CODE, [rel]: ending === 'json' ? '{\n  "AAA": "BBB"\n}\n' : PLANTS.property[0] }, (root) => {
       expect(failures(gate.runCheck(root))).toContainEqual(expect.stringContaining(`${rel}:2 property AAA>BBB`));
+    });
+  });
+
+  it('typescript, which no file is to blame for', { timeout: 60_000 }, () => {
+    inTree({ ...EMPTY, ...CODE, 'scripts/gate.mjs': fs.readFileSync(path.join(ROOT, 'scripts/check-coin-aliases.mjs'), 'utf8') }, (root) => {
+      const r = spawnSync(process.execPath, [path.join(fs.realpathSync(root), 'scripts/gate.mjs'), '--check'], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+      expect(r.status).toBe(3);
+      expect(r.stdout).toContain("not read: Cannot find module 'typescript'");
     });
   });
 
