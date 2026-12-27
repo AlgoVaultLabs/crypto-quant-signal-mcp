@@ -106,10 +106,10 @@ const PIECES = /\\(?:[pPu]\{[^}]*\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|c[A-Za-z]|k<
 
 /** Does a pattern take an affix off a coin's text? `by` is the method that uses it. */
 function takesOff({ source, flags, shown }, by) {
-  const tokens = source.replace(/\(\?(?:[:=!]|<[=!]|<\w+>)/g, '(').match(PIECES) ?? [], mode = flags.replace(/[^uv]/g, '');
-  if (mode === 'v' && tokens.some((t) => /^\[(?:\\.|[^[\\])*\[/.test(t))) throw new Error(`a class inside a class is not read: ${shown}`);
+  const tokens = source.replace(/\(\?(?:[:=!]|<[=!]|<\w+>)/g, '(').match(PIECES) ?? [], mode = flags.replace(/[^iuv]/g, '');
+  if (flags.includes('v') && tokens.some((t) => /^\[(?:\\.|[^[\\])*\[/.test(t))) throw new Error(`a class inside a class is not read: ${shown}`);
   if (tokens.some((t) => /^(?:[\s=:%]|\\s)$/.test(t))) return false; // it reads a line of text, no symbol
-  // A piece alone, as the pattern's own u or v reads it. A back reference (\k) takes nothing of its own.
+  // A piece alone, as the pattern's own i, u or v reads it. A back reference (\k) takes nothing of its own.
   const takes = (t, char) => /^(?:\.$|\\(?!k)[A-Za-z]|\[)/.test(t) && new RegExp(`^${t}$`, mode).test(char);
   const letters = tokens.some((t) => takes(t, 'Q')), digits = tokens.some((t) => takes(t, '7') && !takes(t, 'Q'));
   const words = tokens.flatMap((t) => (/^\[[A-Za-z]+\]$/.test(t) ? [...t.slice(1, -1)] : [t]));
@@ -356,6 +356,7 @@ export const SELF_TEST_CASES = [
   ["s.replace(/^1000/, ''); s.replace('1000', ''); s.replace(/stock$/i, '');", ['pattern /^1000/', 'pattern 1000', 'pattern /stock$/i']],
   ["const LOT = /^(?:1M|k)(.+)$/; LOT.exec(s); s.match(/^(\\d+)([A-Z]+)$/);", ['pattern /^(?:1M|k)(.+)$/', 'pattern /^(\\d+)([A-Z]+)$/']],
   ["s.replace(/^\\d+/, ''); export const P = /^1000/;", ['pattern /^\\d+/', 'pattern /^1000/']],
+  ["/^([a-z0-9]+)STOCK$/i.exec(s);", ['pattern /^([a-z0-9]+)STOCK$/i']],
   ["const n = s.startsWith('1000') ? s.slice(4) : s;", ['slice 1000']],
   ["const n = s.endsWith('STOCK') || /^k[A-Z]/.test(s) ? s.slice(1) : s;", ['slice STOCK', 'slice /^k[A-Z]/']],
   ["const n = [`1000${c}USDT`, 'k' + c, `${c}STOCK`];", ['glue 1000…', 'glue k…', 'glue …STOCK']],
@@ -372,7 +373,7 @@ export const SELF_TEST_CASES = [
   ...FREE.map((rel) => ["const n = { AAA: 'BBB' }; s.replace(/^1000/, '');", [], rel]),
 ];
 /** As many checks as the self-test has today. Fewer: it checks less than it says. */
-const SELF_TEST_MIN = 50;
+const SELF_TEST_MIN = 51;
 
 export function runSelfTest({ forms = FORMS, cases = SELF_TEST_CASES } = {}) {
   const lines = [];
