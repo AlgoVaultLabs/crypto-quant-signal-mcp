@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 // @ts-expect-error — plain .mjs gate module, no type declarations
 import * as gate from '../../scripts/check-coin-aliases.mjs';
 import { OLD_KINDS } from '../../src/lib/old-coin-names.js';
@@ -17,6 +17,10 @@ import { OLD_KINDS } from '../../src/lib/old-coin-names.js';
 interface Find { form: string; file: string; line: number; text: string }
 interface Answer { verdict: 'PASS' | 'FAIL' | 'INDETERMINATE'; lines: string[]; finds?: Find[] }
 interface Entry { file: string; kind: string; form: string; texts: string[]; reason: string }
+
+// Every test here blocks the worker. One macrotask turn per test lets it read vitest's RPC replies; without one for 60 s the
+// run ends "Timeout calling onTaskUpdate" with every test green (measured in worktree-reclaim.test.ts).
+afterEach(() => new Promise<void>((done) => { setImmediate(done); }));
 
 const ROOT = process.cwd();
 const ADVICE = /exchange's own text.*hourly job names it by price/;
