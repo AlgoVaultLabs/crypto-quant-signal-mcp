@@ -4204,12 +4204,15 @@
       "criticality": "load-bearing",
       "schedule": null,
       "invoked_by": "called-by:owed-read-runner",
-      "install_state": "pending",
-      "pending_since": "2026-12-26",
+      "install_state": "installed",
       "sha256": "2d96bfb8be21528d430ab32f3ada462818ff63820c4573271091d012d9864c81",
       "alert_ids": [],
       "owner_wave": "OPS-COIN-NAMES-W7",
-      "notes": "Registry id coin-names-30d (arc ARC-COIN-NAMES, T6). Did the coin names hold for the 30 days after the daily check was installed? It reads that check's records (/var/lib/algovault-monitoring/coin-name-check.jsonl; COIN_NAME_CHECK_RECORDS replaces the file) and fetches nothing. FAIL = a record counts a code that went out (codes_sent), a contract its name does not reach (out_of_reach) or a name on the wrong asset (wrong_asset), whatever its verdict. PASS = none does, 27 or more UTC days have a PASS record, and the newest record of the file has excused 0; one with anything in `unread` proves no 0, so the next daily record decides. Else INDETERMINATE, also for a single line that is no record. The bar lives here; a registry row carrying any anchor but install_at is refused. Self-test floor 55; tests/unit/owed-read-coin-names-30d.test.ts runs it, and on lines the shipped coin-name-check.sh wrote. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row and the test that reads it, then move this file aside; its marker stays as evidence."
+      "notes": "Registry id coin-names-30d (arc ARC-COIN-NAMES, T6). Did the coin names hold for the 30 days after the daily check was installed? It reads that check's records (/var/lib/algovault-monitoring/coin-name-check.jsonl; COIN_NAME_CHECK_RECORDS replaces the file) and fetches nothing. FAIL = a record counts a code that went out (codes_sent), a contract its name does not reach (out_of_reach) or a name on the wrong asset (wrong_asset), whatever its verdict. PASS = none does, 27 or more UTC days have a PASS record, and the newest record of the file has excused 0; one with anything in `unread` proves no 0, so the next daily record decides. Else INDETERMINATE, also for a single line that is no record. The bar lives here; a registry row carrying any anchor but install_at is refused. Self-test floor 55; tests/unit/owed-read-coin-names-30d.test.ts runs it, and on lines the shipped coin-name-check.sh wrote. Stdlib only. It pages nothing itself: the runner owns OWED_READ_FAIL. Rollback = delete the registry row and the test that reads it, then move this file aside; its marker stays as evidence.",
+      "first_install": {
+        "at": "20261227T055450Z",
+        "by": "ops/scripts/install-monitoring-artifact.sh"
+      }
     },
     {
       "id": "owed-read-tg-check-60d",
