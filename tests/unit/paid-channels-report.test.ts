@@ -135,6 +135,9 @@ const onOkx = (tool: string): Service => {
   const { endpoint, serviceName, fee, serviceDescription } = okxListing(tool)!;
   return { endpoint, name: serviceName, price: fee, description: serviceDescription };
 };
+/** What the one item of its kind says, or the first of several. */
+const anotherOnOkx = (what: string, tool: string) => `okx.ai shows another ${what} for ${tool}. First compare it with what OKX stores `
+  + `(onchainos agent service-list --agent-id 3417 --page-size 10). Submit our record "${okxListing(tool)!.serviceName}" again only if that differs too.`;
 type PaidChannelsRecordFacts = Omit<PaidChannelsRecord, 'verdict' | 'unread' | 'gaps' | 'actions'>;
 
 /** A page as okx.ai writes it: its data is JSON inside a quoted string. */
@@ -495,13 +498,13 @@ describe('AC1.3 — the okx.ai page', () => {
     expect(record!.okx_state).toBe('listed');
     // The page's names and texts are made up; its prices are ours.
     expect(record!.okx).toEqual(each(OKX_TOOLS, (tool) => (
-      inPage.includes(tool) ? { listed: true, differs: ['name', 'text'] } : { listed: false, differs: null })));
+      inPage.includes(tool) ? { listed: true, differs: ['name'] } : { listed: false, differs: null })));
     // The page keeps the characters JSON forbids, at both levels, or this proves nothing.
     expect(LISTED_PAGE).toMatch(/one coin\.\n/);
     expect(LISTED_PAGE).toMatch(/coins at once\.\\t/);
   });
 
-  it('knows our own words and price, however the page breaks a line or writes a number', async () => {
+  it('knows our own name and price, however the page breaks a line or writes a number', async () => {
     for (const service of site.services) {
       service.name = `${service.name} `;
       service.price = Number(service.price).toFixed(6);
@@ -595,23 +598,33 @@ describe('what the sites say of a listing', () => {
     expect((await run()).record).toMatchObject({ verdict: 'INDETERMINATE', unread: ['circle'], circle: null });
   });
 
-  it('okx.ai: another name, another price, another text than our record has, or none of them', async () => {
-    const [a, b, c, d] = OKX_TOOLS as [string, string, string, string];
+  it('okx.ai: tells our descriptions in its own words, and that is no difference', async () => {
+    for (const service of site.services) service.description = `In other words, ${service.description!.slice(0, 60)}`;
+    const r = await run();
+    expect(r).toMatchObject(PASS);
+    expect(r.record).toMatchObject({ okx: each(OKX_TOOLS, () => ({ listed: true, differs: [] })), gaps: [], actions: [] });
+  });
+
+  it('okx.ai: another name, another price, or neither of ours', async () => {
+    const [a, b, c] = OKX_TOOLS as [string, string, string];
     site.services[0]!.name = `The ${site.services[0]!.name}`;
     site.services[1]!.price = '0.5';
-    site.services[2]!.description = site.services[2]!.description!.replace('.', ';');
-    site.services[3] = { endpoint: okxRoute(d) };
+    site.services[2] = { endpoint: okxRoute(c) };
     const r = await run();
     expect(r).toMatchObject(PASS); // a listing gap is never a FAIL
     expect(r.record!.okx).toEqual({
       ...good.okx,
       [a]: { listed: true, differs: ['name'] },
       [b]: { listed: true, differs: ['price'] },
-      [c]: { listed: true, differs: ['text'] },
-      [d]: { listed: true, differs: ['name', 'price', 'text'] },
+      [c]: { listed: true, differs: ['name', 'price'] },
     });
-    expect(r.record!.gaps).toEqual([`okx.ai differs from our record of ${a} (name), ${b} (price), ${c} (text), ${d} (name, price, text).`]);
-    expect(keys(r.record!)).toEqual([a, b, c, d].map((tool) => `text:okx:${tool}`));
+    expect(r.record!.gaps).toEqual([`okx.ai differs from our record of ${a} (name), ${b} (price), ${c} (name, price).`]);
+    // Of several only the first says how, as with every other kind.
+    expect(r.record!.actions).toEqual([
+      { key: `text:okx:${a}`, say: anotherOnOkx('name', a) },
+      { key: `text:okx:${b}`, say: `okx.ai shows another price for ${b}. Do the same for "${okxListing(b)!.serviceName}".` },
+      { key: `text:okx:${c}`, say: `okx.ai shows another name and price for ${c}. Do the same for "${okxListing(c)!.serviceName}".` },
+    ]);
   });
 
   const instead = (pathname: string, body: object) => { fault = (url) => (url.pathname === `${BAZAAR}/${pathname}` ? Response.json(body) : undefined); };
@@ -673,14 +686,12 @@ describe('AC1.4 — each page key, where it fires and where it does not', () => 
   });
 
   it.each([
-    ['name', { name: 'Another Service' }], ['price', { price: '0.5' }], ['text', { description: 'Says nothing.' }],
-  ])('text:okx: while okx.ai shows another %s, and it says which record to submit again', async (what, change) => {
+    ['name', { name: 'Another Service' }], ['price', { price: '0.5' }], ['name and price', { name: 'Another Service', price: '0.5' }],
+  ])('text:okx: while okx.ai shows another %s, and it says what to compare before our record is submitted again', async (what, change) => {
     const service = site.services.find((s) => s.endpoint === okxRoute(TOOL))!;
     Object.assign(service, change);
     const record = await runAfter([]);
-    expect(record.actions).toEqual([{
-      key: `text:okx:${TOOL}`, say: `okx.ai shows another ${what} for ${TOOL}. Submit our record of it, "Market Regime Read", to OKX again.`,
-    }]);
+    expect(record.actions).toEqual([{ key: `text:okx:${TOOL}`, say: anotherOnOkx(what, TOOL) }]);
     Object.assign(service, onOkx(TOOL));
     expect(keys(await runAfter([{ ...earlier(1), actions: record.actions }]))).toEqual([]);
   });
@@ -689,8 +700,9 @@ describe('AC1.4 — each page key, where it fires and where it does not', () => 
     const before = (listing: object) => (r: PaidChannelsRecord) => { Object.assign(r, { okx: each(OKX_TOOLS, () => listing) }); };
     const listed = before({ listed: true, price_ok: false, missing: ['coin'] });
     const absent = before({ listed: false, price_ok: null, missing: null });
+    const reworded = before({ listed: true, differs: ['name', 'price', 'text'] }); // while the text was compared too
     // What was wrong on that day is no news of today.
-    expect((await runAfter([earlier(2, listed), earlier(1, listed)]))).toMatchObject({ gaps: [], actions: [] });
+    for (const day of [listed, reworded]) expect(await runAfter([earlier(2, day), earlier(1, day)])).toMatchObject({ gaps: [], actions: [] });
     site.services = [];
     const lost = OKX_TOOLS.map((tool) => `lost:okx:${tool}`);
     expect(keys(await runAfter([earlier(1, listed)]))).toEqual([]);
@@ -923,17 +935,16 @@ describe('--self-test', () => {
     expect(lib.selfTest(lib.judge)).toEqual([]);
   });
 
-  it('fails when okx.ai can change one thing unseen, or our own record looks like a change', () => {
+  it('fails when okx.ai can change our name or price unseen, when its own words count, or when our own record looks like a change', () => {
     type Compared = NonNullable<Parameters<typeof lib.selfTest>[1]>;
     const right: Compared = (shown, ours) => {
       const differs: ReturnType<Compared> = [];
       if (shown.name !== ours.serviceName) differs.push('name');
       if (shown.price !== ours.fee) differs.push('price');
-      if (shown.description !== ours.serviceDescription) differs.push('text');
       return differs;
     };
     expect(lib.selfTest(lib.judge, right)).toEqual([]);
-    for (const part of ['name', 'price', 'text'] as const) {
+    for (const part of ['name', 'price'] as const) {
       expect(lib.selfTest(lib.judge, (...args) => right(...args).filter((p) => p !== part)), part).toEqual([expect.stringContaining('text:okx')]);
       expect(lib.selfTest(lib.judge, (...args) => [...right(...args), part]).length, part).toBeGreaterThan(0);
       const blind: typeof lib.judge = ({ facts, ...found }, history) => {
@@ -942,6 +953,10 @@ describe('--self-test', () => {
       };
       expect(lib.selfTest(blind), part).toEqual([expect.stringContaining('text:okx')]);
     }
+    // The text compared again, as it was until okx.ai listed us: only the day with another text may see it.
+    const withText = ((shown: { description?: string }, ours) => (
+      [...right(shown, ours), ...(shown.description === ours.serviceDescription ? [] : ['text'])])) as Compared;
+    expect(lib.selfTest(lib.judge, withText)).toEqual(['planted PASS, it said PASS text:okx:get_trade_call']);
   });
 
   it.each([

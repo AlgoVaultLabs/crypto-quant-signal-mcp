@@ -39,8 +39,8 @@ interface CoinbaseListing {
   listed: boolean; in_search: boolean; text: 'same' | 'stale' | 'none'; price_ok: boolean | null;
   paid_days_ago: number | null; checker: 'valid' | 'refused';
 }
-/** `differs`: what is not as our record of the tool has it. Older records have `price_ok` and `missing` instead. */
-interface OkxShown { listed: boolean; differs: Array<'name' | 'price' | 'text'> | null }
+/** `differs`: what is not as our record of the tool has it. Older records can name `text` too, or have `price_ok` and `missing` instead. */
+interface OkxShown { listed: boolean; differs: Array<'name' | 'price'> | null }
 type OkxState = 'listed' | 'review' | 'absent';
 
 /** What a person is paged for. The key says which thing, never how many or how much, so that it holds still. */
@@ -318,7 +318,7 @@ async function readCircle(offers: Offers, limits: Limits): Promise<Record<string
   }));
 }
 
-interface Service { endpoint?: string; name?: string; price?: string; description?: string }
+interface Service { endpoint?: string; name?: string; price?: string }
 
 interface Agent { state: OkxState; services?: List<Service> }
 
@@ -339,16 +339,15 @@ async function readOkx(limits: Limits): Promise<{ state: OkxState; tools: Record
   };
 }
 
-/** What a service on okx.ai shows otherwise than our record. Where a page breaks its lines is its own affair. */
+/** What a service on okx.ai shows otherwise than our record. Its description is left out: the page tells that in OKX's own words. */
 function differing(shown: Service, ours: OkxListing): NonNullable<OkxShown['differs']> {
   const words = (text: string | undefined): string => String(text ?? '').replace(/\s+/g, ' ').trim();
   const usd = (price: string | undefined): number => Math.round(Number(price) * 1e6);
   const same = {
     name: words(shown.name) === words(ours.serviceName),
     price: usd(shown.price) === usd(ours.fee),
-    text: words(shown.description) === words(ours.serviceDescription),
   };
-  return (['name', 'price', 'text'] as const).filter((part) => !same[part]);
+  return (['name', 'price'] as const).filter((part) => !same[part]);
 }
 
 /** Our agent on its page, which a script draws later from data the page carries: JSON inside a quoted string. */
@@ -487,10 +486,14 @@ function actionsFor(facts: Facts, history: PaidChannelsRecord[]): Action[] {
     ...(okx ? [
       ...gone('lost:okx', okx, (r, tool) => (r.okx_state === 'review' ? 'review' : r.okx?.[tool]?.listed),
         (tool) => `okx.ai no longer lists ${tool}. Log in to OKX, read why, and submit it again.`),
-      ...Object.entries(okx).filter(([, { differs }]) => differs?.length).map(([tool, { differs }]): Action => ({
-        key: `text:okx:${tool}`,
-        say: `okx.ai shows another ${differs!.join(' and ')} for ${tool}. Submit our record of it, "${okxListing(tool)!.serviceName}", to OKX again.`,
-      })),
+      // Its name or its price. The key was named when the text counted too, and the host knows it by that name.
+      ...Object.entries(okx).filter(([, { differs }]) => differs?.length).map(([tool, { differs }], i): Action => {
+        const record = `"${okxListing(tool)!.serviceName}"`;
+        const todo = i > 0 ? `Do the same for ${record}.`
+          : `First compare it with what OKX stores (onchainos agent service-list --agent-id ${AGENT} --page-size 10). `
+            + `Submit our record ${record} again only if that differs too.`;
+        return { key: `text:okx:${tool}`, say: `okx.ai shows another ${differs!.join(' and ')} for ${tool}. ${todo}` };
+      }),
     ] : kept(1, 'okx')),
   ];
 }
@@ -499,10 +502,12 @@ function actionsFor(facts: Facts, history: PaidChannelsRecord[]): Action[] {
 export function selfTest(judged: typeof judge, compared: typeof differing = differing): string[] {
   const TOOL = 'get_trade_call';
   const ours = okxListing(TOOL)!;
-  /** Our service as okx.ai shows it, our record of it but for what is planted. */
-  const shown = (planted: Service = {}): OkxShown => ({
-    listed: true, differs: compared({ name: ours.serviceName, price: ours.fee, description: ours.serviceDescription, ...planted }, ours),
-  });
+  /** Our service as okx.ai shows it, our record of it but for what is planted. Its description is there to be ignored. */
+  type OnPage = Service & { description?: string };
+  const shown = (planted: OnPage = {}): OkxShown => {
+    const service: OnPage = { name: ours.serviceName, price: ours.fee, description: ours.serviceDescription, ...planted };
+    return { listed: true, differs: compared(service, ours) };
+  };
   type Change = (f: Facts) => void;
   const day = (n: number, change: Change): Facts => {
     const facts: Facts = {
@@ -518,7 +523,7 @@ export function selfTest(judged: typeof judge, compared: typeof differing = diff
   const offCoinbase: Change = (f) => { f.coinbase![TOOL]!.listed = false; };
   const offOkx: Change = (f) => { f.okx![TOOL]!.listed = false; };
   const differs: Change = (f) => { f.ledger.left = [{ rail: RAIL_BASE_USDC, names: ['EXTRA'] }]; };
-  const onOkx = (planted: Service): Change => (f) => { f.okx![TOOL] = shown(planted); };
+  const onOkx = (planted: OnPage): Change => (f) => { f.okx![TOOL] = shown(planted); };
   const planted: Array<{ want: string; today: Change; yesterday?: Change; silent?: string }> = [
     { want: 'PASS', today: well },
     { want: 'PASS', today: offCoinbase },
@@ -529,7 +534,7 @@ export function selfTest(judged: typeof judge, compared: typeof differing = diff
     { want: 'PASS', ...twice((f) => { offOkx(f); f.okx_state = 'review'; }) },
     { want: `PASS text:okx:${TOOL}`, today: onOkx({ name: 'Another name' }) },
     { want: `PASS text:okx:${TOOL}`, today: onOkx({ price: '0.5' }) },
-    { want: `PASS text:okx:${TOOL}`, today: onOkx({ description: 'Another text.' }) },
+    { want: 'PASS', today: onOkx({ description: 'Another text.' }) },
     { want: `FAIL ledger:${RAIL_BASE_USDC}`, today: differs },
     { want: `FAIL ledger:${RAIL_BASE_USDC}`, today: differs, silent: 'circle' },
     { want: `PASS unrecorded:${RAIL_BASE_USDC}`, today: well, yesterday: (f) => { f.ledger.added = { [RAIL_BASE_USDC]: 1 }; } },
