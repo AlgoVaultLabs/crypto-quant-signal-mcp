@@ -5,7 +5,7 @@
 # It runs dist/scripts/paid-channels-report.js in the app container, keeps the record, and pages what a person must act
 # on. The script judges. This file only adds what the script cannot say: that a run gave no record.
 #
-# Schedule: 43 7 * * * (UTC). A run takes about 50 s. One that a deploy or a reboot cuts short loses nothing: each row
+# Schedule: 43 7 * * * (UTC). A run takes about 80 s. One that a deploy or a reboot cuts short loses nothing: each row
 # it corrects in the payments table is a write of its own, and the next run does the rest.
 #
 # Each run leaves one line in each of two files on this host:
