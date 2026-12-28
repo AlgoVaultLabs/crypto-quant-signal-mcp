@@ -11,6 +11,10 @@
  * `problem`, and a caller that sees one answers INDETERMINATE: "we could not look" must never read as
  * "nobody paid".
  *
+ * THE PAST IS ASKED FOR BY BLOCK HASH. Asked by number for a balance two weeks back, Base's public node gave
+ * today's in 21 of 140 well-formed answers; asked by the block's hash, in none of 140 (2026-12-28). A hash it
+ * does not know is an error, and an error is asked again.
+ *
  * A NEW RAIL IS NOT A BRANCH HERE. The channels are what our live 402s offer, and `railForRequirement` names
  * them. A rail on a new chain needs one row in `NODES`; until it has one the reading is INDETERMINATE.
  *
@@ -242,21 +246,33 @@ const SINCE_MARGIN = 60 * MINUTE;
  */
 async function readChain(channel: Channel, node: Endpoint, period: Period): Promise<ChannelRecord> {
   const { asset, payTo, rail } = channel;
-  const rpc = <T>(method: string, params: unknown[]): Promise<T> =>
+  const rpc = <T>(method: string, params: unknown[], check?: (result: T) => void): Promise<T> =>
     node.ask(method, node.url, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }, async (res) => {
       const body = (await res.json().catch(() => null)) as { result?: T | null; error?: { code?: number } } | null;
       if (body?.result == null) throw new NoAnswer(`HTTP ${res.status}, ${body?.error ? `error ${body.error.code}` : 'no result'}`);
+      check?.(body.result);
       return body.result;
     });
-  const block = async (tag: string) => {
-    const { number, timestamp } = await rpc<{ number: string; timestamp: string }>('eth_getBlockByNumber', [tag, false]);
-    return { number: Number(number), time: Number(timestamp) * 1000 };
+  interface Block { number: number; hash: string; time: number }
+  /** What is asked about a block's state rests on this hash, so another block is no answer. */
+  const readBlock = async (tag: string): Promise<Block> => {
+    const { number, hash, timestamp } = await rpc<{ number: string; hash: string; timestamp: string }>('eth_getBlockByNumber', [tag, false], (b) => {
+      if (tag !== 'latest' && Number(b.number) !== Number(tag)) throw new NoAnswer(`block ${Number(b.number)} in place of ${Number(tag)}`);
+    });
+    return { number: Number(number), hash, time: Number(timestamp) * 1000 };
   };
+  const blocksRead = new Map<string, Promise<Block>>();
+  /** Each block is asked for once in a reading. */
+  const block = (tag: string): Promise<Block> => {
+    if (!blocksRead.has(tag)) blocksRead.set(tag, readBlock(tag));
+    return blocksRead.get(tag)!;
+  };
+  const byHash = async (n: number): Promise<{ blockHash: string }> => ({ blockHash: (await block(hex(n))).hash });
   const balance = async (n: number): Promise<bigint> => {
-    const held = await rpc<string>('eth_call', [{ to: asset, data: `${BALANCE_OF}${payTo.slice(2).padStart(64, '0')}` }, hex(n)]);
+    const held = await rpc<string>('eth_call', [{ to: asset, data: `${BALANCE_OF}${payTo.slice(2).padStart(64, '0')}` }, await byHash(n)]);
     return held === '0x' ? 0n : BigInt(held); // before the coin existed
   };
-  const sent = async (n: number): Promise<number> => Number(await rpc<string>('eth_getTransactionCount', [payTo, hex(n)]));
+  const sent = async (n: number): Promise<number> => Number(await rpc<string>('eth_getTransactionCount', [payTo, await byHash(n)]));
   interface State { balance: bigint; sent: number }
   const state = async (n: number): Promise<State> => {
     const [b, s] = await Promise.all([balance(n), sent(n)]);

@@ -50,6 +50,8 @@ class Chain {
   skew = { from: Infinity, to: Infinity, by: 0 };
   /** Both real coins log the authorization first. The standard does not say they must. */
   authorizationFirst = true;
+  /** Whether a question that names its block by number is answered about the newest block instead. */
+  mixedUp: (method: string, block: number) => boolean = () => false;
 
   constructor(readonly rail: string, readonly network: string, readonly coinName: string, readonly coin: string, readonly payTo: string) {}
 
@@ -84,22 +86,37 @@ class Chain {
     return moved + (block >= this.skew.from && block < this.skew.to ? this.skew.by : 0);
   }
 
+  hash(block: number): string {
+    return `${this.coin}${block.toString(16).padStart(24, '0')}`;
+  }
+
+  /** The block a question is about, or `undefined` for a hash that no block here has. */
+  named(tag: unknown): number | undefined {
+    if (typeof tag === 'string') return tag === 'latest' ? this.head : Number(tag);
+    const { blockHash } = tag as { blockHash: string };
+    const block = Number(`0x${blockHash.slice(42)}`);
+    return blockHash === this.hash(block) ? block : undefined;
+  }
+
+  /** `undefined` when it does not know the block. */
   answer(method: string, params: unknown[]): unknown {
-    const at = (tag: unknown) => (tag === 'latest' ? this.head : Number(tag));
+    const tag = params[['eth_getBlockByNumber', 'eth_getBlockReceipts'].includes(method) ? 0 : 1];
+    const block = typeof tag === 'string' && this.mixedUp(method, Number(tag)) ? this.head : this.named(tag);
+    if (block === undefined) return undefined;
+    if (method === 'eth_getBlockReceipts') return this.receipts(block);
     if (method === 'eth_getBlockByNumber') {
-      return { number: hex(at(params[0])), timestamp: hex(this.time(at(params[0])) / SECOND) };
+      return { number: hex(block), hash: this.hash(block), timestamp: hex(this.time(block) / SECOND) };
     }
     if (method === 'eth_call') {
       const { to, data } = params[0] as { to: string; data: string };
       expect([to.toLowerCase(), data]).toEqual([this.coin, `0x70a08231${word(this.payTo).slice(2)}`]);
-      return at(params[1]) < 10 ? '0x' : hex(this.balance(at(params[1]))); // the coin was deployed in block 10
+      return block < 10 ? '0x' : hex(this.balance(block)); // the coin was deployed in block 10
     }
     if (method === 'eth_getTransactionCount') {
       expect(String(params[0]).toLowerCase()).toBe(this.payTo);
-      const own = this.moves.filter((m) => m.from === this.payTo && !m.nonce && m.block <= at(params[1]));
+      const own = this.moves.filter((m) => m.from === this.payTo && !m.nonce && m.block <= block);
       return hex(new Set(own.map((m) => m.tx)).size);
     }
-    if (method === 'eth_getBlockReceipts') return this.receipts(at(params[0]));
     throw new Error(`the fake node was asked for ${method}`);
   }
 
@@ -179,6 +196,9 @@ const mixed = (address: string) => address.toUpperCase().replace('0X', '0x');
 const accept = (c: { network: string; payTo: string }, name: string, asset = wallet(0xee)) =>
   ({ scheme: 'exact', network: c.network, asset: mixed(asset), amount: '20000', payTo: mixed(c.payTo), extra: { name, version: '2' } });
 
+/** How Base's public node refuses a hash it does not know. */
+const unknownBlock = () => Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32001, message: 'block not found' } });
+
 async function world(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input));
   const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -186,8 +206,8 @@ async function world(input: string | URL | Request, init?: RequestInit): Promise
   const broken = fault({ host: url.host, path: url.pathname, method: body.method, params: body.params ?? [] });
   if (broken) return broken;
   if (url.host === 'mainnet.base.org' || url.host === 'rpc.xlayer.tech') {
-    const chain = url.host === 'mainnet.base.org' ? base : xlayer;
-    return Response.json({ jsonrpc: '2.0', id: body.id, result: chain.answer(body.method, body.params) });
+    const result = (url.host === 'mainnet.base.org' ? base : xlayer).answer(body.method, body.params);
+    return result === undefined ? unknownBlock() : Response.json({ jsonrpc: '2.0', id: body.id, result });
   }
   if (url.host === 'gateway-api.circle.com') {
     if (url.pathname === '/v1/x402/transfers') return circle.list(url);
@@ -353,11 +373,34 @@ describe('AC2.1 — what the channels say', () => {
     expect(listed(r.json)).toEqual([...paid.slice(0, 4), ...two, ...paid.slice(4)]);
   });
 
+  // Base's public node does this: the figures are at the top of x402-channel-record.ts.
+  it.each([2, 3, 7])('gives every payment when a node that is asked by number tells of today for one block in %i', async (oneIn) => {
+    // This one was paid out again in full, so that only our transaction count tells that anything happened.
+    const spent = base.pay(25 * DAY, 0x7b, OUTSIDE, 50_000);
+    base.move(22 * DAY, { tx: txHash(0x7c), from: base.payTo, to: OUTSIDE, value: 50_000 });
+    for (const chain of [base, xlayer]) {
+      chain.mixedUp = (method, block) => ['eth_call', 'eth_getTransactionCount'].includes(method) && block % oneIn === 0;
+    }
+    const r = await run('--channels-only', '--json');
+    expect(r.json.problems).toEqual([]);
+    expect(r).toMatchObject(PASS);
+    expect(listed(r.json)).toEqual([paid[0], spent, ...paid.slice(1)]);
+    expect(r.json.rails['base-usdc'].balance).toEqual({ opening: 0, in: 80_000, out: 50_000, closing: 30_000 });
+  });
+
   it('`--since` reads the window alone, whatever the block time was', async () => {
     const r = await run('--channels-only', '--json', '--since', new Date(NOW - 7 * DAY).toISOString());
     expect(r).toMatchObject(PASS);
     expect(listed(r.json)).toEqual(paid.slice(3));
     expect(r.json.rails['base-usdc'].balance.opening).toBe(20_000);
+  });
+
+  it('asks a node for no block twice', async () => {
+    const blocks: string[] = [];
+    fault = (a) => { if (a.method === 'eth_getBlockByNumber') blocks.push(`${a.host} ${a.params[0]}`); return undefined; };
+    expect(await run('--channels-only', '--since', new Date(NOW - 7 * DAY).toISOString())).toMatchObject(PASS);
+    expect(blocks.length).toBeGreaterThan(30);
+    expect(blocks.filter((b, i) => blocks.indexOf(b) !== i)).toEqual([]);
   });
 
   it('takes the addresses from the config when this host has it, and asks no 402', async () => {
@@ -469,6 +512,7 @@ describe('AC2.2 — each difference by its name', () => {
 
 describe('AC2.2 — what was not read in full is never a finding', () => {
   const down = () => new Response('upstream is down', { status: 503 });
+  const byHash = (a: { params: unknown[] }) => JSON.stringify(a.params).includes('"blockHash"');
   const cut: Array<[string, RegExp, () => unknown]> = [
     ['a chain whose sum is off by 1', /base-usdc: block \d+ does not add up/, () => { base.skew = { from: 4000, to: Infinity, by: 1 }; }],
     ['a balance that strays by 1 and comes back', /xlayer-usdt0: block \d+ does not add up/, () => { xlayer.skew = { from: 4000, to: 5000, by: 1 }; }],
@@ -480,6 +524,9 @@ describe('AC2.2 — what was not read in full is never a finding', () => {
     ['a dead node', /rpc\.xlayer\.tech eth_getBlockByNumber: HTTP 503/, () => { fault = (a) => (a.host === 'rpc.xlayer.tech' ? down() : undefined); }],
     ['a node that refuses one block', /eth_getBlockReceipts: HTTP 429, error -32011/, () => { fault = (a) => (a.host === 'mainnet.base.org' && a.method === 'eth_getBlockReceipts' ? Response.json({ error: { code: -32011 } }, { status: 429 }) : undefined); }],
     ['a node without the past', /does not remember block 1/, () => { base.answer = (m, p) => (m === 'eth_call' ? hex(30_000) : Chain.prototype.answer.call(base, m, p)); }],
+    ['a node that knows no balance by hash', /xlayer-usdt0: rpc\.xlayer\.tech eth_call: HTTP 200, error -32001/, () => { fault = (a) => (a.host === 'rpc.xlayer.tech' && a.method === 'eth_call' && byHash(a) ? unknownBlock() : undefined); }],
+    ['one wrong balance, asked for by hash', /base-usdc: block \d+ does not add up: 20000 \+ 0 in − 0 out is not 30000/, () => { let wrong = 0; fault = (a) => (a.host === 'mainnet.base.org' && byHash(a) && base.answer(a.method!, a.params) === hex(20_000) && wrong++ === 0 ? Response.json({ result: hex(30_000) }) : undefined); }],
+    ['a node that gives its newest block, whichever is asked for', /base-usdc: mainnet\.base\.org eth_getBlockByNumber: block 6000 in place of \d+/, () => { base.mixedUp = (m) => m === 'eth_getBlockByNumber'; }],
     ['a node that is behind', /is behind: its newest block is from/, () => { xlayer.head = xlayer.blockAt(NOW - 30 * MINUTE); }],
     ['a 402 on a rail the ledger cannot name', /offers Another Dollar on eip155:196/, () => { offers['/a2mcp/get_trade_call']!.push(accept(xlayer, 'Another Dollar')); }],
     ['a 402 that is not one', /HTTP 200, not a 402/, () => { fault = (a) => (a.path === '/x402/get_trade_signal' ? Response.json({ accepts: offers[a.path] }) : undefined); }],
@@ -496,36 +543,47 @@ describe('AC2.2 — what was not read in full is never a finding', () => {
     expect(r).toMatchObject(INDETERMINATE);
     expect(r.json.differences).toBeNull();
     expect(r.json.problems.join('\n')).toMatch(why);
+    // What was not read has no figure, least of all a 0.
+    const unread = Object.keys(r.json.rails).filter((rail) => r.json.problems.some((p: string) => p.startsWith(`${rail}: `)));
+    for (const rail of unread) expect(r.json.rails[rail], rail).toMatchObject({ channel: null, balance: null });
     await db.closeDbAsync();
     vi.stubEnv('PERFORMANCE_DB_PATH', path.join(dir, 'ledger.db'));
     expect(await ledger()).toEqual(inOrder([rows[2]!, rows[3]!]));
   });
 
-  it('an endpoint that fails once is asked again', async () => {
+  type Ask = Parameters<typeof fault>[0];
+  const once: Array<[string, (a: Ask) => boolean, () => Response]> = [
+    ['fails', () => true, down],
+    ['does not know a hash', byHash, unknownBlock],
+    ['gives another block than the one asked for', (a) => a.method === 'eth_getBlockByNumber' && a.params[0] !== 'latest', () => Response.json({ result: base.answer('eth_getBlockByNumber', ['latest']) })],
+  ];
+  it.each(once)('an endpoint that %s once is asked again', async (_what, about, wrong) => {
     const failed = new Set<string>();
     fault = (a) => {
       const ask = JSON.stringify(a);
-      if (failed.has(ask)) return undefined;
+      if (!about(a) || failed.has(ask)) return undefined;
       failed.add(ask);
-      return down();
+      return wrong();
     };
     const r = await run('--channels-only', '--json');
+    expect(r.json.problems).toEqual([]);
     expect(r).toMatchObject(PASS);
     expect(listed(r.json)).toEqual(paid);
     expect(failed.size).toBeGreaterThan(50);
   });
 
   it('an endpoint that was given up is not asked again', async () => {
-    let refused: unknown;
+    let refused = '';
     const calls: string[] = [];
     fault = (a) => {
       if (a.host !== 'mainnet.base.org' || a.method !== 'eth_call') return undefined;
-      if (calls.push(String(a.params[1])) === 8) refused = a.params[1]; // half way: two halves are searched at once
-      return a.params[1] === refused ? down() : undefined;
+      const block = JSON.stringify(a.params[1]);
+      if (calls.push(block) === 8) refused = block; // half way: two halves are searched at once
+      return block === refused ? down() : undefined;
     };
     expect(await run('--channels-only')).toMatchObject(INDETERMINATE);
     // One more can already be on its way when the last attempt fails.
-    expect(calls.length - 1 - calls.lastIndexOf(String(refused))).toBeLessThanOrEqual(1);
+    expect(calls.length - 1 - calls.lastIndexOf(refused)).toBeLessThanOrEqual(1);
   });
 
   it('names a failing node by its host: its address can hold a key', async () => {

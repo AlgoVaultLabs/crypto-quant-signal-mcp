@@ -75,8 +75,11 @@ class Chain {
   }
 
   answer(method: string, params: unknown[]): unknown {
-    const at = (tag: unknown) => (tag === 'latest' ? 1936 : Number(tag));
-    if (method === 'eth_getBlockByNumber') return { number: hex(at(params[0])), timestamp: hex(this.time(at(params[0])) / SECOND) };
+    // Here a block's hash is its number, written out to 64 digits.
+    const at = (tag: unknown) => (tag === 'latest' ? 1936 : Number((tag as { blockHash?: string }).blockHash ?? tag));
+    if (method === 'eth_getBlockByNumber') {
+      return { number: hex(at(params[0])), hash: word(hex(at(params[0]))), timestamp: hex(this.time(at(params[0])) / SECOND) };
+    }
     if (method === 'eth_getTransactionCount') return '0x0';
     if (method === 'eth_call') return hex(this.paid.filter((p) => p.block <= at(params[1])).reduce((sum, p) => sum + p.amount, 0));
     return this.paid.filter((p) => p.block === at(params[0])).map((p) => ({
