@@ -1820,13 +1820,13 @@
       "process_pattern": "dist/scripts/paid-channels-report",
       "class": "safe-to-kill",
       "reason": "A killed run loses nothing that the next day's run does not do again. Each correction of the payments table is one statement on one row, which Postgres stores whole or not at all, and every run compares the whole table with the channels' own records and writes what is left. The listings are only read. No page depends on a run that gave no record: the open items stay as they were.",
-      "max_runtime_s": 63,
-      "runtime_instrument": "MEASURED on signal-1, 2026-12-23T23:03Z: the installed wrapper run as cron runs it (env -i, PATH=/usr/bin:/bin), n=2, 46 s and 46 s wall. The script's own code in the app container without --execute took 50 s earlier that day; that longest reading +25%, rounded up = 63. Nearly all of it waits for Coinbase, Circle, okx.ai and our own endpoints. The script ends itself after 15 minutes.",
+      "max_runtime_s": 102,
+      "runtime_instrument": "MEASURED on signal-1, 2026-12-28T11:41Z: the whole report in the app container without --execute, with the reading by block hash of OPS-X402-BASE-OLD-BALANCE-W1 loaded before its deploy, n=2, 80.85 s and 79.62 s wall; the longer one +25%, rounded up = 102. Nearly all of it is our own pace of 12 calls a second to Base's node: 943 and 928 calls, a number that grows with the payments. The script ends itself after 15 minutes.",
       "cron_lines": 1,
       "cron": "43 7 * * *",
       "catchup_cmd": null,
       "source": "repo",
-      "verified_at": "2026-12-23",
+      "verified_at": "2026-12-28",
       "cron_match": [
         "ops/cron/paid-channels-report.sh"
       ]
