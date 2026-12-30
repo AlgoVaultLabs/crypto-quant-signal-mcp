@@ -6,8 +6,8 @@
 //      T3's `sealHome()` (listing only: no T3 file is opened) — absence included, under the home the process had
 //      before this module ran (the user's, or a proof preload's scratch home);
 //   2. points `os.userInfo().homedir` and `os.homedir()` at a temporary directory of its own, so `forwardHome()` and
-//      `sealHome()` resolve inside it in every test, mutated or not (`HOME` alone is not enough: the code reads the
-//      user database entry);
+//      `sealHome()` resolve inside it in every test, mutated or not (the environment's home variable alone is not enough:
+//      the code reads the user database entry);
 //   3. replaces `fetch` with one that counts and throws: no test reaches a venue;
 //   4. fixes `Date` one day past not_before, so a test whose result would change when the real clock passes a
 //      registered date fails today, not on 2026-12-30 (re-check R2).

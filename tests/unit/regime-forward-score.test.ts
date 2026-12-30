@@ -21,6 +21,7 @@ import { keyWin, scoreWin } from '../../src/scripts/regime-forward/forward-spec.
 import { labelParity, lineOf, withBarsRule } from '../../src/scripts/regime-forward/forward-run.js';
 import { loadSnapshot } from '../../src/scripts/regime-forward/snapshot.js';
 import { SYNTH_COINS, snapLine, synthBars, synthRows, type Mode } from '../fixtures/regime-forward/synth.js';
+import { searchFirst } from '../fixtures/regime-forward/search-path.js';
 import { SNAP_COLS } from '../../src/scripts/regime-forward/forward-spec.js';
 
 // The resamples block the worker; one setImmediate per test lets vitest's RPC replies drain (as regime-diag-guard).
@@ -276,17 +277,16 @@ function bridgeOps<T>(f: () => T): { value: T; names: string[] } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'regime-forward-pylog-')), logFile = path.join(dir, 'ops.log');
   fs.writeFileSync(path.join(dir, 'python3'), [
     '#!/bin/sh',
-    'IN=$(cat)',
-    `printf '%s' "$IN" | "${real}" -I -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); print(",".join(o.get("op","?") for o in d.get("ops",[])))' >> "${logFile}"`,
-    `printf '%s' "$IN" | exec "${real}" "$@"`,
+    'body=$(cat)',
+    `printf '%s' "$body" | "${real}" -I -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); print(",".join(o.get("op","?") for o in d.get("ops",[])))' >> "${logFile}"`,
+    `printf '%s' "$body" | exec "${real}" "$@"`,
     '',
   ].join('\n'), { mode: 0o755 });
-  const old = process.env.PATH;
-  process.env.PATH = `${dir}:${old}`;
+  const restore = searchFirst(dir);
   try {
     const value = f();
     return { value, names: fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split(/[\n,]/).filter(Boolean) : [] };
   } finally {
-    process.env.PATH = old;
+    restore();
   }
 }

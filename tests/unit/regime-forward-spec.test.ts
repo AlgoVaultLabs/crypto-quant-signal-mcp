@@ -130,14 +130,14 @@ describe('this study\'s own files hash to their pins', () => {
 });
 
 describe('F15, R4, FP: the served code the read uses is fingerprinted by its source, found by name — on a synthetic tree (RV1)', () => {
-  const TREE = synthServedTree();
+  const synthTree = synthServedTree();
   const B = SERVED_NAMES.BINANCE.file, O = SERVED_NAMES.OKX.file, A = SERVED_NAMES.ATR.file;
   const [a, c, x, y] = [synthCoin(11), synthCoin(13), synthCoin(21), synthCoin(22)];
-  const src = (edits: Record<string, string> = {}) => (f: string): string => { const t = edits[f] ?? TREE[f]; if (t === undefined) throw new Error(`no synthetic ${f}`); return t; };
+  const src = (edits: Record<string, string> = {}) => (f: string): string => { const t = edits[f] ?? synthTree[f]; if (t === undefined) throw new Error(`no synthetic ${f}`); return t; };
   /** The fingerprint of the synthetic tree with some files replaced. */
   const fp = (edits: Record<string, string> = {}): string => fingerprintOf(src(edits)).sha256;
-  const edit = (f: string, from: string | RegExp, to: string): string => { const s = TREE[f], t = s.replace(from, to); expect(t, `${f}: the edit applies`).not.toBe(s); return t; };
-  const append = (f: string, text: string): string => `${TREE[f]}\n${text}\n`;
+  const edit = (f: string, from: string | RegExp, to: string): string => { const s = synthTree[f], t = s.replace(from, to); expect(t, `${f}: the edit applies`).not.toBe(s); return t; };
+  const append = (f: string, text: string): string => `${synthTree[f]}\n${text}\n`;
 
   it('what it covers: each function, the maps it reads and a relative import, found by name — never a declaration it does not read', () => {
     expect(Object.keys(closureOf(B, 'toBinanceSymbol', src())).sort()).toEqual([`${B}#SYMBOL_OVERRIDES`, `${B}#TRADFI_ALIASES`, `${B}#toBinanceSymbol`]);
@@ -163,8 +163,8 @@ describe('F15, R4, FP: the served code the read uses is fingerprinted by its sou
     expect(fp({ [O]: added })).not.toBe(base);
     expect(fp({ [O]: added.replace(`${x}: '${y}'`, `${x}: '${x}'`) })).not.toBe(fp({ [O]: added }));
     expect(fp({ [B]: edit(B, `${a}: '1000${a}'`, `${a}: '100${a}'`) })).not.toBe(base);
-    expect(fp({ [B]: edit(B, "return mapped + 'USDT';", "return mapped + 'USDC';") })).not.toBe(base);
-    expect(fp({ 'src/lib/adapters/suffix.ts': "export const SWAP_SUFFIX = 'USDC-SWAP';\n" })).not.toBe(base);
+    expect(fp({ [B]: edit(B, "return mapped + 'USDT';", "return mapped + 'SWAP';") })).not.toBe(base);
+    expect(fp({ 'src/lib/adapters/suffix.ts': "export const SWAP_SUFFIX = 'USDT-FUTURES';\n" })).not.toBe(base);
     expect(fp({ [A]: edit(A, 'Math.sqrt(8 / Math.PI)', 'Math.sqrt(8 / Math.PI) * 1.000001') })).not.toBe(base);
   });
 
@@ -183,31 +183,53 @@ describe('F15, R4, FP: the served code the read uses is fingerprinted by its sou
 });
 
 describe('N6: the forms the fingerprint is tested to see are named once, each tested, and nothing else is claimed', () => {
-  const TREE = synthServedTree();
-  const B = SERVED_NAMES.BINANCE.file, O = SERVED_NAMES.OKX.file, A = SERVED_NAMES.ATR.file;
+  const synthTree = synthServedTree();
+  const B = SERVED_NAMES.BINANCE.file, O = SERVED_NAMES.OKX.file, Y = SERVED_NAMES.BYBIT.file, A = SERVED_NAMES.ATR.file;
   const [x, y] = [synthCoin(31), synthCoin(32)];
-  const fp = (edits: Record<string, string> = {}): string => fingerprintOf((f) => edits[f] ?? TREE[f]).sha256;
-  const sub = (f: string, from: string, to: string): Record<string, string> => { const t = TREE[f].replace(from, to); expect(t).not.toBe(TREE[f]); return { [f]: t }; };
-  /** One synthetic case per form at least; a form without a case, or a case without a form, is red. */
-  const CASES: Record<string, Array<Record<string, string>>> = {
+  const fp = (edits: Record<string, string> = {}): string => fingerprintOf((f) => edits[f] ?? synthTree[f]).sha256;
+  const sub = (f: string, from: string, to: string): Record<string, string> => { const t = synthTree[f].replace(from, to); expect(t).not.toBe(synthTree[f]); return { [f]: t }; };
+  /** A function of its own that a symbol function reads by name, and a statement that reads a covered map. */
+  const helper = (suffix: string): Record<string, string> =>
+    ({ [Y]: `export function toBybitSymbol(coin: string): string {\n  return withQuote(coin);\n}\n\nfunction withQuote(coin: string): string {\n  return coin + '${suffix}';\n}\n` });
+  const extra = (v: string): Record<string, string> => ({ [O]: `${synthTree[O]}\nconst EXTRA: Record<string, string> = { ${x}: '${v}' };\nObject.assign(TRADFI_ALIASES, EXTRA);\n` });
+  /**
+   * One synthetic case per phrase at least, a phrase that names two shapes having one of each; a form without a case, or
+   * a case without a form, is red. A pair is two trees that differ only in the declaration of that shape.
+   */
+  const CASES: Record<string, Array<Record<string, string> | [Record<string, string>, Record<string, string>]>> = {
     body: [sub(B, 'export function toBinanceSymbol(coin: string): string {', `export function toBinanceSymbol(coin: string): string {\n  if (coin === '${x}') return '${y}USDT';`)],
     declaration: [sub(O, 'const TRADFI_ALIASES: Record<string, string> = {', `const TRADFI_ALIASES: Record<string, string> = {\n  ${x}: '${y}',`),
-      { [O]: `${TREE[O]}\nconst EXTRA: Record<string, string> = { ${x}: '${y}' };\nObject.assign(TRADFI_ALIASES, EXTRA);\n` }],
-    import: [{ 'src/lib/adapters/suffix.ts': "export const SWAP_SUFFIX = 'USDC-SWAP';\n" }],
+      extra(y), [extra(y), extra(x)], [helper('USDT'), helper('SWAP')]],
+    import: [{ 'src/lib/adapters/suffix.ts': "export const SWAP_SUFFIX = 'USDT-FUTURES';\n" }],
     sigma: [sub(A, 'Math.sqrt(8 / Math.PI)', 'Math.sqrt(8 / Math.PI) * 1.000001')],
-    statement: [{ [B]: `${TREE[B]}\nTRADFI_ALIASES['${x}'] = '${y}';\n` }],
+    statement: [{ [B]: `${synthTree[B]}\nTRADFI_ALIASES['${x}'] = '${y}';\n` }, { [B]: `${synthTree[B]}\nObject.freeze(TRADFI_ALIASES);\n` }],
   };
   const section1 = (): string => { const r = read(REGISTRATION); return r.slice(r.indexOf('## 1. '), r.indexOf('## 2. ')); };
+  /** Amendment 1, appended after §10: its phrases replace §1's (N11). */
+  const amendment1 = (): string => {
+    const r = read(REGISTRATION), at = r.search(/^## Amendment .*\(amendment 1\)/m);
+    expect(at, 'amendment 1 is not in the registration').toBeGreaterThan(r.indexOf('## 10. '));
+    return r.slice(at).split('\n## ')[0];
+  };
 
   it('every form has a case on the synthetic tree, and every case moves the fingerprint', () => {
     expect(Object.keys(CASES).sort()).toEqual(Object.keys(FINGERPRINT_FORMS).sort());
     const base = fp();
-    for (const [form, edits] of Object.entries(CASES)) for (const e of edits) expect(fp(e), form).not.toBe(base);
+    for (const [form, edits] of Object.entries(CASES)) for (const e of edits) expect(fp(Array.isArray(e) ? e[1] : e), form).not.toBe(Array.isArray(e) ? fp(e[0]) : base);
   });
 
-  it('§1 states each form verbatim and that the fingerprint sees nothing else; the decision rests on the byte pins and the amendment\'s audit', () => {
-    const s1 = section1();
-    for (const phrase of Object.values(FINGERPRINT_FORMS)) expect(s1).toContain(phrase);
+  it('R2: an import that covered code does not read leaves the fingerprint unchanged; read by covered code, it moves it', () => {
+    const suffix = (v: string): Record<string, string> => ({ 'src/lib/adapters/unread.ts': `export const UNREAD_SUFFIX = '${v}';\n` });
+    const imported = (body: string): Record<string, string> => ({ [Y]: `import { UNREAD_SUFFIX } from './unread.js';\n${body}` });
+    const read1 = imported(synthTree[Y].replace("coin + 'USDT'", 'coin + UNREAD_SUFFIX'));
+    expect(read1[Y]).toContain('coin + UNREAD_SUFFIX');
+    expect(fp({ ...imported(synthTree[Y]), ...suffix('USDT') })).toBe(fp());
+    expect(fp({ ...read1, ...suffix('USDT') })).not.toBe(fp({ ...read1, ...suffix('SWAP') }));
+  });
+
+  it('amendment 1 states each form verbatim, and §1 that the fingerprint sees nothing else; the decision rests on the byte pins and the amendment\'s audit', () => {
+    const s1 = section1(), a1 = amendment1();
+    for (const phrase of Object.values(FINGERPRINT_FORMS)) expect(a1).toContain(`"${phrase}"`);
     expect(s1).toContain('it sees nothing else');
     expect(s1).toMatch(/rests on the byte pins/);
     expect(s1).toMatch(/pre-read audit judges .*diff in full/);
@@ -216,29 +238,30 @@ describe('N6: the forms the fingerprint is tested to see are named once, each te
   it('neither §1 nor the module lists what the fingerprint cannot see', () => {
     const blind = /cannot see|can not see|does not see|never visits|called from elsewhere|blind spot/i;
     expect(section1()).not.toMatch(blind);
+    expect(amendment1()).not.toMatch(blind);
     expect(read('src/scripts/regime-forward/served-fingerprint.ts')).not.toMatch(blind);
   });
 });
 
 describe('PRN: the guard\'s served check — bytes first, then the printer, then the fingerprint (pure core, synthetic tree)', () => {
-  const TREE = synthServedTree();
+  const synthTree = synthServedTree();
   const O = SERVED_NAMES.OKX.file, B = SERVED_NAMES.BINANCE.file;
   const [x, y] = [synthCoin(21), synthCoin(22)];
   const fileSha = (t: string): string => crypto.createHash('sha256').update(t).digest('hex');
   const pinRows = (files: Record<string, string>): string => Object.entries(files).filter(([f]) => (SERVED_FILES as readonly string[]).includes(f)).map(([f, t]) => `| \`${f}\` | \`${fileSha(t)}\` | served |`).join('\n');
-  const REG = `| pin | sha256 | role |\n|---|---|---|\n${pinRows(TREE)}\n`;
-  const WANT = { fingerprint: fingerprintOf((f) => TREE[f]).sha256, printer: 'p-registered' };
+  const REG = `| pin | sha256 | role |\n|---|---|---|\n${pinRows(synthTree)}\n`;
+  const WANT = { fingerprint: fingerprintOf((f) => synthTree[f]).sha256, printer: 'p-registered' };
   const check = (tree: Record<string, string>, printer: string, registration = REG, want = WANT): string | null =>
     servedRefusalOf({ registration, sourceOf: (f) => tree[f] ?? null, printer, want });
-  const aliased = { ...TREE, [O]: TREE[O].replace('const TRADFI_ALIASES: Record<string, string> = {', `const TRADFI_ALIASES: Record<string, string> = {\n  ${x}: '${y}',`) };
-  const unrelated = { ...TREE, [B]: `${TREE[B]}\nexport function unrelated2(): number { return 2; }\n` };
+  const aliased = { ...synthTree, [O]: synthTree[O].replace('const TRADFI_ALIASES: Record<string, string> = {', `const TRADFI_ALIASES: Record<string, string> = {\n  ${x}: '${y}',`) };
+  const unrelated = { ...synthTree, [B]: `${synthTree[B]}\nexport function unrelated2(): number { return 2; }\n` };
   /** An appended amendment re-pinning a file: the guard's pins keep the last row, the served check reads the first. */
   const repinned = (tree: Record<string, string>, f: string): string => `${REG}\n## Amendment\n\n| \`${f}\` | \`${fileSha(tree[f])}\` | re-pinned |\n`;
 
   it('byte-identical to its first pins: passes under the registered printer and under any other', () => {
     expect(firstPinsOf(REG).size).toBe(SERVED_FILES.length);
-    expect(check(TREE, WANT.printer)).toBeNull();
-    expect(check(TREE, 'p-other')).toBeNull();
+    expect(check(synthTree, WANT.printer)).toBeNull();
+    expect(check(synthTree, 'p-other')).toBeNull();
   });
 
   it('a re-pinned edit under another printer: refused, naming the printer mismatch', () => {
@@ -252,14 +275,14 @@ describe('PRN: the guard\'s served check — bytes first, then the printer, then
   });
 
   it('identical bytes under the registered printer but a registered value that is not theirs: refused', () => {
-    expect(check(TREE, WANT.printer, REG, { ...WANT, fingerprint: '0'.repeat(64) })).toMatch(/source fingerprint .* differs/);
+    expect(check(synthTree, WANT.printer, REG, { ...WANT, fingerprint: '0'.repeat(64) })).toMatch(/source fingerprint .* differs/);
   });
 
   it('a served file unpinned, absent, or a closure that cannot be built: refused, never thrown', () => {
-    expect(check(TREE, WANT.printer, REG.replace(/^\| `src\/lib\/adapters\/bitget\.ts`.*$/m, ''))).toMatch(/served src\/lib\/adapters\/bitget\.ts is not pinned/);
-    const gone = { ...TREE }; delete gone[O];
+    expect(check(synthTree, WANT.printer, REG.replace(/^\| `src\/lib\/adapters\/bitget\.ts`.*$/m, ''))).toMatch(/served src\/lib\/adapters\/bitget\.ts is not pinned/);
+    const gone = { ...synthTree }; delete gone[O];
     expect(check(gone, WANT.printer)).toMatch(/served src\/lib\/adapters\/okx\.ts is missing/);
-    const broken = { ...TREE, [O]: TREE[O].replace('export function toOKXInstId', 'export function renamed') };
+    const broken = { ...synthTree, [O]: synthTree[O].replace('export function toOKXInstId', 'export function renamed') };
     expect(check(broken, WANT.printer, repinned(broken, O))).toMatch(/fingerprint: .*not a top-level declaration/);
   });
 
@@ -273,13 +296,15 @@ describe('PRN: the guard\'s served check — bytes first, then the printer, then
 describe('R6: every coin token in the harness tests and fixtures comes from the synthetic generator (by construction; RV1, N7)', () => {
   /**
    * Every word with a venue symbol's shape — capitals and digits, in any position: quoted, an unquoted key, a comment,
-   * or after a digit prefix — that is neither the reserved form nor on the wave's committed allowlist. Reads no
-   * served file.
+   * or after a digit prefix — and every quoted or delimited token with an underscore inside it, digits in front or
+   * not, a legacy venue symbol's shape (amendment 1, N12), that is neither the reserved form nor on the wave's
+   * committed allowlist. Each token once. Reads no served file.
    */
-  const coinLike = (text: string): string[] => [
+  const coinLike = (text: string): string[] => [...new Set([
     ...[...text.matchAll(/(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,15})(?![A-Za-z0-9_])/g)].map((m) => m[1]),
     ...[...text.matchAll(/(?<![A-Za-z0-9_])([0-9]+[A-Z]{2,}[A-Z0-9]*)(?![A-Za-z0-9_])/g)].map((m) => m[1]),
-  ].filter((t) => !SYNTH_COIN_FORM.test(t.replace(/^[0-9]+/, '')) && !NON_COIN_WORDS.has(t));
+    ...[...text.matchAll(/(?<=['"`|/])([0-9]*[A-Z][A-Z0-9_]{1,23})(?=['"`|/.-])/g)].map((m) => m[1]),
+  ])].filter((t) => !SYNTH_COIN_FORM.test(t.replace(/^[0-9]+/, '')) && !NON_COIN_WORDS.has(t));
   const files = (): string[] => fs.readdirSync(path.join(ROOT, 'tests/unit')).filter((f) => f.startsWith('regime-forward-')).map((f) => `tests/unit/${f}`)
     .concat(fs.readdirSync(path.join(ROOT, 'tests/fixtures/regime-forward')).map((f) => `tests/fixtures/regime-forward/${f}`));
   /** The host read's self-test fixture rows, the one fixture outside tests/. */
@@ -306,5 +331,20 @@ describe('R6: every coin token in the harness tests and fixtures comes from the 
     expect(coinLike(`const s = '1000${planted}';`)).toEqual([`1000${planted}`]);
     expect(coinLike(`// a comment naming ${planted} in passing`)).toEqual([planted]);
     expect(coinLike(`const m = { ${synthCoin(8)}: '1000${synthCoin(9)}' };`)).toEqual([]);
+  });
+
+  it('N12: a quoted underscore-joined token and a legacy venue symbol outside the form are found; a constant\'s name on the allowlist is not', () => {
+    const planted = ['Q', 'W', 'Z'].join('');
+    expect(coinLike(`const s = '${planted}_USDT';`)).toEqual([`${planted}_USDT`]);
+    expect(coinLike(`|BITGET|1h|${planted}USDT_UMCBL|`)).toEqual([`${planted}USDT_UMCBL`]);
+    expect(coinLike(`const s = '1000${planted}_USDT';`)).toEqual([`1000${planted}_USDT`]);
+    expect(coinLike(`|BITGET|1h|1000${planted}USDT_UMCBL|`)).toEqual([`1000${planted}USDT_UMCBL`]);
+    expect(coinLike(`snapLine({ regime: 'TRENDING_UP' })`)).toEqual([]);
+  });
+
+  it('N12: no word sits idle on the allowlist: each occurs in the files it is for', () => {
+    const texts = files().filter((f) => !f.endsWith('/non-coin-words.ts')).map(read).concat(pyFixture());
+    const idle = [...NON_COIN_WORDS].filter((w) => !texts.some((t) => new RegExp(`(?<![A-Za-z0-9_])${w}(?![A-Za-z0-9_])`).test(t)));
+    expect(idle).toEqual([]);
   });
 });

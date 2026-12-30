@@ -23,6 +23,7 @@ import { MANIFEST, STORE } from '../../src/scripts/regime-forward/bar-store.js';
 import { RateLimitedError, UnreachedError, pagesOf, restSource, spanOf, type BarSource } from '../../src/scripts/regime-forward/venue-bars.js';
 import { pinsOf } from '../../src/scripts/sr-backtest/guard.js';
 import { SYNTH_COINS, SYNTH_PANEL, candlesOf, priorLookSymbol, snapLine, synthBars, synthCoin, synthRows, synthServedTree } from '../fixtures/regime-forward/synth.js';
+import { searchFirst } from '../fixtures/regime-forward/search-path.js';
 import { PRINTER, SERVED_FILES, fingerprintOf } from '../../src/scripts/regime-forward/served-fingerprint.js';
 import { REAL_HOMEDIR, TEST_HOMEDIR } from '../fixtures/regime-forward/isolate.js';
 
@@ -41,7 +42,7 @@ const PRIOR = priorLookSymbol();
 /** The sandbox's served tree and the values a seam judges it by: its own fingerprint, under this process's printer. */
 const SERVED_TREE = synthServedTree();
 const SERVED_WANT = { fingerprint: fingerprintOf((f) => SERVED_TREE[f]).sha256, printer: PRINTER };
-const NOW = NOT_BEFORE_MS + 3_600_000;
+const readClock = NOT_BEFORE_MS + 3_600_000;
 
 interface Call { v: Venue; coin: string; t: number; start: number; end: number; sealed: boolean; maxClose: number }
 interface World {
@@ -84,7 +85,7 @@ function world(opts: { push?: boolean; at?: string; caller?: string; panel?: str
   const results = path.join(dir, 'canary-results.jsonl');
   writeRecord(results, snap, 'PASS');
 
-  const w = { dir, repo, census, snap, results, home: path.join(dir, 'home', 'regime-forward'), calls: [], now: NOW } as unknown as World;
+  const w = { dir, repo, census, snap, results, home: path.join(dir, 'home', 'regime-forward'), calls: [], now: readClock } as unknown as World;
   const source: BarSource = async (v, coin, tf, start, end) => {
     const t = TFS.findIndex((x) => x.key === tf.key), pos = [...SYNTH_COINS, PANEL].indexOf(coin);
     const cs = candlesOf(v, t, synthBars(v, t, pos)).filter((c) => c.time >= start && c.time < end);
@@ -425,10 +426,9 @@ describe('F4 (ZZ3): a bridge failure in the label floors is leg floors, before a
     const w = world();
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'regime-forward-pyfail-'));
     fs.writeFileSync(path.join(bin, 'python3'), '#!/bin/sh\necho "test stub: python3 unavailable" >&2\nexit 1\n', { mode: 0o755 });
-    const old = process.env.PATH;
-    process.env.PATH = `${bin}:${old}`;
+    const restore = searchFirst(bin);
     let r: Awaited<ReturnType<typeof forwardRun>>;
-    try { r = await runOf(w); } finally { process.env.PATH = old; }
+    try { r = await runOf(w); } finally { restore(); }
     expect(r.verdict).toBe('INDETERMINATE');
     expect(legs(w)).toEqual(['floors']);
     expect(lines(w)[0].ok).toBe(false);
@@ -492,7 +492,7 @@ describe('F8 (ZZ9): a fault while the seal record is written', () => {
 describe('F16: every bar before the seal; a rate limit or an unreachable venue spends nothing', () => {
   it('a 429 on BINANCE stops BINANCE at once, the others finish, nothing is sealed; a run before its Retry-After asks it nothing; after it, the read resumes and completes', async () => {
     const w = world();
-    const until = NOW + 120_000;
+    const until = readClock + 120_000;
     w.raise = (c, n) => (c.v === 'BINANCE' && n === 5 ? new RateLimitedError('BINANCE', until, 'BINANCE HTTP 429: no request to it before …') : null);
     const r1 = await runOf(w);
     expect(r1.verdict).toBe('INDETERMINATE');
@@ -598,12 +598,12 @@ describe('the pieces the order rests on', () => {
 });
 
 /**
- * F9's scope (ruling 23:14, N5): the modules T5 owns or freezes — its own, ops/ and T3's core it calls. A served
- * module (src/lib) and whatever it reaches are the guard's to judge at the read, by their pins: never this test's
- * (arc lesson 15), so another wave's refactor of an adapter cannot turn this suite red.
+ * F9's scope (ruling 23:14, N5; amendment 1, N10): every repository module the trace saw outside src/lib, wherever it
+ * lives — T5's own, and what T5 freezes. A served module (src/lib) and whatever it reaches there are the guard's to
+ * judge at the read, by their pins: never this test's (arc lesson 15), so another wave's refactor of an adapter that
+ * stays inside src/lib cannot turn this suite red.
  */
-const F9_SCOPE = /^(src\/scripts\/regime-forward\/|src\/scripts\/regime-diag\/|scripts\/regime-diag\/|ops\/)/;
-const unpinnedInScope = (called: Iterable<string>, pins: ReadonlyMap<string, string>): string[] => [...called].filter((m) => F9_SCOPE.test(m) && !pins.has(m)).sort();
+const unpinnedInScope = (called: Iterable<string>, pins: ReadonlyMap<string, string>): string[] => [...called].filter((m) => !m.startsWith('src/lib/') && !pins.has(m)).sort();
 
 describe('F9: every repository module the read calls into is pinned (built from a trace, not from reading)', () => {
   it('N5: its scope is the modules T5 owns or freezes — a new src/lib module reached by a symbol function is the guard\'s; an unpinned T5 or T3 module is red', () => {
@@ -611,6 +611,13 @@ describe('F9: every repository module the read calls into is pinned (built from 
     expect(unpinnedInScope(['src/scripts/regime-forward/forward-run.ts', 'src/lib/adapters/okx.ts', 'src/lib/adapters/_norm.ts'], pins)).toEqual([]);
     expect(unpinnedInScope(['src/scripts/regime-forward/planted.ts', 'src/scripts/regime-diag/planted.ts', 'ops/monitoring/planted.py', 'src/lib/planted.ts'], pins))
       .toEqual(['ops/monitoring/planted.py', 'src/scripts/regime-diag/planted.ts', 'src/scripts/regime-forward/planted.ts']);
+  });
+
+  it('N10: every traced module outside src/lib is in scope — a frozen module routed through a new unpinned helper is red wherever the helper lives; a src/lib refactor is not', () => {
+    const pins = new Map([['src/scripts/sr-backtest/guard.ts', 'x'], ['src/lib/adapters/okx.ts', 'y']]);
+    expect(unpinnedInScope(['src/scripts/sr-backtest/guard.ts', 'src/scripts/sr-backtest/planted.ts'], pins)).toEqual(['src/scripts/sr-backtest/planted.ts']);
+    expect(unpinnedInScope(['src/scripts/common/planted.ts', 'src/planted.ts', 'scripts/planted.ts'], pins)).toEqual(['scripts/planted.ts', 'src/planted.ts', 'src/scripts/common/planted.ts']);
+    expect(unpinnedInScope(['src/lib/adapters/okx.ts', 'src/lib/adapters/planted.ts', 'src/lib/planted.ts'], pins)).toEqual([]);
   });
 
   it('a read traced by V8 call counts: each module with a function run during it has a pin in §10', async () => {
@@ -637,12 +644,12 @@ describe('F9: every repository module the read calls into is pinned (built from 
       const file = s.url.startsWith('file://') ? new URL(s.url).pathname : s.url;
       if (!file.startsWith(`${REPO}/`) || file.includes('/node_modules/')) continue;
       const rel = path.relative(REPO, file);
-      if (!/^(src|scripts|ops)\//.test(rel)) continue;
+      if (rel.startsWith('tests/')) continue; // the seam's own fixtures
       if (s.functions.some((f) => f.ranges[0].count > 0)) called.add(rel);
     }
     const pins = pinsOf(fs.readFileSync(path.join(REPO, REGISTRATION), 'utf8'));
-    expect(called.size).toBeGreaterThan(10); // the trace saw the read: T5's and T3's modules (and the served ones, out of scope)
-    for (const m of ['src/scripts/regime-forward/forward-run.ts', 'src/scripts/regime-forward/venue-bars.ts', 'src/scripts/regime-diag/guard.ts', 'src/scripts/regime-diag/bars.ts']) expect(called.has(m), m).toBe(true);
+    expect(called.size).toBeGreaterThan(10); // the trace saw the read: every repository module outside tests/ (the served ones are out of scope)
+    for (const m of ['src/scripts/regime-forward/forward-run.ts', 'src/scripts/regime-forward/venue-bars.ts', 'src/scripts/regime-diag/guard.ts', 'src/scripts/regime-diag/bars.ts', 'src/scripts/sr-backtest/guard.ts']) expect(called.has(m), m).toBe(true);
     expect(unpinnedInScope(called, pins)).toEqual([]);
   }, 180_000);
 });

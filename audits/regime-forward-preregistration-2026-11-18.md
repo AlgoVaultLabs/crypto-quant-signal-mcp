@@ -238,3 +238,84 @@ sha256 of the file bytes at the commit this file lands on. `pinsOf` (`src/script
 | pin | sha256 | role |
 |---|---|---|
 | `census:regime-census-2026-11-16.json` | `8f408d1d6b715dcaac9a9aaf29683deb297829a25290af2405ae27c2c73a684a` | the frozen census (vault): the panel excluded on every venue and the timeframe weights |
+
+## Amendment 2026-12-30 — what was seen before the read, and the re-pin of the four adapters (amendment 1): E13–E18, the fingerprint's forms as tested, the scope of the pin trace, the coin-literal check, the `checks` plan, and the re-pins (pre-read; recorded per §1 and §8 / PROCEDURE §8 with its reason)
+
+**Write-time clock (live `date -u`):** 2026-12-30T12:16:05Z.
+
+Below, "the body" is everything before this section, and the parts of this section are G1 … G7.
+
+**Ordering.** Written after the host read (2026-12-30, registry row `regime-forward-30d`, `PASS`) and before the Mac read. At the write-time clock the read's fixed home does not exist, so there is no seal and no result; no bar of the window has been fetched for this study beyond the requests of §2, E12, and no key A and no statistic of the window has been computed. The body is unchanged: the first 57,334 bytes of this file (sha256 `2761fa5f9b8bb02877f3811ea7a12819993cfd56c4def71d97c83f6f248d7867`) open it, and this section is appended after them.
+
+**Reason.** Four served files pinned in §10 changed after they were pinned, and §1 asks for an appended re-pin judged by a pre-read audit (G6, G7). The re-checks of this study's first wave left three points for an amendment before the read (G2, G3, G4), and §3 asks for one where a plan of the host read differs from E6's (G5). §2 is brought up to date (G1). No rule, threshold, floor, coin, venue, timeframe or window changes. The harness runs the same code: `served-fingerprint.ts` is re-pinned for the words of a constant that no code path of the read uses, and for comments. PROCEDURE §7 does not apply: there is no result to respecify after.
+
+### G1. Disclosures (§2, continued)
+
+By kind; the figures are in the private vault (`audits/EDGE-REGIME-FORWARD-W2-evidence.md` and, for E13, `audits/EDGE-REGIME-FORWARD-W1-evidence.md`).
+
+| # | what was seen | when | class | use |
+|---|---|---|---|---|
+| E13 | the two checks §3 asks for at the install. The plans of the host read's statements: as cursors on a span that ends before W0, and in E6's form on the window (EXPLAIN only, no row read); one statement was then run and timed in two plan forms on that earlier span, with no row returned. The read run once with a 2 s deadline on the same earlier span: the reason, the lines received and the sessions left were recorded, and no file was written | 2026-11-18 | cardinality | G5 |
+| E14 | the host read's record: rows, coins and bars per venue × timeframe, rows of another rule version, venues outside the four, sampler runs that did not complete, the number of rows whose `regime_since_ms` contradicts §3's checks, labelled calls per venue, and the size, rows and sha256 of the three files, with the read's duration and attempt. It holds no label, no label count and no count of label changes | 2026-12-30 | cardinality | the three files, copied to the vault and equal to the record |
+| E15 | a dry load of those files by the harness's own loader, from a script that is not committed, without the harness, its home or its seal: characters unzipped, rows kept, rows and calls dropped by name and why, coins and coin × timeframe pairs per venue, load time and memory. The loader holds every label in memory; none was printed, tallied or summarised | 2026-12-30 | cardinality | whether the one read can load its rows |
+| E16 | each venue's public list of instruments, how many distinct instruments the window's coins map to on it, and the share and names of the coins it no longer lists: names and listing states were used; no market price and no bar was requested | 2026-12-30 | coverage ratio | whether so many coins had left a venue that this wave should stop and ask before the read. None had |
+| E17 | the diff of the four adapters between their pins and this section | 2026-12-30 | seen — not a test input | G6 |
+| E18 | the pre-read audit's own look at the three files (E14), as counts only: series that end early or begin late, empty cells by column, and coins whose symbol differs between the adapters as pinned and as re-pinned | 2026-12-30 | cardinality | the audit of this section. It changed no rule |
+
+E13 is the first wave's; E14–E17 are this wave's and its lead's; E18 is its auditor's. No label, label share or run length of the window has been printed or tallied in this wave, and no price of it requested.
+
+### G2. The fingerprint's forms, as tested (replaces §1's list)
+
+§1 names each form the source fingerprint is tested to see in wider words than its tests carry. The fingerprint is unchanged, and so is its place: a necessary check, never proof of completeness, with the decision on the byte pins and on the audit of a re-pin's diff in full. In place of §1's list, these are the forms it is tested to see, and no other form may be relied on:
+
+- "the body of a symbol function";
+- "a top-level function or single-name variable declaration that covered code reads by name";
+- "a binding, imported by name from a relative module, that covered code reads";
+- "the declaration of σ_bar's constant";
+- "a top-level statement, in a file the closure visits, that is not a declaration and reads or writes a covered name".
+
+These are the words of `FINGERPRINT_FORMS`, and the test that held them to §1 now holds them to this section. Each phrase has a synthetic case that moves the fingerprint, and a phrase that names two shapes has a case of each: a function and a variable; a statement that reads and one that writes. An import that covered code does not read leaves the fingerprint unchanged. An edit of another kind, such as one to a function's signature, may move it too, and that only makes the guard refuse.
+
+### G3. The pin trace covers every module outside `src/lib`
+
+The harness test that traces a read and asks that each module with a function run in it is pinned (F9) judged four folders only. It omitted `src/scripts/sr-backtest/guard.ts`, a pinned module the read calls, so moving part of that file into a new module, and re-pinning the file alone, would have left the new module unpinned with nothing red. It now judges every traced module of the repository outside `src/lib`, wherever it lives, except the tests' own. Served modules stay the guard's to judge at the read, by their pins. The wider trace found no unpinned module, so G7 pins none for it.
+
+### G4. The coin-literal check of the tests and fixtures
+
+The check that every coin-like literal in the harness tests and fixtures comes from the synthetic generator again finds a quoted or delimited token with an underscore inside it, the shape of a legacy venue symbol, which an earlier form of it found. It now finds one with digits in front too, which no earlier form did. The constants and labels of that shape are named on its allowlist, a word the files no longer use comes off that list, and a test refuses an idle one. No assertion is dropped.
+
+### G5. The `checks` statement's plan (§3), recorded late
+
+§3 asks that each statement of the host read, declared as a cursor on a span that ends before W0, be compared with E6's plans, and that a plan that differs be measured, and the timeouts set again, in an appended amendment before the read. That was done at the install (E13), and one statement differed. For the `regime_since_ms` checks, E6's plan groups over an incremental sort; the cursor's plan on that span aggregates by hash and then sorts in full. Below that step both are the same: a full sort over a sequential scan. The statement was measured in both forms on rows before W0, and each ended far inside its timeout. The timeouts stay as §3 sets them.
+
+This record is late, and that is a deviation: §3 puts it before the read, and it is written after the host read and before the seal. It is late because the first wave measured the plan at the install, noted this record as owed and closed without writing it; the scheduled host read then ran before this wave began. It could change nothing by then. The host read ended in its first attempt, well inside its timeout. The timeouts bound that read's running time; they select no row and enter no statistic.
+
+### G6. What changed in the four adapters, and what the read uses of them
+
+Five commits of 2026-11-20 changed the adapters after `d4944334`, the last commit of the first wave, whose bytes §10 pins:
+
+| commit | files | what it changed |
+|---|---|---|
+| `229e0382` | all four | the number of bars in one history page, exported by a function (and named as a constant on Binance and Bybit); on Bybit, OKX and Bitget a price-tick lookup, with a cache that loads on first use |
+| `9f883f77` | OKX, Bitget | an option of the adapters' candle read: 12h and 1d bars on the UTC day |
+| `b7c03bb5` | Bitget | where the adapter's history fallback anchors a page |
+| `e7f92b89` | Bitget | how far each page of that fallback reaches |
+| `d6a26ca2` | Bybit, OKX | the error raised for a symbol the venue does not list |
+
+The read uses one function of each adapter: `toBinanceSymbol`, `toBybitSymbol`, `toOKXInstId` and `toBitgetSymbol`, with the alias and override maps they read. It asks the venues for bars itself (§8, substitutions) and calls no candle read, no price-tick lookup and no history fallback of an adapter. None of the five commits touches those functions or maps, and the source fingerprint, recomputed under TypeScript `5.9.3`, is still `SERVED_FINGERPRINT`.
+
+Loading an adapter runs its top level. The new top-level code is constants, functions and one cache object on each of three venues, which asks nothing until it is used. Two modules are newly imported by name (`src/lib/coalesced-cache.ts` by three adapters, `src/lib/errors.ts` by two); both were already loaded with the four adapters at `d4944334`. Six modules load with the adapters now and did not then: `src/lib/candle-guard.ts`, `src/lib/pre-trade-rules.ts`, `src/lib/regime-served-windows.ts`, `src/lib/regime-snapshot-timeframes.ts`, `src/lib/tool-admission-timeframes.ts` and `src/lib/tool-param-schema.ts`. They are reached through served modules that other waves changed, not through the five commits, and their top level only builds constants. None of the new modules or imports has an effect when it loads. Measured at both commits, loading the four adapters reads environment variables, the same ones, and sends no request, starts no timer or process, and reads or writes no file but the modules' own sources.
+
+The byte pins below decide, with the pre-read audit of this diff in full, not the fingerprint.
+
+### G7. Re-pins
+
+The guard keeps the last row for a name (§1). Every other row of §10 stands.
+
+| pin | sha256 | role |
+|---|---|---|
+| `src/scripts/regime-forward/served-fingerprint.ts` | `8752bfdddf7b3d81f997e186cbf9ed45b59609eed17daa5664d77d9af5da5d55` | the served code's fingerprint: the forms' words and comments (G2) |
+| `src/lib/adapters/binance.ts` | `50ba4af0825fb0612669c9b8508df531c11792b36c8dc6fa2f2c1d3bed14c198` | `toBinanceSymbol`, unchanged (G6) |
+| `src/lib/adapters/bybit.ts` | `fe5dcd43f8a935eb55d7f313afa56954ae3be9ef22dccf522b82e48108b35439` | `toBybitSymbol`, unchanged (G6) |
+| `src/lib/adapters/okx.ts` | `7c5b108ca1c24a791f80e57332d36d747205cdd49c34c8aaef28c0c7c024f1f5` | `toOKXInstId`, unchanged (G6) |
+| `src/lib/adapters/bitget.ts` | `7b9038f685e678b9fdd27afc382592bd364298c2481ec41f782574365a136eda` | `toBitgetSymbol`, unchanged (G6) |

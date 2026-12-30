@@ -268,7 +268,7 @@ describe('the venue requests and their replies', () => {
     await expect(pagedFetch('OKX', C1, TFS[2], sp.startMs, sp.endMs, down, pacerOf('OKX', clock.now, clock.sleep))).rejects.toBeInstanceOf(UnreachedError);
     expect(n).toBe(3);
     n = 0;
-    const no: Send = async () => { n++; return { status: 200, retryAfter: null, text: '{"code":"51001","msg":"Instrument ID does not exist"}' }; };
+    const no: Send = async () => { n++; return { status: 200, retryAfter: null, text: '{"code":"51001","msg":"This instrument does not exist"}' }; };
     const e = await pagedFetch('OKX', C1, TFS[2], sp.startMs, sp.endMs, no, pacerOf('OKX', clock.now, clock.sleep)).catch((x) => x);
     expect([e instanceof UnreachedError, e instanceof RateLimitedError, String(e.message)]).toEqual([false, false, expect.stringContaining('51001')]);
     expect(n).toBe(3);
