@@ -4332,8 +4332,53 @@
       "owner_wave": "OPS-COIN-NAMES-W6",
       "repo_resident": true,
       "notes": "The daily check of the coin names (ARC-COIN-NAMES): does an exchange's code go out, does every contract answer to its usual name on its exchange, does that name lead to the right asset by its live price, and do two contracts of one exchange go by one name. The wrapper gives dist/scripts/coin-name-check.js in the app container its last record and 24 hours of the bot's coin_names_shown lines, keeps each record in /var/lib/algovault-monitoring/coin-name-check.jsonl and in canary-results.jsonl, and pages COIN_NAMES_ACTION. The script only reads. Runs under flock -n /var/lock/algovault-coin-name-check.lock, so no second run starts while one goes on. The last line is COIN_NAME_CHECK_VERDICT=PASS|FAIL|INDETERMINATE, exit 0/1/3."
+    },
+    {
+      "id": "laptop-backup-aoe",
+      "artifact": "external:backup-framework/bin/backup_engine.sh",
+      "kind": "executable",
+      "host": "laptop",
+      "host_path": "n-a",
+      "criticality": "load-bearing",
+      "schedule": "30 15 1,2 * *",
+      "invoked_by": "launchd:com.aoe.backup",
+      "install_state": "installed",
+      "owner_wave": "OPS-BACKUP-SOURCE-STATE-W2",
+      "backup_sources": [
+        {
+          "container": "aoe-redis",
+          "container_host": "aoe-1",
+          "type": "redis",
+          "at_rest": true
+        }
+      ],
+      "reconcile_exempt_reason": "RUNS ON A LAPTOP UNDER LAUNCHD, NOT ON A HOST A RECONCILER READS. owns_row() in monitoring-inventory-reconcile.py matches a row by its own host labels, and no instance carries the label `laptop`, so this row can never raise HASH_DRIFT, DARK, SCHEDULE_DRIFT or NO_BACKUP. What does guard it: the engine itself reports every run that does not end well, and tests/unit/backup-source-containers.test.ts checks backup_sources against the boot contract. No alert_ids: the engine pages by itself, outside the alert registry.",
+      "notes": "Runs on day 1 at 15:30 laptop-local time (UTC+8); `schedule` is that local time, not UTC. Day 2 is a retry that skips once the month has a SUCCESS. No sha256: the code is versioned in its own repo."
+    },
+    {
+      "id": "laptop-backup-algovault",
+      "artifact": "external:backup-framework/bin/backup_engine.sh",
+      "kind": "executable",
+      "host": "laptop",
+      "host_path": "n-a",
+      "criticality": "load-bearing",
+      "schedule": "30 14 1,2 * *",
+      "invoked_by": "launchd:com.algovault.backup",
+      "install_state": "installed",
+      "owner_wave": "OPS-BACKUP-SOURCE-STATE-W2",
+      "backup_sources": [
+        {
+          "container": "crypto-quant-signal-mcp-postgres-1",
+          "container_host": "signal-1",
+          "type": "postgres",
+          "at_rest": false
+        }
+      ],
+      "reconcile_exempt_reason": "RUNS ON A LAPTOP UNDER LAUNCHD, NOT ON A HOST A RECONCILER READS. owns_row() in monitoring-inventory-reconcile.py matches a row by its own host labels, and no instance carries the label `laptop`, so this row can never raise HASH_DRIFT, DARK, SCHEDULE_DRIFT or NO_BACKUP. What does guard it: the engine itself reports every run that does not end well, and tests/unit/backup-source-containers.test.ts checks backup_sources against the boot contract. No alert_ids: the engine pages by itself, outside the alert registry.",
+      "notes": "Runs on day 1 at 14:30 laptop-local time (UTC+8); `schedule` is that local time, not UTC. Day 2 is a retry that skips once the month has a SUCCESS. No sha256: the code is versioned in its own repo."
     }
   ],
+  "_backup_sources_semantics": "The containers a laptop backup reads, on the row of that backup: one object per source, {container, container_host, type, at_rest}. `container_host` is a host label of ops/monitoring/boot-contract.json. `at_rest: true` means the backup can still read that source while its container is stopped; `false` means it can only read it running, so the container must stay in that host's must-survive `containers`. tests/unit/backup-source-containers.test.ts fails when a ruling and a row disagree. A wave that adds or changes a container source of a backup updates the row too.",
   "_host_label_semantics": "`host` and `installed_at[].host` are OPAQUE STABLE LABELS (`signal-1`, `aoe-1`), never addresses. Label → address resolution happens in ~/.ssh/config or the host's own MONITORING_* env, NEVER from this committed JSON — this repo is PUBLIC. Rows predating OPS-AOE-MONITORING-PARITY-W1 still carry a literal address in `host`; they are NOT retro-scrubbed, because deleting a string from a tracked file does not un-publish it (it persists in git history and in every published image layer). Each reconciler instance declares the labels it owns via MONITORING_HOST_LABELS and evaluates only those rows.",
   "_installed_at_semantics": "The CONSUMER REGISTRY — every host+path a shared artifact is installed at. This is the generator-level fix of OPS-AOE-MONITORING-PARITY-W1: the AOE copy of send_telegram.sh was NOT a fork (it was byte-identical to the signal host's own PRE-TEST-CONTEXT-GATE backup, i.e. a pure unmodified ancestor). Two waves updated the primitive at ONE call site because nothing recorded that a second host was also a consumer. Detection alone only tells you the miss already happened; the registry is what makes an update unable to MISS a host. The row's `sha256` is the ONE canonical hash — entries carry no hash of their own (single-derivation: a second recorded hash is a second thing that can drift). `schedule` on an entry overrides the row's for that host.",
   "_exempt_consumers_semantics": "Consumers deliberately NOT bound by this artifact's contract, with the ruling that exempted them. Machine-recorded rather than left in an ADR alone: an exemption that lives only in prose gets \"fixed\" by a future wave enforcing the contract."
