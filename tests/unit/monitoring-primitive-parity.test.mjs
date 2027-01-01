@@ -184,8 +184,14 @@ test('the hash check covers the WHOLE inventory, not the slice one wave cared ab
   // construction) — the same structural ground as `host-identity-label`, and the per-row assertion
   // above holds for it. The alternative was a host file with no inventory row at all, whose
   // installed_at could not serve as the push target list.
+  //
+  // RAISED 13 -> 15 by OPS-BACKUP-SOURCE-STATE-W2, for `laptop-backup-aoe` and
+  // `laptop-backup-algovault`: genuinely `external:` artifacts (the backup engine is versioned in its
+  // own repo), so this checkout cannot hash them, and the per-row assertion above holds for both. The
+  // alternative was two scheduled readers of containers with no inventory row at all, which is how a
+  // ruled container stop broke one of them.
   assert.ok(
-    excluded.length <= 13,
+    excluded.length <= 15,
     `${excluded.length} rows are excluded from hash parity — that set must stay small and ` +
       'structural. Growth here means coverage is being lost quietly.',
   );
