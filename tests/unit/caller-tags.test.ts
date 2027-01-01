@@ -200,6 +200,9 @@ describe('class preservation — tags moved, classes did not', () => {
     // Hyperliquid's list is read as interactive, for the reason above.
     'src/lib/coin-name-facts.ts': { runAsBatch: 2, runAsInteractive: 1 },
     'src/lib/coin-name-job.ts': { runAsBatch: 1 },
+    // WAKE-UP-W1 CH2: the wake-up replay, run by hand: a coin's price tick and, with --others, OKX's and Bitget's candles
+    // and settlements, read THROUGH the adapters in the batch class; its own entrypoint, literal name `wake-up-replay`.
+    'src/scripts/wake-up-replay.ts': { runAsBatch: 1 },
   };
 
   it('every pre-wave class-setting site survives unchanged; the only additions are class-neutral', () => {
