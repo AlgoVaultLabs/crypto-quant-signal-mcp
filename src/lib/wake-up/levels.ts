@@ -35,10 +35,12 @@ const BAND_CLOSES = 20;
 const BAND_WIDTH = 2;
 /** A judged candle's volume is compared with this many candles before it. */
 const VOLUME_BARS = 20;
+/** How many candles one look reads: the judged one and those before it. */
+export const CANDLE_BARS = VOLUME_BARS + 1;
 /** The fewest settlements an average may rest on. */
 const FUNDING_MIN = 14;
 /** The longest wait between two settlements on the exchanges on offer, in hours. */
-const FUNDING_MAX_HOURS = 8;
+export const FUNDING_MAX_HOURS = 8;
 
 export type Unreadable = 'missing' | 'too_short' | 'gap' | 'bad_value' | 'no_movement';
 export type Read<T> = ({ ok: true; asOf: number } & T) | { ok: false; why: Unreadable };
@@ -88,7 +90,7 @@ export type CandleRead = Read<{
 
 /** The judged candle and the one before it. */
 export function readCandles(candles: readonly Candle[], stepMs: number): CandleRead {
-  const t = tail(candles, stepMs, VOLUME_BARS + 1, VOLUME_BARS + 1);
+  const t = tail(candles, stepMs, CANDLE_BARS, CANDLE_BARS);
   if (!t.ok) return t;
   const candle = t.cs[VOLUME_BARS];
   const mean = t.cs.slice(0, VOLUME_BARS).reduce((a, c) => a + c.volume, 0) / VOLUME_BARS;
@@ -204,7 +206,7 @@ export interface HourlyRate {
 export type FundingRead = Read<{ rates: HourlyRate[] }>;
 
 /** The hour a settlement belongs to. Exchanges stamp some of them milliseconds late. */
-const hourOf = (ms: number): number => Math.round(ms / HOUR) * HOUR;
+export const hourOf = (ms: number): number => Math.round(ms / HOUR) * HOUR;
 
 /**
  * Settled rates per hour, ascending. Each is divided by the hours since the settlement before it, so the oldest only
