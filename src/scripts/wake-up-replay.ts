@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getAdapter } from '../lib/exchange-adapter.js';
+import { runScript } from '../lib/script-lifecycle.js';
 import { runAsBatch } from '../lib/upstream-weight-budget.js';
 import { CANDLE_BARS, CHART_BARS, CHART_MS, type Chart, type Settlement } from '../lib/wake-up/levels.js';
 import { replayWake, type WakeReplay } from '../lib/wake-up/replay.js';
@@ -354,14 +355,18 @@ function liveDeps(): { deps: ReplayDeps; close: () => void } {
   return { deps, close: () => absentLog.end() };
 }
 
-// process.exitCode, never process.exit(): a queued pipe write would lose the token (tests/unit/verdict-exit-path.test.ts).
 if (require.main === module) {
-  const { deps, close } = liveDeps();
-  void main(deps)
-    .catch((e: unknown) => {
+  // runScript flushes stdout before it exits, so the last line survives a pipe, and exits with the returned code.
+  void runScript('wake-up-replay', async () => {
+    const { deps, close } = liveDeps();
+    try {
+      return await main(deps);
+    } catch (e) {
       console.log(`cannot verify: ${e instanceof Error ? e.message : String(e)}`);
       console.log('WAKE_REPLAY_VERDICT=INDETERMINATE');
       return 3;
-    })
-    .then((code) => { close(); process.exitCode = code; });
+    } finally {
+      close();
+    }
+  });
 }
