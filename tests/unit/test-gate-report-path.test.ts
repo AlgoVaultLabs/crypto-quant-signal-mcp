@@ -183,6 +183,7 @@ function runGate(fx: Fixture, env: Record<string, string> = {}, args: string[] =
       // Never let the fixture inherit the outer run's git-hook env.
       GIT_DIR: '',
       GIT_WORK_TREE: '',
+      ALGOVAULT_GATE_MAX_WORKERS: '',
       ...env,
     },
   });
