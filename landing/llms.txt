@@ -76,6 +76,7 @@ Answer-shaped guides for the most-asked AI-agent crypto-trading questions.
 - [`regime-aware-trading`](https://github.com/AlgoVaultLabs/algovault-skills/tree/main/skills/regime-aware-trading) — Intermediate. Check the market regime first.
 - [`full-3-tool-pipeline`](https://github.com/AlgoVaultLabs/algovault-skills/tree/main/skills/full-3-tool-pipeline) — Advanced. The complete AlgoVault workflow: regime detection, trade call, then arb check for the same asset.
 - [`multi-agent-war-room`](https://github.com/AlgoVaultLabs/algovault-skills/tree/main/skills/multi-agent-war-room) — Expert. Three specialized agents, one coordinator.
+
 <!-- /BUILD:LLMS_SKILLS_LIST -->
 
 ## How to use

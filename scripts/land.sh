@@ -33,7 +33,7 @@
 #      pre-push block, which is REPORT-only this wave;
 #   2. a writer OUTSIDE the one Mac sharing $GIT_COMMON_DIR — a cloud session, a second machine,
 #      or CI. This is not hypothetical: .github/workflows/regenerate-landing.yml commits
-#      regenerated landing surfaces and `git push`es to main with a PAT, and
+#      regenerated landing surfaces and `git push`es to main, and
 #      .github/workflows/readme-snapshot-writeback.yml pushes to main every day — it moved main
 #      DURING a landing's pre-push gate on 2026-09-10 and again on 2026-11-04 (see
 #      land_classify_refusal). Declared on the `ref-main` row in ops/shared-worktree-state.json;

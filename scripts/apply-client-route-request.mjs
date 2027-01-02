@@ -34,6 +34,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleepFor } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { githubApi, startDeploy, worthAnother } from './start-deploy.mjs';
+
+export { githubApi };
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const REQUEST_PATH = 'ops/monitoring/client-route-request.json';
@@ -258,28 +261,8 @@ export async function behind(asked, { files, readPage, sleep, pauses }) {
 
 const SECOND = 1000;
 const READ_PAUSES = [0, 5, 15].map((s) => s * SECOND);
-const START_PAUSES = [0, 10, 30].map((s) => s * SECOND);
 /** The pages carry `max-age=60` and the deploy restarts what serves them. */
 const SETTLE_PAUSES = [0, 30, 60, 90].map((s) => s * SECOND);
-const POLL = 30 * SECOND;
-/** For both attempts together: the deploy job's own ceiling (70 minutes) twice, and some queue. */
-const DEPLOY_MAX = 150 * 60 * SECOND;
-const API_FAILURES = 10;
-
-/** GitHub's API for this repository: JSON in, JSON out, any status but 2xx throws. */
-export function githubApi(env = process.env, fetchFn = fetch) {
-  return async (method, path, body) => {
-    const r = await fetchFn(`${env.GITHUB_API_URL ?? 'https://api.github.com'}/repos/${env.GITHUB_REPOSITORY}/actions/${path}`, {
-      method,
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${env.GITHUB_TOKEN}`, 'X-GitHub-Api-Version': '2026-03-10' },
-      signal: AbortSignal.timeout(30 * SECOND),
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    const text = await r.text();
-    if (!r.ok) throw new Error(`${method} ${path}: HTTP ${r.status} ${text.slice(0, 200)}`);
-    return text ? JSON.parse(text) : {};
-  };
-}
 
 async function readLivePage(url) {
   const r = await fetch(`${url}?cb=${Date.now()}`, {
@@ -312,39 +295,8 @@ export async function deploy({
     log(`main is ahead of the live pages: ${late.join('; ')}`);
   }
 
-  let id;
-  for (const [i, pause] of START_PAUSES.entries()) {
-    await sleep(pause);
-    try {
-      id = (await api('POST', 'workflows/deploy.yml/dispatches', { ref: 'main' })).workflow_run_id;
-      break;
-    } catch (e) {
-      log(`the deploy did not start: ${e instanceof Error ? e.message : e}`);
-      if (i === START_PAUSES.length - 1) return { verdict: 'NOT_LIVE', why: `the deploy could not be started in ${START_PAUSES.length} tries` };
-    }
-  }
-  if (!id) return { verdict: 'INDETERMINATE', why: 'the deploy started, but GitHub did not say which run it is' };
-  log(`deploy run ${id} started`);
-
-  let waited = 0;
-  let failures = 0;
-  /** How attempt `n` of the run ended; '' when it did not in time. */
-  const conclusionOf = async (n) => {
-    while (waited < DEPLOY_MAX) {
-      await sleep(POLL);
-      waited += POLL;
-      try {
-        const r = await api('GET', `runs/${id}`);
-        failures = 0;
-        if (r.status === 'completed' && r.run_attempt >= n) return r.conclusion ?? 'none';
-      } catch (e) {
-        failures += 1;
-        log(`the deploy run could not be read: ${e instanceof Error ? e.message : e}`);
-        if (failures >= API_FAILURES) throw new Error('GitHub stopped answering while the deploy ran');
-      }
-    }
-    return '';
-  };
+  const run = await startDeploy({ api, sleep, log });
+  if (!run.id) return { verdict: run.started ? 'INDETERMINATE' : 'NOT_LIVE', why: run.why };
 
   /** What the live pages still miss, once the deploy has had its time to settle. */
   const missing = async (conclusion) => {
@@ -359,30 +311,28 @@ export async function deploy({
     const unseen = asked.filter((slug) => !LIVE_PAGES.some(({ file }) => markersIn(files(file))[slug]));
     return [...late, ...unseen.map((slug) => `${slug}: on no page this can read`)];
   };
-  const how = (conclusion) => `deploy run ${id} ${conclusion ? `ended ${conclusion}` : 'did not end in time'}`;
 
-  let conclusion = await conclusionOf(1);
-  // `skipped` is a run that was not for main. Running it again would skip it again.
-  const failed = Boolean(conclusion) && conclusion !== 'success' && conclusion !== 'skipped';
+  let conclusion = await run.ended(1);
+  const failed = worthAnother(conclusion);
   let late = await missing(conclusion).catch((e) => {
     if (!failed) throw e;
     return [e instanceof Error ? e.message : String(e)]; // a bad deploy can take the site down
   });
   if (failed && late.length) {
-    log(`${how(conclusion)} and ${late.join('; ')}; running its failed jobs once more`);
+    log(`${run.how(conclusion)} and ${late.join('; ')}; running its failed jobs once more`);
     try {
-      await api('POST', `runs/${id}/rerun-failed-jobs`);
+      await run.again();
     } catch (e) {
-      return { verdict: 'NOT_LIVE', why: `${how(conclusion)} and could not be run again (${e instanceof Error ? e.message : e})` };
+      return { verdict: 'NOT_LIVE', why: `${run.how(conclusion)} and could not be run again (${e instanceof Error ? e.message : e})` };
     }
-    conclusion = await conclusionOf(2);
+    conclusion = await run.ended(2);
     late = await missing(conclusion);
   }
 
-  if (late.length) return { verdict: 'NOT_LIVE', why: `${conclusion === 'success' ? `deploy run ${id} succeeded, but` : `${how(conclusion)} and`} ${late.join('; ')}` };
+  if (late.length) return { verdict: 'NOT_LIVE', why: `${conclusion === 'success' ? `deploy run ${run.id} succeeded, but` : `${run.how(conclusion)} and`} ${late.join('; ')}` };
   const shown = `the live pages have ${asked.join(', ')} as main has`;
-  if (conclusion === 'success') return { verdict: 'LIVE', why: `deploy run ${id}; ${shown}` };
-  const why = `${how(conclusion)}, but ${shown}`;
+  if (conclusion === 'success') return { verdict: 'LIVE', why: `deploy run ${run.id}; ${shown}` };
+  const why = `${run.how(conclusion)}, but ${shown}`;
   log(`::warning::${why}`);
   return { verdict: 'LIVE', why };
 }

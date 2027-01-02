@@ -48,9 +48,10 @@ repos enforce the same blocklist.
   copy both files across, and run the parity test in each repo.
 - The blocklist stores a **pattern**, not a literal list. Add a phrase *class*, not
   today's bad string.
-- **Nothing auto-renders.** `dispatch-landing-rebuild.yml` in the skills repo fires only
-  on `skills/manifest.json` and `integrations/manifest.json` — a `docs/integrations/**`
-  edit triggers no rebuild at all. Push skills first, then re-render here, so the
+- **Nothing auto-renders.** No workflow in the skills repo starts anything here. A change
+  to `skills/manifest.json` or `integrations/manifest.json` reaches the public lists when
+  somebody starts `regenerate-landing.yml` by hand, and that never renders a
+  `docs/integrations/**` page. Push skills first, then re-render here, so the
   committed HTML traces to a published commit rather than to a local working tree.
 
 ### There is no default skills checkout — pass `--source` a worktree

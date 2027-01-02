@@ -11,8 +11,8 @@ name: README snapshot writeback
 #                    packs the refreshed bytes.
 #   git channel    — raw.githubusercontent.com/.../main/README.md. NOBODY WROTE HERE.
 #
-# Neither of the first two paths commits. `regenerate-landing.yml:153` is the only workflow that
-# ever `git add`s README.md, and it runs algovault-skills' build_landing.mjs — never the injector.
+# Neither of the first two paths commits. regenerate-landing.yml does `git add` README.md, for the two
+# tables it rebuilds there — it never runs the injector.
 # So the three managed literals moved EXACTLY ONCE in 40 days on origin/main, and that once
 # (9c7dce51, 2026-08-25) was a local session's live injector run swept into an unrelated commit,
 # not a producer firing.
@@ -48,13 +48,14 @@ name: README snapshot writeback
 #   — https://docs.github.com/en/actions/concepts/security/github_token (read 2026-09-10)
 #
 # The documented exceptions are `workflow_dispatch`, `repository_dispatch` and `pull_request`. deploy.yml
-# has the first one, for client-route-switch.yml, which starts it by hand; this workflow never does. A
-# push is no exception, so deploy.yml's `push` trigger stays silent for this workflow's commits.
+# has the first one, for client-route-switch.yml and regenerate-landing.yml, which start it after their
+# push; this workflow never does. A push is no exception, so deploy.yml's `push` trigger stays silent
+# for this workflow's commits.
 #
 # Therefore: GITHUB_TOKEN, NEVER a PAT. `actions/checkout` is given no `token:`, which is what
-# makes the push authenticate as github-actions[bot]. This is the DELIBERATE OPPOSITE of
-# regenerate-landing.yml, which passes MCP_REPO_DISPATCH_TOKEN precisely so that deploy.yml DOES
-# fire on its landing/* commits. Two writers, two intents, one knob.
+# makes the push authenticate as github-actions[bot]. The other two CI writers of main push the same
+# way, and what they change must reach the site, so their last step starts deploy.yml
+# (scripts/start-deploy.mjs). This one has no such step. That is the whole difference.
 #
 # 🛑 DO NOT "fix" a missed deploy by adding README.md to deploy.yml's paths-ignore instead. That
 # would also silence deploys for HAND-AUTHORED release copy — a different and wanted trigger.
@@ -168,7 +169,7 @@ jobs:
 
       # ─── LAND IT, TOLERATING A LOST RACE ──────────────────────────────────────────────────
       #
-      # Same shape as regenerate-landing.yml:160-222, deliberately: a GitHub runner cannot
+      # Same shape as the push loop in regenerate-landing.yml, deliberately: a GitHub runner cannot
       # participate in scripts/land.sh's mutex, which lives on the operator's laptop, so this
       # writer takes the OTHER half of the invariant — it survives being beaten to the ref.
       #

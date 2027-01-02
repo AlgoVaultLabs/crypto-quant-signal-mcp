@@ -169,7 +169,7 @@ describe('xrepo-ci-conclusion-canary — the 5th watch-row field is a declared e
     }
   });
 
-  it('the event-driven row is the repository_dispatch one — the exemption is declared, not emergent', () => {
+  it('the event-driven row is the workflow started by hand — the exemption is declared, not emergent', () => {
     const evented = (row!.watches ?? []).filter((w) => w.cadence_seconds === 'event-driven');
     expect(evented.map((w) => w.workflow)).toEqual(['regenerate-landing.yml']);
   });

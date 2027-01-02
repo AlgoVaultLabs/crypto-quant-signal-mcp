@@ -3,7 +3,7 @@
  *
  * ENUMERATED FROM DISK, never from a hardcoded list of one. That direction is the whole point.
  * The class this wave retires is "a writer of a shared ref that neither takes the lock nor
- * tolerates losing the race", and four future cases inherit it: a second repository_dispatch
+ * tolerates losing the race", and four future cases inherit it: a second landing
  * regenerator, a bot/Dependabot-style committer, an algovault-skills-side workflow that ever
  * pushes here, and the AOE/editorial repos reusing this workflow shape. A canary that iterated a
  * literal ['regenerate-landing.yml'] would pass forever while the second one silently shipped a
