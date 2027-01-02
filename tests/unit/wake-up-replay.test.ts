@@ -438,4 +438,29 @@ describe('wake-up-replay: rates from archives, compared with a targets file', ()
     expect(others.out.filter((l) => /^ {2}(BYBIT|BITGET) .*: not read \(\d+ looks unread\)$/.test(l))).toHaveLength(2 * MEASURED.length);
     expect(others.out).toContain('  OKX: not read (the venue is down)');
   }, 120_000);
+
+  it('a level chart that opens too late on another exchange is a short history, never a rate', async () => {
+    const from = SMALL.candles.to - 30 * DAY;
+    const hours = walk(31, from - 4000 * HOUR, HOUR, 4000 + 30 * 24);
+    // The level charts open exactly 1,000 candles before the window.
+    const whole = { '5m': walk(32, from - DAY, M5, 31 * 288), '1h': hours.slice(3000), '4h': grouped(hours, 4) };
+    const okx = async (bars: Partial<Record<keyof typeof whole, Candle[]>>): Promise<Record<string, string>> => {
+      const { out } = await run(clean, ['--others'], {
+        study: { ...SMALL, coins: ['BTC'] },
+        readOther: async (exchange) => {
+          if (exchange !== 'OKX') throw new Error('not asked for');
+          return { bars, settlements: settled(SMALL.funding.to, 8, spiky(45 * 3, 5)), tick: 0.01 };
+        },
+      });
+      return Object.fromEntries(out.filter((l) => l.startsWith('  OKX ')).map((l) => l.slice(6).split(/ a (?:day|month): /)));
+    };
+    const rates = await okx(whole);
+    expect(Object.keys(rates)).toEqual([...MEASURED]);
+    for (const shown of Object.values(rates)) expect(shown).toMatch(/^\d+\.\d{3} · without the limit \d+\.\d{3} · BTC \d+\.\d{3}$/);
+    const short = 'short history (BTC)';
+    expect(await okx({ ...whole, '4h': whole['4h'].slice(1) })).toEqual({ ...rates, key_level_broken: short, candle_at_level: short });
+    expect(await okx({ ...whole, '1h': whole['1h'].slice(1) })).toEqual({ ...rates, new_high_low: short, bollinger: short });
+    // One that opens inside the window has unread looks too. No chart at all is not read.
+    expect(await okx({ ...whole, '4h': whole['4h'].slice(1100), '1h': [] })).toMatchObject({ key_level_broken: short, bollinger: 'not read (8640 looks unread)' });
+  }, 120_000);
 });

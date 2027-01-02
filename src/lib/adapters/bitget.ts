@@ -11,6 +11,7 @@ import type {
   FundingData,
   DexType,
   CandleReadOptions,
+  FundingReadOptions,
 } from '../../types.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS, safeUpstreamNum } from './_upstream-fetch.js';
 import { makeServedIntervalMs } from '../served-interval.js';
@@ -221,6 +222,10 @@ interface BitgetPositionTier {
 }
 
 
+
+/** The most rows a funding-history page holds, and the most pages one read takes: 125 days of hourly settlements. */
+const FUNDING_PAGE_ROWS = 100;
+const FUNDING_MAX_PAGES = 30;
 
 async function bitgetGet<T>(path: string, params?: Record<string, string | number>, retries = MAX_RETRIES): Promise<T> {
   // OPS-ADAPTER-RATELIMIT-UNIFY-W1: URL-build + '00000' code-envelope check unchanged;
@@ -463,21 +468,40 @@ export class BitgetAdapter implements ExchangeAdapter {
     return out;
   }
 
-  async getFundingHistory(coin: string, _startTime: number): Promise<{ time: number; fundingRate: number }[]> {
+  /**
+   * Settled funding rates from `startTime` on, ascending. Bitget takes no time: it sends the newest rows first, by page
+   * number, and keeps 90 days (measured 2027-01-02). One that is cut short holds the newest settlements. A settlement
+   * that lands between two pages moves every row by one, so a row can come twice and none is skipped.
+   */
+  async getFundingHistory(coin: string, startTime: number, opts?: FundingReadOptions): Promise<{ time: number; fundingRate: number }[]> {
+    const byTime = new Map<number, number>();
     try {
       const symbol = toBitgetSymbol(coin);
-      const data = await bitgetGet<BitgetFundingHistoryEntry[]>('/api/v2/mix/market/history-fund-rate', {
-        productType: 'USDT-FUTURES',
-        symbol,
-        pageSize: 100,
-      });
-
-      return (data || [])
-        .map(r => ({ time: parseInt(r.fundingTime), fundingRate: safeUpstreamNum(r.fundingRate) }))
-        .filter((r): r is { time: number; fundingRate: number } => r.fundingRate !== null);
-    } catch {
-      return [];
+      for (let page = 1, oldest = Infinity; oldest > startTime; page++) {
+        if (page > FUNDING_MAX_PAGES) throw new Error(`cut off after ${FUNDING_MAX_PAGES * FUNDING_PAGE_ROWS} settlements`);
+        const rows = await bitgetGet<BitgetFundingHistoryEntry[]>('/api/v2/mix/market/history-fund-rate', {
+          productType: 'USDT-FUTURES',
+          symbol,
+          pageSize: FUNDING_PAGE_ROWS,
+          pageNo: page,
+        });
+        if (!Array.isArray(rows)) throw new Error('an answer without a list');
+        for (const r of rows) {
+          const time = parseInt(r.fundingTime);
+          const fundingRate = safeUpstreamNum(r.fundingRate);
+          if (time < oldest) oldest = time;
+          if (time < startTime) continue;
+          if (fundingRate !== null && Number.isFinite(time)) byTime.set(time, fundingRate);
+          else if (opts?.strict) throw new Error('a settlement without a time or a rate');
+        }
+        if (rows.length < FUNDING_PAGE_ROWS) break;
+      }
+    } catch (err) {
+      if (opts?.strict) throw new Error(`Bitget funding history of ${coin}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
+    return [...byTime.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([time, fundingRate]) => ({ time, fundingRate }));
   }
 
   async getCurrentPrice(coin: string, _dex?: DexType): Promise<number | null> {

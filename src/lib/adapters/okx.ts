@@ -11,6 +11,7 @@ import type {
   FundingData,
   DexType,
   CandleReadOptions,
+  FundingReadOptions,
 } from '../../types.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS, safeUpstreamNum } from './_upstream-fetch.js';
 import { makeServedIntervalMs } from '../served-interval.js';
@@ -497,36 +498,36 @@ export class OKXAdapter implements ExchangeAdapter {
    *
    * The first request is byte-identical to the old one, so any window of ≤ 100 records (the
    * steady-state checkpoint fetch; `scan_funding_arb` never calls OKX here) behaves exactly as
-   * before. Best-effort as before: never throws; a first-page failure returns [].
+   * before. Best-effort as before: never throws, unless `opts.strict`; a first-page failure returns [].
    */
-  async getFundingHistory(coin: string, startTime: number): Promise<{ time: number; fundingRate: number }[]> {
-    const instId = toOKXInstId(coin);
+  async getFundingHistory(coin: string, startTime: number, opts?: FundingReadOptions): Promise<{ time: number; fundingRate: number }[]> {
     const byTime = new Map<number, number>();
-    let cursor = startTime;
-    for (let page = 0; page < OKX_FUNDING_HISTORY_MAX_PAGES; page++) {
-      let rows: OKXFundingHistory[];
-      try {
-        const resp = await okxGet<OKXFundingHistory[]>('/api/v5/public/funding-rate-history', {
+    try {
+      const instId = toOKXInstId(coin);
+      let cursor = startTime;
+      for (let page = 1; ; page++) {
+        if (page > OKX_FUNDING_HISTORY_MAX_PAGES) throw new Error(`cut off after ${OKX_FUNDING_HISTORY_MAX_PAGES * OKX_FUNDING_HISTORY_PAGE_LIMIT} settlements`);
+        const { data: rows } = await okxGet<OKXFundingHistory[]>('/api/v5/public/funding-rate-history', {
           instId,
           before: cursor,
           limit: OKX_FUNDING_HISTORY_PAGE_LIMIT,
         });
-        rows = resp.data || [];
-      } catch {
-        break; // keep the contiguous prefix already collected
+        if (!Array.isArray(rows)) throw new Error('an answer without a list');
+        let newest = cursor;
+        for (const r of rows) {
+          const time = parseInt(r.fundingTime, 10);
+          const fundingRate = safeUpstreamNum(r.fundingRate);
+          if (time > newest) newest = time;
+          if (fundingRate !== null && Number.isFinite(time)) byTime.set(time, fundingRate);
+          else if (opts?.strict) throw new Error('a settlement without a time or a rate');
+        }
+        if (rows.length < OKX_FUNDING_HISTORY_PAGE_LIMIT) break; // the newest page
+        if (newest <= cursor) throw new Error('a full page that goes no further'); // it would repeat
+        cursor = newest;
+        if (okxFundingPageDelayMs > 0) await new Promise((r) => setTimeout(r, okxFundingPageDelayMs));
       }
-      let newest = cursor;
-      for (const r of rows) {
-        const time = parseInt(r.fundingTime, 10);
-        if (!Number.isFinite(time)) continue;
-        if (time > newest) newest = time;
-        const fundingRate = safeUpstreamNum(r.fundingRate);
-        if (fundingRate !== null) byTime.set(time, fundingRate);
-      }
-      // A short page is the newest page. A full page that did not move the cursor would repeat.
-      if (rows.length < OKX_FUNDING_HISTORY_PAGE_LIMIT || newest <= cursor) break;
-      cursor = newest;
-      if (okxFundingPageDelayMs > 0) await new Promise((r) => setTimeout(r, okxFundingPageDelayMs));
+    } catch (err) {
+      if (opts?.strict) throw new Error(`OKX funding history of ${coin}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
     return [...byTime.entries()]
       .sort((a, b) => a[0] - b[0])

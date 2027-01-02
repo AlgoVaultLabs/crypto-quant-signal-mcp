@@ -131,6 +131,16 @@ export interface CandleReadOptions {
   utcBars?: boolean;
 }
 
+/**
+ * WAKE-UP-W2: a funding read option. By default a read that fails answers with `[]` or the part it has, so a caller
+ * cannot tell it from a coin with a short history. `strict`: a page that fails, and a window longer than the read may
+ * take, throw an Error that names the exchange and the reason; a short or an empty history is still an answer.
+ * Honoured by Binance, Bybit, OKX and Bitget. Every other adapter ignores it.
+ */
+export interface FundingReadOptions {
+  strict?: boolean;
+}
+
 export interface ExchangeAdapter {
   // OPS-HL-SEED-LOAD-W1: optional trailing `endTime` bounds the fetch window
   // (outcome backfill needs only [signalTime, signalTime+(evalCount+buffer)·candleMs],
@@ -140,7 +150,8 @@ export interface ExchangeAdapter {
   getCandles(coin: string, interval: string, startTime: number, dex?: DexType, endTime?: number, opts?: CandleReadOptions): Promise<Candle[]>;
   getAssetContext(coin: string, dex?: DexType): Promise<AssetContext>;
   getPredictedFundings(): Promise<FundingData[]>;
-  getFundingHistory(coin: string, startTime: number): Promise<{ time: number; fundingRate: number }[]>;
+  // WAKE-UP-W2: optional trailing `opts` (FundingReadOptions), honoured by Binance, Bybit, OKX and Bitget.
+  getFundingHistory(coin: string, startTime: number, opts?: FundingReadOptions): Promise<{ time: number; fundingRate: number }[]>;
   getCurrentPrice(coin: string, dex?: DexType): Promise<number | null>;
   getName(): string;
   // SR-ZONES-W2: the venue's price tick for one coin's perpetual, null when unknown. Optional: only Binance

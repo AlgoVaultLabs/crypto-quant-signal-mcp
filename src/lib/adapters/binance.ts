@@ -9,6 +9,7 @@ import type {
   Candle,
   AssetContext,
   FundingData,
+  FundingReadOptions,
   DexType,
 } from '../../types.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS, safeUpstreamNum } from './_upstream-fetch.js';
@@ -297,6 +298,9 @@ export function _resetBinanceAdapterCaches(): void {
   priceTickCache._clear();
 }
 
+/** The most rows `/fapi/v1/fundingRate` answers with. */
+const FUNDING_ROWS = 1000;
+
 async function binGet<T>(path: string, params?: Record<string, string | number>, retries = MAX_RETRIES): Promise<T> {
   // OPS-ADAPTER-RATELIMIT-UNIFY-W1: URL-build + venue weight (weightForBinance) unchanged;
   // the cross-process budget acquire (via the registry), 418/429→typed-no-retry, and the
@@ -455,22 +459,30 @@ export class BinanceAdapter implements ExchangeAdapter {
 
   /**
    * Fetch historical Binance funding rates.
-   * Endpoint: /fapi/v1/fundingRate (max 1000 records)
+   * Endpoint: /fapi/v1/fundingRate (max 1000 records, oldest first: 41 days of hourly settlements)
    */
-  async getFundingHistory(coin: string, startTime: number): Promise<{ time: number; fundingRate: number }[]> {
+  async getFundingHistory(coin: string, startTime: number, opts?: FundingReadOptions): Promise<{ time: number; fundingRate: number }[]> {
+    const out: { time: number; fundingRate: number }[] = [];
     try {
       const symbol = toBinanceSymbol(coin);
-      const raw = await binGet<Array<{ fundingTime: number; fundingRate: string }>>('/fapi/v1/fundingRate', {
+      const raw = await binGet<Array<{ fundingTime: number; fundingRate: string; rateType?: string }>>('/fapi/v1/fundingRate', {
         symbol,
         startTime,
-        limit: 1000,
+        limit: FUNDING_ROWS,
       });
-      return (raw || [])
-        .map(r => ({ time: r.fundingTime, fundingRate: safeUpstreamNum(r.fundingRate) }))
-        .filter((r): r is { time: number; fundingRate: number } => r.fundingRate !== null);
-    } catch {
-      return [];
+      if (!Array.isArray(raw)) throw new Error('an answer without a list');
+      for (const r of raw) {
+        // What a stock perpetual pays for a dividend, a second after the settlement (measured 2027-01-02).
+        if (r.rateType === 'Special') continue;
+        const fundingRate = safeUpstreamNum(r.fundingRate);
+        if (fundingRate !== null && Number.isFinite(r.fundingTime)) out.push({ time: r.fundingTime, fundingRate });
+        else if (opts?.strict) throw new Error('a settlement without a time or a rate');
+      }
+      if (raw.length >= FUNDING_ROWS) throw new Error(`cut off after ${FUNDING_ROWS} settlements`);
+    } catch (err) {
+      if (opts?.strict) throw new Error(`Binance funding history of ${coin}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
+    return out;
   }
 
   async getCurrentPrice(coin: string, _dex?: DexType): Promise<number | null> {

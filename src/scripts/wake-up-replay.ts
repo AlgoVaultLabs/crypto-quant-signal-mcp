@@ -273,21 +273,39 @@ export async function main(deps: ReplayDeps): Promise<number> {
   return { PASS: 0, FAIL: 1, INDETERMINATE: 3 }[verdict];
 }
 
+/**
+ * The coins whose level chart opens too late for the first look to read all the candles a level is read from. Levels
+ * drawn from fewer are other levels, so their rate is not the setting's.
+ */
+function shortHistory(rule: WakeRuleId, data: ReadonlyMap<string, CoinData>, from: number): string[] {
+  return [...data].filter(([coin, d]) => {
+    const chart = formOf(rule, coin, 'BINANCE').level_chart;
+    const opens = chart === null ? undefined : d.bars[chart]?.[0]?.time;
+    return opens !== undefined && opens > from - CHART_BARS * CHART_MS[chart as Chart];
+  }).map(([coin]) => coin);
+}
+
 /** The same coins and settings on the other exchanges, beside Binance over the same days. */
 async function compareOthers(deps: ReplayDeps, binance: ReadonlyMap<string, CoinData>): Promise<void> {
   const last = (w: Window): Window => ({ from: w.to - OTHERS_DAYS * DAY_MS, to: w.to });
   const windows = { candles: last(deps.study.candles), funding: last(deps.study.funding) };
   const windowOf = (rule: WakeRuleId): Window => (isFunding(rule) ? windows.funding : windows.candles);
   deps.log(`The last ${OTHERS_DAYS} days of each window, a check and never a fit:`);
-  const line = (exchange: string, m: Measured): void => deps.log(`  ${exchange} ${m.rule} a ${m.per}: ${m.unread > 0
-    ? `not read (${m.unread} looks unread)`
-    : `${show(m.with_limit)} · without the limit ${show(m.without_limit)} · ${m.coins.map((c) => `${c.coin} ${show(c.rate)}`).join(' ')}`}`);
-  for (const rule of MEASURED) line('BINANCE', measure(rule, 'BINANCE', binance, windowOf(rule)));
+  const line = (exchange: WakeExchange, rule: WakeRuleId, data: ReadonlyMap<string, CoinData>): void => {
+    const m = measure(rule, exchange, data, windowOf(rule));
+    const short = shortHistory(rule, data, windows.candles.from);
+    deps.log(`  ${exchange} ${rule} a ${m.per}: ${short.length > 0
+      ? `short history (${short.join(', ')})`
+      : m.unread > 0
+        ? `not read (${m.unread} looks unread)`
+        : `${show(m.with_limit)} · without the limit ${show(m.without_limit)} · ${m.coins.map((c) => `${c.coin} ${show(c.rate)}`).join(' ')}`}`);
+  };
+  for (const rule of MEASURED) line('BINANCE', rule, binance);
   for (const exchange of OTHERS) {
     try {
       const data = new Map<string, CoinData>();
       for (const coin of deps.study.coins) data.set(coin, await deps.readOther(exchange, coin, windows));
-      for (const rule of MEASURED) line(exchange, measure(rule, exchange, data, windowOf(rule)));
+      for (const rule of MEASURED) line(exchange, rule, data);
     } catch (e) {
       deps.log(`  ${exchange}: not read (${e instanceof Error ? e.message : String(e)})`);
     }
@@ -347,7 +365,7 @@ function liveDeps(): { deps: ReplayDeps; close: () => void } {
         for (const c of JUDGED) bars[c] = await readCandles(exchange, coin, c, candles.from - CANDLE_BARS * CHART_MS[c], candles.to);
         for (const c of LEVELS) bars[c] = await readCandles(exchange, coin, c, candles.from - CHART_BARS * CHART_MS[c], candles.to);
         // Far enough back for the first settlement's average and its own.
-        const settled = await getAdapter(exchange).getFundingHistory(coin, funding.from - 10 * DAY_MS);
+        const settled = await getAdapter(exchange).getFundingHistory(coin, funding.from - 10 * DAY_MS, { strict: true });
         return { bars, settlements: settled.map(({ time, fundingRate }) => ({ time, fundingRate })).sort((a, b) => a.time - b.time), tick };
       });
     },

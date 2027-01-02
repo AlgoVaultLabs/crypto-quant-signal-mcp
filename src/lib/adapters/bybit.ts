@@ -9,6 +9,7 @@ import type {
   Candle,
   AssetContext,
   FundingData,
+  FundingReadOptions,
   DexType,
 } from '../../types.js';
 import { upstreamFetch, VENUE_FETCH_CONFIGS, safeUpstreamNum } from './_upstream-fetch.js';
@@ -154,6 +155,10 @@ interface BybitRiskLimit {
   maintenanceMargin: string;
 }
 
+/** The most rows a funding-history page holds, and the most pages one read takes: 125 days of hourly settlements. */
+const FUNDING_PAGE_ROWS = 200;
+const FUNDING_MAX_PAGES = 15;
+
 async function bybitGet<T>(path: string, params?: Record<string, string | number>, retries = MAX_RETRIES): Promise<T> {
   // OPS-ADAPTER-RATELIMIT-UNIFY-W1: URL-build + retCode envelope check unchanged;
   // fetch/retry/ban via upstreamFetch — incl. Bybit's public-IP **403 "access too
@@ -285,22 +290,42 @@ export class BybitAdapter implements ExchangeAdapter {
     return out;
   }
 
-  async getFundingHistory(coin: string, startTime: number): Promise<{ time: number; fundingRate: number }[]> {
+  /**
+   * Settled funding rates from `startTime` on, ascending. Bybit refuses a `startTime` without an `endTime` and sends the
+   * newest rows first, so the read goes back by `endTime`. One that is cut short holds the newest settlements.
+   */
+  async getFundingHistory(coin: string, startTime: number, opts?: FundingReadOptions): Promise<{ time: number; fundingRate: number }[]> {
+    const byTime = new Map<number, number>();
     try {
       const symbol = toBybitSymbol(coin);
-      const data = await bybitGet<{ list: BybitFundingHistoryEntry[] }>('/v5/market/funding/history', {
-        category: 'linear',
-        symbol,
-        startTime,
-        limit: 200,
-      });
-
-      return (data.list || [])
-        .map(r => ({ time: parseInt(r.fundingRateTimestamp), fundingRate: safeUpstreamNum(r.fundingRate) }))
-        .filter((r): r is { time: number; fundingRate: number } => r.fundingRate !== null);
-    } catch {
-      return [];
+      let endTime = Date.now();
+      for (let page = 1; endTime >= startTime; page++) {
+        if (page > FUNDING_MAX_PAGES) throw new Error(`cut off after ${FUNDING_MAX_PAGES * FUNDING_PAGE_ROWS} settlements`);
+        const { list } = await bybitGet<{ list: BybitFundingHistoryEntry[] }>('/v5/market/funding/history', {
+          category: 'linear',
+          symbol,
+          startTime,
+          endTime,
+          limit: FUNDING_PAGE_ROWS,
+        });
+        if (!Array.isArray(list)) throw new Error('an answer without a list');
+        let oldest = endTime + 1;
+        for (const r of list) {
+          const time = parseInt(r.fundingRateTimestamp);
+          const fundingRate = safeUpstreamNum(r.fundingRate);
+          if (time < oldest) oldest = time;
+          if (fundingRate !== null && Number.isFinite(time)) byTime.set(time, fundingRate);
+          else if (opts?.strict) throw new Error('a settlement without a time or a rate');
+        }
+        if (list.length < FUNDING_PAGE_ROWS) break;
+        endTime = oldest - 1;
+      }
+    } catch (err) {
+      if (opts?.strict) throw new Error(`Bybit funding history of ${coin}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
+    return [...byTime.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([time, fundingRate]) => ({ time, fundingRate }));
   }
 
   async getCurrentPrice(coin: string, _dex?: DexType): Promise<number | null> {
